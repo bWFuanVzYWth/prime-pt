@@ -1,0 +1,14 @@
+[package]
+name = "prime_renderer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pre_trace = { path = "../pre_trace" }
+laser_engine = { workspace = true, features = ["vulkan", "capture"] }
+bytemuck.workspace = true
+glam = "0.30"
+winit = "0.30.13"
+
+[build-dependencies]
+laser_engine = { workspace = true, features = ["shader-build"] }

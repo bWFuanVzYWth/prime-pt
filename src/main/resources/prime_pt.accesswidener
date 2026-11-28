@@ -1,0 +1,10 @@
+accessWidener v2 official
+accessible field net/minecraft/client/renderer/block/dispatch/SingleVariant model Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;
+accessible field net/minecraft/client/renderer/block/dispatch/WeightedVariants list Lnet/minecraft/util/random/WeightedList;
+accessible field net/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel shared Lnet/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel$SharedBakedState;
+accessible class net/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel$SharedBakedState
+accessible method net/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel$SharedBakedState selectModels (Lnet/minecraft/world/level/block/state/BlockState;)Ljava/util/List;
+accessible class net/minecraft/client/multiplayer/ClientChunkCache$Storage
+accessible field net/minecraft/client/multiplayer/ClientChunkCache storage Lnet/minecraft/client/multiplayer/ClientChunkCache$Storage;
+accessible field net/minecraft/client/multiplayer/ClientChunkCache$Storage chunks Ljava/util/concurrent/atomic/AtomicReferenceArray;
+accessible method net/minecraft/client/multiplayer/ClientChunkCache$Storage onChunkAdded (Lnet/minecraft/world/level/chunk/LevelChunk;)V

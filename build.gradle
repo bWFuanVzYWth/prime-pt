@@ -1,0 +1,62 @@
+plugins {
+    id 'maven-publish'
+    id 'net.fabricmc.fabric-loom' version '1.18.1'
+}
+
+version = '0.1.0'
+group = 'dev.laser'
+base { archivesName = 'prime-pt' }
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+}
+java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
+
+def cargoTarget = providers.environmentVariable('CARGO_TARGET_DIR')
+        .map { file(it) }.getOrElse(file('target'))
+def nativeDll = new File(cargoTarget, 'release/prime_host_probe.dll')
+def buildNative = tasks.register('buildNative', Exec) {
+    workingDir rootDir
+    environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath
+    commandLine 'cargo', 'build', '--locked', '--release', '--lib', '-p', 'minecraft'
+}
+
+tasks.named('processResources') {
+    dependsOn buildNative
+    from(nativeDll) { into 'native/windows-x86_64' }
+    inputs.property('modVersion', project.version)
+    filesMatching('fabric.mod.json') { expand(modVersion: project.version) }
+}
+loom {
+    accessWidenerPath = file("src/main/resources/prime_pt.accesswidener")
+    runs {
+        client {
+            client()
+            runDir 'run'
+            vmArgs '--enable-native-access=ALL-UNNAMED'
+            programArgs '--graphicsBackend', 'VULKAN'
+            if (providers.gradleProperty('world').isPresent()) {
+                programArgs '--quickPlaySingleplayer', providers.gradleProperty('world').get()
+            }
+        }
+    }
+}
+
+// 让 Fabric 从发布 JAR 发现模组，开发客户端也走相同的 DLL 加载路径。
+tasks.named('runClient') {
+    dependsOn tasks.named('jar')
+    setClasspath(files(classpath.files - sourceSets.main.output.files + tasks.jar.archiveFile.get().asFile))
+}
+
+publishing {
+    publications {
+        mod(MavenPublication) {
+            artifactId = 'prime-pt'
+            artifact tasks.named('jar')
+        }
+    }
+    repositories {
+        maven { name = 'release'; url = layout.buildDirectory.dir('repository') }
+    }
+}

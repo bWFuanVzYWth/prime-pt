@@ -1,0 +1,131 @@
+//! 从方块注册属性、原版状态和烘焙模型建立可跨 section 复用的规则。
+use super::{Reader, Result, fluid, model::Model, tint::Tint};
+
+pub(super) struct Block {
+    pub fluid: fluid::State,
+    pub model: Model,
+    pub leaves: bool,
+    pub seed_delta: [i32; 3],
+    pub horizontal: f32,
+    pub vertical: f32,
+    pub tint: Tint,
+}
+impl Block {
+    pub(super) fn read(r: &mut Reader) -> Result<Self> {
+        let kind = r.word()?;
+        let amount = r.word()?;
+        let name = r.sub()?;
+        let name = std::str::from_utf8(name.0).map_err(|_| "invalid block name")?;
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        let solid = r.word()? != 0;
+        // FlowingFluid.getFlow 在 26.2 查询 blocksMotion()，26.3 改用 BLOCKS_FLUID_FLOW 标签。
+        let blocks_flow = r.word()? != 0;
+        let transparent = r.word()? != 0;
+        let leaves = r.word()? != 0;
+        let has_offset = r.word()? != 0;
+        let speleothem = r.word()? != 0;
+        let double_height = r.word()? != 0;
+        let upper = r.word()? != 0;
+        let foot = r.word()? != 0;
+        let facing = r.word()?;
+        let power = r.word()?;
+        let age = r.word()?;
+        let mut cover = [0.; 6];
+        for (face, height) in cover.iter_mut().enumerate() {
+            *height = read_cover(r, face)?;
+        }
+        let mut sprites = [[0.; 4]; 3];
+        if kind != 0 {
+            for sprite in &mut sprites {
+                for v in sprite {
+                    *v = r.float()?;
+                }
+            }
+        }
+        let fluid = fluid::State {
+            kind,
+            amount,
+            solid,
+            blocks_flow,
+            overlay: transparent || leaves,
+            cover,
+            sprites,
+        };
+        // 26.2 DoorBlock、DoublePlantBlock 和 BedBlock.getSeed（26.3 移到 AbstractBedBlock） 共享另一半的位置。
+        let seed_delta = if double_height && upper {
+            [0, -1, 0]
+        } else if foot {
+            match facing {
+                2 => [0, 0, -1],
+                3 => [0, 0, 1],
+                4 => [-1, 0, 0],
+                5 => [1, 0, 0],
+                _ => return Err("invalid bed facing"),
+            }
+        } else {
+            [0; 3]
+        };
+        let horizontal = if !has_offset {
+            0.
+        } else if speleothem {
+            0.125
+        } else {
+            0.25
+        };
+        let vertical = match name {
+            "small_dripleaf" => 0.1,
+            "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
+            _ => 0.,
+        };
+        Ok(Self {
+            fluid,
+            model: Model::read(r)?,
+            leaves,
+            seed_delta,
+            horizontal,
+            vertical,
+            tint: Tint::for_block(name, upper, power, age),
+        })
+    }
+}
+
+// 对应 Shapes.block() 减去 getFaceOcclusionShape 的最低空隙。
+// 每个矩形边缘把投影分成覆盖不变的条带，再合并该条带中的水平区间。
+fn read_cover(r: &mut Reader, face: usize) -> Result<f32> {
+    let (u, v) = match face {
+        0 | 1 => (0, 2),
+        2 | 3 => (0, 1),
+        _ => (2, 1),
+    };
+    let mut rects = Vec::new();
+    let mut levels = vec![0., 1.];
+    for _ in 0..r.word()? {
+        let mut b = [0.; 6];
+        for a in &mut b {
+            *a = r.float()?.clamp(0., 1.);
+        }
+        rects.push([b[u], b[u + 3], b[v], b[v + 3]]);
+        levels.extend([b[v], b[v + 3]]);
+    }
+    levels.sort_by(f32::total_cmp);
+    levels.dedup();
+    for band in levels.windows(2) {
+        let mut spans: Vec<_> = rects
+            .iter()
+            .filter(|s| s[2] <= band[0] && s[3] >= band[1])
+            .map(|s| (s[0], s[1]))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut end = 0f32;
+        for (lo, hi) in spans {
+            if lo > end {
+                break;
+            }
+            end = end.max(hi);
+        }
+        if end < 1. {
+            return Ok(if face < 2 { 0. } else { band[0] });
+        }
+    }
+    Ok(1.)
+}

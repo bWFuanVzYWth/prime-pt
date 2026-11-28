@@ -1,0 +1,131 @@
+package dev.laser.primept;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
+import java.io.IOException;
+import java.nio.file.*;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.OptionInstance;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+
+public final class ClientSession {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("prime_pt");
+    private static final Path CONFIG =
+        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-first-hit.txt");
+    public static final OptionInstance<Boolean> OPTION =
+        OptionInstance.createBoolean("Prime PT First Hit", load(), ClientSession::set);
+    private static TerrainBatch batch;
+    private static LiveNative gpu;
+
+    private static boolean failed;
+
+    /** 在暂停原版前检查宿主能力并打开会话。地形和光追资源在首次发布时创建。 */
+    public static synchronized boolean prepare() {
+        if (!OPTION.get() || failed)
+            return false;
+        if (gpu != null)
+            return true;
+        try {
+            var backend =
+                ((dev.laser.primept.mixin.DeviceAccess)RenderSystem.getDevice()).primept$backend();
+            if (!(backend instanceof com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
+                !HostTracing.enabled(device))
+                throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
+            gpu = new LiveNative(device);
+            batch = new TerrainBatch();
+            return true;
+        } catch (Throwable error) {
+            fail(error);
+            return false;
+        }
+    }
+
+    /** 释放失败的会话，关闭再开启选项后允许重试。 */
+    public static synchronized void fail(Throwable error) {
+        try {
+            reset();
+        } finally {
+            failed = true;
+        }
+        LOG.error("Prime session failed; restoring vanilla rendering", error);
+    }
+
+    private static boolean load() {
+        try {
+            return Files.isRegularFile(CONFIG) &&
+                Boolean.parseBoolean(Files.readString(CONFIG).trim());
+        } catch (IOException e) {
+            LOG.warn("Cannot read first-hit setting", e);
+            return false;
+        }
+    }
+    private static void set(boolean enabled) {
+        try {
+            Files.writeString(CONFIG, Boolean.toString(enabled));
+        } catch (IOException e) {
+            LOG.warn("Cannot save first-hit setting", e);
+        }
+        if (!enabled)
+            reset();
+    }
+    /** 游戏退出世界、切换维度或关闭显示时释放资源。 */
+    public static synchronized void reset() {
+        var previous = gpu;
+        gpu = null;
+        batch = null;
+
+        failed = false;
+        if (previous != null)
+            previous.close();
+    }
+
+    /** 下一次提交前重新编译变化的地形。 */
+    public static synchronized void invalidate(int x, int y, int z) {
+        if (gpu != null)
+            gpu.dirty(x, y, z, false);
+    }
+
+    /** 区块数据、邻域或生物群系变化后重新捕获受影响的列。 */
+    public static synchronized void columnChanged(int x, int z) {
+        if (gpu != null)
+            gpu.dirty(x, 0, z, true);
+    }
+
+    /** 转发当前相机和宿主附件，在世界绘制入口交接队列。 */
+    public static synchronized void forwardFrame(CameraRenderState state, RenderTarget target) {
+        if (gpu == null || !state.initialized || target.width <= 0 || target.height <= 0)
+            return;
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null)
+            return;
+        try {
+            batch.update(mc, gpu, mc.player.blockPosition());
+
+            var color = (VulkanGpuTexture)target.getColorTexture();
+            var atlas =
+                (com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView)mc.getTextureManager()
+                    .getTexture(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS)
+                    .getTextureView();
+            var depth = (VulkanGpuTexture)target.getDepthTexture();
+            var camera = gpu.camera;
+            camera.clear();
+            camera.putDouble(state.pos.x).putDouble(state.pos.y).putDouble(state.pos.z);
+            state.viewRotationMatrix.get(24, camera);
+            state.projectionMatrix.get(88, camera);
+            // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
+            RenderSystem.getDevice().createCommandEncoder().submit();
+            boolean drawn = gpu.frame(camera.rewind(), color.vkImage(), depth.vkImage(),
+                                      atlas.vkImageView(), target.width, target.height);
+            var connection = mc.getConnection();
+            if (drawn && connection != null && mc.level.hasChunkAt(state.blockPos)) {
+                var ready = connection.getPlayerCompiledSectionCallback();
+                if (ready != null)
+                    ready.run();
+            }
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+}

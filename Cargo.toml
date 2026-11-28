@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/minecraft", "crates/prime_pt", "crates/terrain", "crates/renderer", "crates/pre_trace"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+laser_engine = { path = "../laser-engine" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+
+[profile.release-lto]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = 0
+strip = "symbols"

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 读取即将提交的 blob，支持部分暂存和含空格的路径。
+tmp=$(mktemp -d)
+trap 'rm -f -- "$tmp/paths" "$tmp/source" "$tmp/formatted" "$tmp/.clang-format"; rmdir -- "$tmp"' EXIT
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs' '*.slang' '*.java' > "$tmp/paths"
+if git cat-file -e ':.clang-format' 2>/dev/null; then
+    git show ':.clang-format' > "$tmp/.clang-format"
+fi
+while IFS= read -r -d '' path; do
+    git show ":$path" > "$tmp/source"
+    case "$path" in
+        *.rs) rustfmt --edition 2024 --emit stdout < "$tmp/source" > "$tmp/formatted" && diff --strip-trailing-cr -u --label "$path" --label formatted "$tmp/source" "$tmp/formatted" ;;
+        *.slang) clang-format --dry-run --Werror --assume-filename="$tmp/shader.cpp" < "$tmp/source" ;;
+        *.java) clang-format --dry-run --Werror --assume-filename="$tmp/Source.java" < "$tmp/source" ;;
+    esac || { printf 'Format check failed: %s\n' "$path" >&2; exit 1; }
+done < "$tmp/paths"

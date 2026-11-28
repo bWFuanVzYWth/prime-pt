@@ -1,0 +1,7 @@
+[package]
+name = "terrain"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bytemuck.workspace = true

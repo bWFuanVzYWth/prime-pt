@@ -1,0 +1,18 @@
+[package]
+name = "minecraft"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "prime_host_probe"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "prime_pt"
+path = "src/main.rs"
+
+[dependencies]
+prime_pt = { path = "../prime_pt" }
+prime_renderer = { path = "../renderer" }
+bytemuck.workspace = true
+clap = { version = "4.6", features = ["derive"] }

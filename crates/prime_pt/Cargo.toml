@@ -1,0 +1,8 @@
+[package]
+name = "prime_pt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+terrain = { path = "../terrain" }
+prime_renderer = { path = "../renderer" }

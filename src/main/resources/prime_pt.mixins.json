@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "package": "dev.laser.primept.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["BackendMixin", "DeviceAccess", "GameRendererMixin", "ChunkUpdatesMixin", "LevelExtractorMixin", "LevelRendererMixin", "CloudRendererMixin", "VideoSettingsMixin"],
+  "injectors": {"defaultRequire": 1}
+}
+
+
+

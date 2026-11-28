@@ -1,0 +1,8 @@
+BasedOnStyle: Microsoft
+BreakBeforeBraces: Attach
+ColumnLimit: 100
+BinPackArguments: true
+BinPackParameters: BinPack
+# Slang 使用声明修饰符控制可见性。
+AttributeMacros: [public, private]
+AccessModifierOffset: 0

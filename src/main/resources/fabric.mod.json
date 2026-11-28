@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "prime_pt",
+  "version": "${modVersion}",
+  "name": "Prime PT",
+  "description": "Laser Engine Vulkan renderer experiment",
+  "accessWidener": "prime_pt.accesswidener",
+  "environment": "client",
+  "mixins": ["prime_pt.mixins.json"],
+  "depends": {"fabricloader": ">=0.19.5", "minecraft": "26.3", "java": ">=25"}
+}
