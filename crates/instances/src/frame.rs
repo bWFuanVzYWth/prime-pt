@@ -1,0 +1,230 @@
+use super::*;
+use bytemuck::{Pod, Zeroable};
+
+// Java DynamicCapture 的小端 ABI。各段紧密排列，允许输入地址未对齐。
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FallingBlock {
+    state: u32,
+    seed: [i32; 3],
+    offset: [f32; 3],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Particle {
+    material: [u32; 6],
+    offset: [f32; 3],
+    rotation: [f32; 4],
+    scale: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Bone {
+    part: u32,
+    skin: u32,
+    tint: u32,
+    offset: [f32; 3],
+    basis: [f32; 9],
+}
+struct Frame<'a> {
+    eye: [f32; 3],
+    blocks: &'a [u8],
+    particles: &'a [u8],
+    bones: &'a [u8],
+}
+fn segment<'a, T: Pod>(bytes: &mut &'a [u8], len: u32) -> Result<&'a [u8]> {
+    if !(len as usize).is_multiple_of(size_of::<T>()) {
+        return Err("invalid instance stride".into());
+    }
+    let (head, tail) = bytes
+        .split_at_checked(len as usize)
+        .ok_or("truncated instance stream")?;
+    *bytes = tail;
+    Ok(head)
+}
+impl<'a> Frame<'a> {
+    fn read(mut bytes: &'a [u8], origin: [i32; 3]) -> Result<Self> {
+        let mut eye = [0.; 3];
+        if bytes.is_empty() {
+            return Ok(Self {
+                eye,
+                blocks: &[],
+                particles: &[],
+                bones: &[],
+            });
+        }
+        for i in 0..3 {
+            eye[i] = (f64::from_le_bytes(take(&mut bytes)?) - f64::from(origin[i]) * 16.) as f32;
+        }
+        let lengths: [u32; 3] = bytemuck::pod_read_unaligned(&take::<12>(&mut bytes)?);
+        let blocks = segment::<FallingBlock>(&mut bytes, lengths[0])?;
+        let particles = segment::<Particle>(&mut bytes, lengths[1])?;
+        let bones = segment::<Bone>(&mut bytes, lengths[2])?;
+        if !bytes.is_empty() {
+            return Err("trailing instance bytes".into());
+        }
+        Ok(Self {
+            eye,
+            blocks,
+            particles,
+            bones,
+        })
+    }
+}
+fn records<T: Pod>(bytes: &[u8]) -> impl Iterator<Item = T> + '_ {
+    bytes
+        .chunks_exact(size_of::<T>())
+        .map(bytemuck::pod_read_unaligned)
+}
+#[derive(Default)]
+struct Publication {
+    blocks: Vec<Translation>,
+    particles: Vec<SimilarityInstance>,
+    bones: Vec<AffineInstance>,
+    sprites: Vec<[u32; 6]>,
+    skins: Vec<u64>,
+    tints: Vec<u32>,
+}
+impl Publication {
+    fn blocks(&mut self, frame: &Frame, resources: &Instances, catalog: &Terrain) -> Result<()> {
+        let mut parts = Vec::new();
+        for block in records::<FallingBlock>(frame.blocks) {
+            catalog.parts_at(block.state, block.seed, &mut parts)?;
+            for &id in &parts {
+                let template = *resources
+                    .blocks
+                    .get(id as usize)
+                    .ok_or("missing block template")?;
+                self.blocks.push(Translation {
+                    template,
+                    offset: std::array::from_fn(|i| frame.eye[i] + block.offset[i]),
+                });
+            }
+        }
+        Ok(())
+    }
+    fn particles(&mut self, frame: &Frame) -> Result<()> {
+        let template = 0; // 目录首槽是共享粒子四边形。
+        for p in records::<Particle>(frame.particles) {
+            if p.material[0] > 2 {
+                return Err("invalid particle atlas".into());
+            }
+            self.particles.push(SimilarityInstance {
+                template,
+                offset: std::array::from_fn(|i| frame.eye[i] + p.offset[i]),
+                rotation: p.rotation,
+                scale: p.scale,
+            });
+            self.sprites.push(p.material);
+        }
+        Ok(())
+    }
+    fn bones(&mut self, frame: &Frame, resources: &Instances) -> Result<()> {
+        for bone in records::<Bone>(frame.bones) {
+            let template = resources
+                .bone_base
+                .checked_add(bone.part)
+                .ok_or("invalid bone slot")?;
+            self.bones.push(AffineInstance {
+                template,
+                offset: std::array::from_fn(|i| frame.eye[i] + bone.offset[i]),
+                basis: bone.basis,
+            });
+            self.skins.push(
+                *resources
+                    .skins
+                    .get(bone.skin as usize)
+                    .ok_or("unknown skin")?,
+            );
+            self.tints.push(bone.tint);
+        }
+        Ok(())
+    }
+    fn submit(&self, renderer: &mut LiveRenderer, static_count: usize) -> Result<()> {
+        // 命中按 TLAS 槽位寻址。16 B 头后依次为粒子材质、8 B 对齐皮肤地址、部件乘色。
+        let particles = u32::try_from(static_count + self.blocks.len())?;
+        let bones = particles
+            .checked_add(self.particles.len().try_into()?)
+            .ok_or("too many particles")?;
+        let end = bones
+            .checked_add(self.bones.len().try_into()?)
+            .ok_or("too many bones")?;
+        let header = [particles, bones, end, 0];
+        let columns: [&[u8]; 4] = [
+            bytemuck::cast_slice(&header),
+            bytemuck::cast_slice(&self.sprites),
+            bytemuck::cast_slice(&self.skins),
+            bytemuck::cast_slice(&self.tints),
+        ];
+        renderer.dispatch()?.replace_dynamic(
+            InstanceTransforms {
+                translations: &self.blocks,
+                similarities: &self.particles,
+                affines: &self.bones,
+            },
+            &columns.concat(),
+        )?;
+        Ok(())
+    }
+}
+impl Instances {
+    /// 三个连续输入段分别编码下落方块、粒子和生物部件。相同输入只在静态前缀仍有效时复用。
+    pub fn publish(
+        &mut self,
+        renderer: &mut LiveRenderer,
+        catalog: &Terrain,
+        origin: [i32; 3],
+        static_count: usize,
+        packet: &[u8],
+    ) -> Result<()> {
+        if !self.last_frame.is_empty() && self.last_frame == packet {
+            return Ok(());
+        }
+        let frame = Frame::read(packet, origin)?;
+        if self.last_frame.is_empty()
+            && frame.blocks.is_empty()
+            && frame.particles.is_empty()
+            && frame.bones.is_empty()
+        {
+            return Ok(());
+        }
+        let mut output = Publication::default();
+        output.blocks(&frame, self, catalog)?;
+        output.particles(&frame)?;
+        output.bones(&frame, self)?;
+        output.submit(renderer, static_count)?;
+        self.last_frame.clear();
+        if !(output.blocks.is_empty() && output.particles.is_empty() && output.bones.is_empty()) {
+            self.last_frame.extend_from_slice(packet);
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn streams_have_independent_strides_and_bounds() {
+        assert_eq!(
+            [
+                size_of::<FallingBlock>(),
+                size_of::<Particle>(),
+                size_of::<Bone>()
+            ],
+            [28, 56, 60]
+        );
+        let mut packet = vec![0; 24];
+        packet.extend(bytemuck::cast_slice(&[28u32, 0, 60]));
+        packet.extend([1; 28]);
+        packet.extend([3; 60]);
+        let frame = Frame::read(&packet, [1, 0, -1]).unwrap();
+        assert_eq!(frame.eye, [-16., 0., 16.]);
+        assert!(frame.particles.is_empty());
+        assert_eq!(frame.blocks, &[1; 28]);
+        assert_eq!(frame.bones, &[3; 60]);
+        packet.pop();
+        assert!(Frame::read(&packet, [0; 3]).is_err());
+        packet[24] = 27;
+        assert!(Frame::read(&packet, [0; 3]).is_err());
+    }
+}

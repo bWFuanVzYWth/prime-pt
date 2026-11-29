@@ -38,13 +38,13 @@ pub unsafe extern "C" fn prime_device(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_dirty(app: *mut App, x: i32, y: i32, z: i32, column: i32) {
     unsafe {
-        (*app).batch().invalidate(x, y, z, column != 0);
+        (*app).invalidate([x, y, z], column != 0, column == 1);
     }
 }
 
-/// 写入批次原点并返回脏 section 掩码。
+/// 返回待捕获的对齐原点和掩码，同时提交已经就绪的覆盖变化。
 /// # Safety
-/// app 有效且独占，origin 指向三个可写的 i32。
+/// app 有效且独占，origin 和 mask 分别指向可写的三个 i32 和一个 u64。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_plan(
     app: *mut App,
@@ -53,14 +53,19 @@ pub unsafe extern "C" fn prime_plan(
     z: i32,
     settings: i32,
     reload: i32,
+    min_y: i32,
+    max_y: i32,
     origin: *mut [i32; 3],
-) -> u64 {
-    let plan = unsafe { (*app).batch() };
-    let dirty = plan.take([x, y, z], settings, reload != 0);
-    unsafe {
-        origin.write(plan.origin());
-    }
-    dirty
+    mask: *mut u64,
+) -> i32 {
+    status(
+        unsafe { (*app).plan([x, y, z], settings, reload != 0, [min_y, max_y]) }.map(
+            |(coord, dirty)| unsafe {
+                origin.write(coord);
+                mask.write(dirty);
+            },
+        ),
+    )
 }
 
 /// 发布本次捕获的数据。
@@ -69,6 +74,14 @@ pub unsafe extern "C" fn prime_plan(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_sections(app: *mut App, packet: *const u8, bytes: u32) -> i32 {
     status(unsafe { (*app).publish(std::slice::from_raw_parts(packet, bytes as usize)) })
+}
+
+/// 提交当前模型资源代的新部件和皮肤。
+/// # Safety
+/// 渲染线程独占 app，packet 在调用期间可读 bytes 字节。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_models(app: *mut App, packet: *const u8, bytes: u32) -> i32 {
+    status(unsafe { (*app).models(std::slice::from_raw_parts(packet, bytes as usize)) })
 }
 
 /// 绘制到本帧宿主附件。
@@ -81,10 +94,24 @@ pub unsafe extern "C" fn prime_frame(
     target: u64,
     depth: u64,
     atlas: u64,
+    particles: u64,
+    items: u64,
+    features: *const u8,
+    bytes: u32,
     width: u32,
     height: u32,
 ) -> i32 {
-    match unsafe { (*app).frame(&*camera, target, depth, atlas, width, height) } {
+    match unsafe {
+        (*app).frame(
+            &*camera,
+            target,
+            depth,
+            [atlas, particles, items],
+            std::slice::from_raw_parts(features, bytes as usize),
+            width,
+            height,
+        )
+    } {
         Ok(prime_pt::FrameStatus::Submitted) => 1,
         Ok(_) => 0,
         Err(error) => status(Err(error)),

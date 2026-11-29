@@ -32,6 +32,8 @@ abstract class LevelExtractorMixin {
             levelRenderState.gameTime = level.getGameTime();
             levelRenderState.worldPartialTicks = ticks;
             extractPlayerState(camera, delta, ticks, levelRenderState.playerRenderState);
+            if (mode == WorldRaster.Mode.PRIME)
+                ClientSession.extract(camera, ticks, levelRenderState.particlesRenderState);
             level.getChunkSource().flipUpdateTrackingSets();
             ci.cancel();
         }

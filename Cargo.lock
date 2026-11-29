@@ -299,6 +299,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chunk_manager"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -519,6 +526,12 @@ dependencies = [
  "glam",
  "shader_build",
 ]
+
+[[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "equivalent"
@@ -742,6 +755,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "instances"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "laser_engine",
+ "prime_renderer",
+ "terrain",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -839,6 +862,7 @@ name = "laser_engine"
 version = "0.1.0"
 dependencies = [
  "brdf",
+ "chunk_manager",
  "color",
  "drt",
  "laser_capture",
@@ -856,6 +880,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "scopeguard",
+ "shader_build",
  "thiserror 2.0.21",
  "wgpu",
  "winit",
@@ -1526,6 +1551,9 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 name = "prime_pt"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "instances",
+ "laser_engine",
  "prime_renderer",
  "terrain",
 ]
@@ -1618,6 +1646,16 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+]
+
+[[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
 ]
 
 [[package]]
@@ -1931,6 +1969,7 @@ name = "terrain"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "rayon",
 ]
 
 [[package]]

@@ -4,5 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+instances = { path = "../instances" }
 terrain = { path = "../terrain" }
 prime_renderer = { path = "../renderer" }
+laser_engine.workspace = true
+
+bytemuck.workspace = true

@@ -1,0 +1,131 @@
+package dev.laser.primept;
+
+import java.nio.*;
+import net.minecraft.client.*;
+import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.state.level.ParticlesRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.block.Block;
+
+/** 每次提取覆盖上一帧。原版只在 extract 同步调用栈内向此缓冲写粒子。 */
+public final class DynamicCapture {
+    private static final ThreadLocal<DynamicCapture> collecting = new ThreadLocal<>();
+    private final TerrainPacket blocks = new TerrainPacket(), particlesStream = new TerrainPacket(),
+                                bones = new TerrainPacket();
+    private final TerrainPacket packet = new TerrainPacket(true);
+    private final Object modelSet, blockModels, atlas;
+    private final LivingModels living;
+    DynamicCapture(Minecraft mc, TerrainPacket resources) throws java.io.IOException {
+        modelSet = mc.getEntityModels();
+        blockModels = mc.getModelManager().getBlockStateModelSet();
+        atlas = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+        living = new LivingModels(resources);
+    }
+    boolean matches(Minecraft mc) {
+        return modelSet == mc.getEntityModels() &&
+            blockModels == mc.getModelManager().getBlockStateModelSet() &&
+            atlas == mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+    }
+    void bone(int part, int skin, int tint, org.joml.Matrix4f m) {
+        if (m.determinant3x3() == 0)
+            return;
+        bones.integer(part);
+        bones.integer(skin);
+        bones.integer(tint);
+        bones.scalar(m.m30());
+        bones.scalar(m.m31());
+        bones.scalar(m.m32());
+        bones.scalar(m.m00());
+        bones.scalar(m.m01());
+        bones.scalar(m.m02());
+        bones.scalar(m.m10());
+        bones.scalar(m.m11());
+        bones.scalar(m.m12());
+        bones.scalar(m.m20());
+        bones.scalar(m.m21());
+        bones.scalar(m.m22());
+    }
+    ByteBuffer bytes() {
+        return packet.bytes();
+    }
+    void extract(Camera camera, float ticks, ParticlesRenderState particles) {
+        blocks.clear();
+        particlesStream.clear();
+        bones.clear();
+        packet.clear();
+        var mc = Minecraft.getInstance();
+        var eye = camera.position();
+        var frustum = camera.getCullFrustum();
+        packet.coordinate(eye.x);
+        packet.coordinate(eye.y);
+        packet.coordinate(eye.z);
+        for (var entity : mc.level.entitiesForRendering()) {
+            if (entity == camera.entity() && !camera.isDetached())
+                continue;
+            var dispatcher = mc.getEntityRenderDispatcher();
+            if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks))
+                continue;
+            if(dispatcher.getRenderer(entity) instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
+                var state = (net.minecraft.client.renderer.entity.state.LivingEntityRenderState)
+                                dispatcher.extractEntity(entity, ticks);
+                living.capture(renderer, state, eye, this);
+            }
+            if (!(entity instanceof FallingBlockEntity block))
+                continue;
+            var pos = block.getPosition(ticks);
+            var seed = block.getStartPos();
+            blocks.integer(Block.getId(block.getBlockState()));
+            blocks.integer(seed.getX());
+            blocks.integer(seed.getY());
+            blocks.integer(seed.getZ());
+            blocks.scalar((float)(pos.x - eye.x - 0.5));
+            blocks.scalar((float)(pos.y - eye.y));
+            blocks.scalar((float)(pos.z - eye.z - 0.5));
+        }
+        collecting.set(this);
+        try {
+            mc.particleEngine.extract(particles, new Frustum(frustum).offset(-3), camera, ticks);
+        } finally {
+            collecting.remove();
+        }
+        packet.integer(blocks.size());
+        packet.integer(particlesStream.size());
+        packet.integer(bones.size());
+        packet.append(blocks.bytes());
+        packet.append(particlesStream.bytes());
+        packet.append(bones.bytes());
+    }
+    /** 仅在 Prime 的粒子提取范围内消费原版 billboard 提交。 */
+    public static boolean billboard(SingleQuadParticle.Layer layer, float x, float y, float z,
+                                    float qx, float qy, float qz, float qw, float scale, float u0,
+                                    float u1, float v0, float v1, int color) {
+        var capture = collecting.get();
+        if (capture == null)
+            return false;
+        var atlas = layer.textureAtlasLocation();
+        int index = atlas.equals(TextureAtlas.LOCATION_BLOCKS)      ? 0
+                    : atlas.equals(TextureAtlas.LOCATION_PARTICLES) ? 1
+                    : atlas.equals(TextureAtlas.LOCATION_ITEMS)     ? 2
+                                                                    : -1;
+        if (index >= 0 && scale > 0 && color >>> 24 >= 128) {
+            var out = capture.particlesStream;
+            out.integer(index);
+            out.integer(color);
+            out.scalar(u0);
+            out.scalar(v0);
+            out.scalar(u1);
+            out.scalar(v1);
+            out.scalar(x);
+            out.scalar(y);
+            out.scalar(z);
+            out.scalar(qx);
+            out.scalar(qy);
+            out.scalar(qz);
+            out.scalar(qw);
+            out.scalar(scale);
+        }
+        return true;
+    }
+}

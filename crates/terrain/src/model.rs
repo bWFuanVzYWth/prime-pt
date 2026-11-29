@@ -36,6 +36,29 @@ impl Model {
             _ => return Err("unknown baked model"),
         })
     }
+    pub(super) fn all_parts(&self, out: &mut Vec<u32>) {
+        match self {
+            Self::Empty => (),
+            Self::Part(id) => out.push(*id),
+            Self::Weighted { entries, .. } => {
+                for (_, child) in entries {
+                    child.all_parts(out)
+                }
+            }
+            Self::Multipart(children) => {
+                for child in children {
+                    child.all_parts(out)
+                }
+            }
+        }
+    }
+    pub(super) fn needs_seed(&self) -> bool {
+        match self {
+            Self::Empty | Self::Part(_) => false,
+            Self::Weighted { .. } => true,
+            Self::Multipart(children) => children.iter().any(Self::needs_seed),
+        }
+    }
     pub(super) fn collect(&self, rng: &mut LegacyRandom, parts: &mut Vec<u32>) {
         match self {
             Self::Empty => (),

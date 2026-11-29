@@ -1,6 +1,6 @@
 use super::{Result, TriangleInstance, TriangleScene, create_dispatch};
 use pre_trace::Params;
-use std::{collections::BTreeSet, fs, path::Path, sync::atomic::Ordering};
+use std::{collections::BTreeSet, fs, path::Path};
 use winit::dpi::PhysicalSize;
 
 /// 已解码的首命中回放输入。
@@ -88,9 +88,6 @@ pub fn replay(capture: ReplayScene, width: u32, validate: bool, output: &Path) -
             laser_engine::capture::write_png(&output.join(format!("{name}.png")), w, h, &rgba)?;
         }
     }
-    drop(dispatch);
-    if laser_engine::vulkan::VALIDATION_ERRORS.load(Ordering::Relaxed) != 0 {
-        return Err("Vulkan validation errors".into());
-    }
+    dispatch.close()?;
     Ok(())
 }

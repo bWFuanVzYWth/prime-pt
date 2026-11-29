@@ -1,15 +1,17 @@
 //! 一次开启到关闭之间的实时会话。宿主设备借用随渲染器一起结束。
 use prime_renderer::LiveRenderer;
 pub use prime_renderer::{BorrowedDevice, CameraSnapshot, FrameStatus, Result};
-use terrain::{Terrain, VirtualSection};
+use world::World;
+mod world;
 
 pub struct App {
-    renderer: LiveRenderer,
-    terrain: Terrain,
+    // renderer 先结束在途帧，再释放命中着色器按地址读取的皮肤缓冲。
+    world: World,
+    instances: instances::Instances,
 }
 
 impl App {
-    /// 从宿主借用设备，为本次会话创建空地形和捕获计划。
+    /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::bind_host 的契约并存活到 App 销毁。
     pub unsafe fn new(host: BorrowedDevice) -> Self {
@@ -18,23 +20,53 @@ impl App {
             renderer.bind_host(host);
         }
         Self {
-            renderer,
-            terrain: Terrain::default(),
+            instances: Default::default(),
+            world: World::new(renderer),
         }
     }
 
-    /// 返回当前虚拟 section，供 Minecraft 转发变化并取得待捕获掩码。
-    pub fn batch(&mut self) -> &mut VirtualSection {
-        &mut self.terrain.batch
+    /// 转发来自 Minecraft 的 section 或整列更新。列卸载撤销就绪证明，完整列到达可唤醒等待者。
+    pub fn invalidate(&mut self, pos: [i32; 3], column: bool, available: bool) {
+        self.world.invalidate(pos, column, available);
     }
 
-    /// 消费捕获快照并向渲染器发布本次地形。
+    /// 推进三维覆盖并返回本帧需要捕获的 section 原点与槽位。
+    /// 非零掩码要求宿主在下一轮规划前恰好调用一次 [`Self::publish`]，只交回选中的槽位。
+    /// 掩码为零时，资源重载仍需交回一次目录包。捕获或发布失败由宿主关闭本次会话。
+    pub fn plan(
+        &mut self,
+        pos: [i32; 3],
+        settings: i32,
+        reload: bool,
+        heights: [i32; 2],
+    ) -> Result<([i32; 3], u64)> {
+        let before = self.world.static_generation;
+        let plan = self.world.plan(pos, settings, reload, heights)?;
+        if self.world.static_generation != before {
+            self.instances.static_replaced();
+        }
+        Ok(plan)
+    }
+
+    /// 消费本轮唯一的捕获响应。前八字节为小端 6×6 缺列掩码，位号为 z*6+x。
+    /// 接着的八字节为下帧续捕的槽位。缺列掩码非零时只允许资源目录，保留构建请求直至依赖补齐；重复或未请求的响应返回错误。
     pub fn publish(&mut self, packet: &[u8]) -> Result<()> {
-        self.terrain.apply(packet)?;
-        let (vertices, storage) = self.terrain.pack()?;
-        self.renderer.upload(&vertices, &storage)
+        let (mask, payload) = packet
+            .split_at_checked(8)
+            .ok_or("missing dependency mask")?;
+        let missing = u64::from_le_bytes(mask.try_into()?);
+        let (remaining, payload) = payload
+            .split_at_checked(8)
+            .ok_or("missing remaining mask")?;
+        self.world
+            .respond_slice(payload, missing, u64::from_le_bytes(remaining.try_into()?))?;
+        Ok(())
     }
-
+    /// 显式构建整代实例模板，撤回旧 TLAS 后一起替换目录和皮肤。
+    pub fn models(&mut self, packet: &[u8]) -> Result<()> {
+        self.instances
+            .models(&mut self.world.renderer, &self.world.catalog, packet)
+    }
     /// 使用本帧借入的相机和图像渲染当前批次。
     /// # Safety
     /// 图像和图集须满足 LiveRenderer::draw 的布局、同步和生命周期要求。
@@ -43,14 +75,22 @@ impl App {
         camera: &CameraSnapshot,
         target: u64,
         depth: u64,
-        atlas: u64,
+        atlas: [u64; 3],
+        features: &[u8],
         width: u32,
         height: u32,
     ) -> Result<FrameStatus> {
+        self.instances.publish(
+            &mut self.world.renderer,
+            &self.world.catalog,
+            self.world.origin,
+            self.world.static_count,
+            features,
+        )?;
         unsafe {
-            self.renderer.draw(
+            self.world.renderer.draw(
                 camera,
-                self.terrain.batch.origin(),
+                self.world.origin,
                 target,
                 depth,
                 atlas,

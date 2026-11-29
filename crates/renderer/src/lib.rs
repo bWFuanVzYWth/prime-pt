@@ -1,6 +1,6 @@
 //! 组装首命中管线、实时显示后处理与回放输出。
 mod replay;
-pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, TriangleInstance};
+pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayGeometry, TriangleInstance};
 use laser_engine::vulkan::{DisplayProgram, RayDispatch, TriangleScene};
 pub use replay::{ReplayScene, replay};
 use winit::dpi::PhysicalSize;
@@ -72,31 +72,18 @@ impl LiveRenderer {
         self.dispatch = None;
         self.host = Some(host);
     }
-    /// 发布局部坐标中的三角形与着色数据。
-    pub fn upload(&mut self, vertices: &[[[f32; 4]; 3]], storage: &[u8]) -> Result<()> {
-        let count = u32::try_from(vertices.len())?;
-        let scene = TriangleScene {
-            triangles: vertices,
-            storage,
-        };
-        let instance = TriangleInstance {
-            triangles: 0..count,
-            transform: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
-        };
-        let instances = if vertices.is_empty() {
-            &[]
-        } else {
-            std::slice::from_ref(&instance)
-        };
-        if let Some(dispatch) = &mut self.dispatch {
-            dispatch.replace_scene(scene, instances)?;
-        } else {
+    /// 首次使用时创建空场景；随后复用同一条宿主渲染管线。
+    pub fn dispatch(&mut self) -> Result<&mut RayDispatch> {
+        if self.dispatch.is_none() {
             self.dispatch = Some(unsafe {
                 RayDispatch::new_borrowed(
                     self.host.ok_or("missing host device")?,
                     PhysicalSize::new(1, 1),
-                    scene,
-                    instances,
+                    TriangleScene {
+                        triangles: &[],
+                        storage: &[0; 8],
+                    },
+                    &[],
                     pre_trace::host_program(),
                     Some(pre_trace::HOST_ANY_HIT),
                     size_of::<pre_trace::Params>(),
@@ -109,7 +96,7 @@ impl LiveRenderer {
                 )?
             });
         }
-        Ok(())
+        Ok(self.dispatch.as_mut().unwrap())
     }
 
     /// 通过 GPU 复制将显示结果写入宿主颜色附件。
@@ -121,19 +108,19 @@ impl LiveRenderer {
         origin: [i32; 3],
         target: u64,
         depth: u64,
-        atlas: u64,
+        atlas: [u64; 3],
         width: u32,
         height: u32,
     ) -> Result<FrameStatus> {
         let Some(params) = camera.params(origin) else {
             return Ok(FrameStatus::Skipped);
         };
-        let dispatch = self.dispatch.as_mut().ok_or("missing scene")?;
+        let dispatch = self.dispatch()?;
         if dispatch.extent() != (width as usize, height as usize) {
             dispatch.resize(PhysicalSize::new(width, height))?;
         }
         Ok(unsafe {
-            dispatch.submit_to_image_with_depth(
+            dispatch.submit_to_atlases(
                 bytemuck::bytes_of(&params),
                 target,
                 atlas,

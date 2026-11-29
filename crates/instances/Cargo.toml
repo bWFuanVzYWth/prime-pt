@@ -1,0 +1,11 @@
+[package]
+name = "instances"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+terrain = { path = "../terrain" }
+prime_renderer = { path = "../renderer" }
+laser_engine.workspace = true
+
+bytemuck.workspace = true

@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+rayon = "1.11"

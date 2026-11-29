@@ -4,10 +4,19 @@ import java.nio.ByteBuffer;
 
 // 可复用的小端堆缓冲，只在捕获数据超过容量时扩容。
 final class TerrainPacket {
-    private static ByteBuffer buffer(int capacity) {
-        return ByteBuffer.allocate(capacity).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    private ByteBuffer buffer(int capacity) {
+        return (direct ? ByteBuffer.allocateDirect(capacity) : ByteBuffer.allocate(capacity))
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN);
     }
-    private ByteBuffer data = buffer(4096);
+    private final boolean direct;
+    private ByteBuffer data;
+    TerrainPacket() {
+        this(false);
+    }
+    TerrainPacket(boolean direct) {
+        this.direct = direct;
+        data = buffer(4096);
+    }
     void append(ByteBuffer bytes) {
         reserve(bytes.remaining());
         data.put(bytes);
@@ -38,6 +47,16 @@ final class TerrainPacket {
     void integer(int v) {
         reserve(4);
         data.putInt(v);
+    }
+    void words(int[] words) {
+        int bytes = Math.multiplyExact(words.length, Integer.BYTES);
+        reserve(bytes);
+        data.asIntBuffer().put(words);
+        data.position(data.position() + bytes);
+    }
+    void coordinate(double v) {
+        reserve(8);
+        data.putDouble(v);
     }
     void scalar(float v) {
         reserve(4);

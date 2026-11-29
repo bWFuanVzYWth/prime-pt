@@ -18,6 +18,19 @@ public final class ClientSession {
         OptionInstance.createBoolean("Prime PT First Hit", load(), ClientSession::set);
     private static TerrainBatch batch;
     private static LiveNative gpu;
+    private static DynamicCapture dynamic;
+    /** 采集本帧可见的移动方块和面向相机的粒子。 */
+    public static synchronized void extract(
+        net.minecraft.client.Camera camera, float ticks,
+        net.minecraft.client.renderer.state.level.ParticlesRenderState particles) {
+        if (dynamic != null) {
+            try {
+                dynamic.extract(camera, ticks, particles);
+            } catch (Throwable error) {
+                fail(error);
+            }
+        }
+    }
 
     private static boolean failed;
 
@@ -25,16 +38,28 @@ public final class ClientSession {
     public static synchronized boolean prepare() {
         if (!OPTION.get() || failed)
             return false;
-        if (gpu != null)
+        var mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null)
+            return false;
+        if (dynamic != null && dynamic.matches(mc))
             return true;
         try {
-            var backend =
-                ((dev.laser.primept.mixin.DeviceAccess)RenderSystem.getDevice()).primept$backend();
-            if (!(backend instanceof com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
-                !HostTracing.enabled(device))
-                throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
-            gpu = new LiveNative(device);
-            batch = new TerrainBatch();
+            if (gpu == null) {
+                var backend = ((dev.laser.primept.mixin.DeviceAccess)RenderSystem.getDevice())
+                                  .primept$backend();
+                if (!(backend instanceof
+                      com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
+                    !HostTracing.enabled(device))
+                    throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
+                gpu = new LiveNative(device);
+                batch = new TerrainBatch();
+            }
+            // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
+            batch.update(mc, gpu, mc.player.blockPosition());
+            var resources = new TerrainPacket();
+            var next = new DynamicCapture(mc, resources);
+            gpu.models(resources.bytes());
+            dynamic = next;
             return true;
         } catch (Throwable error) {
             fail(error);
@@ -74,7 +99,10 @@ public final class ClientSession {
     public static synchronized void reset() {
         var previous = gpu;
         gpu = null;
+        if (batch != null)
+            batch.close();
         batch = null;
+        dynamic = null;
 
         failed = false;
         if (previous != null)
@@ -84,15 +112,22 @@ public final class ClientSession {
     /** 下一次提交前重新编译变化的地形。 */
     public static synchronized void invalidate(int x, int y, int z) {
         if (gpu != null)
-            gpu.dirty(x, y, z, false);
+            gpu.dirty(x, y, z, 0);
     }
 
     /** 区块数据、邻域或生物群系变化后重新捕获受影响的列。 */
-    public static synchronized void columnChanged(int x, int z) {
+    public static synchronized void columnChanged(int x, int z, boolean available) {
         if (gpu != null)
-            gpu.dirty(x, 0, z, true);
+            gpu.dirty(x, 0, z, available ? 1 : 2);
     }
 
+    private static long atlas(net.minecraft.resources.Identifier id) {
+        return ((com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView)Minecraft.getInstance()
+                    .getTextureManager()
+                    .getTexture(id)
+                    .getTextureView())
+            .vkImageView();
+    }
     /** 转发当前相机和宿主附件，在世界绘制入口交接队列。 */
     public static synchronized void forwardFrame(CameraRenderState state, RenderTarget target) {
         if (gpu == null || !state.initialized || target.width <= 0 || target.height <= 0)
@@ -104,10 +139,6 @@ public final class ClientSession {
             batch.update(mc, gpu, mc.player.blockPosition());
 
             var color = (VulkanGpuTexture)target.getColorTexture();
-            var atlas =
-                (com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView)mc.getTextureManager()
-                    .getTexture(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS)
-                    .getTextureView();
             var depth = (VulkanGpuTexture)target.getDepthTexture();
             var camera = gpu.camera;
             camera.clear();
@@ -116,8 +147,12 @@ public final class ClientSession {
             state.projectionMatrix.get(88, camera);
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
-            boolean drawn = gpu.frame(camera.rewind(), color.vkImage(), depth.vkImage(),
-                                      atlas.vkImageView(), target.width, target.height);
+            boolean drawn = gpu.frame(
+                camera.rewind(), color.vkImage(), depth.vkImage(),
+                atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
+                atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),
+                atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_ITEMS),
+                dynamic.bytes(), target.width, target.height);
             var connection = mc.getConnection();
             if (drawn && connection != null && mc.level.hasChunkAt(state.blockPos)) {
                 var ready = connection.getPlayerCompiledSectionCallback();

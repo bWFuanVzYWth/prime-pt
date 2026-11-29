@@ -75,10 +75,18 @@ impl<'a> BiomeLayers<'a> {
         }
         let side = 16 + radius * 2;
         let mask = r.word()?;
+        let shared = if mask >> 31 != 0 {
+            Some(r.take(side * side * 16)?)
+        } else {
+            None
+        };
         let mut layers = [None; 17];
         for (i, layer) in layers.iter_mut().enumerate() {
             if mask & (1 << i) != 0 {
-                *layer = Some(r.take(side * side * 16)?);
+                *layer = Some(match shared {
+                    Some(data) => data,
+                    None => r.take(side * side * 16)?,
+                });
             }
         }
         Ok(Self {
@@ -106,6 +114,42 @@ impl<'a> BiomeLayers<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_plane_matches_separate_heights_and_consumes_one_plane() {
+        let plane: Vec<_> = (0..18 * 18 * 16).map(|i| (i * 7) as u8).collect();
+        let mask = 1u32 | 1 << 16;
+        let packet = |shared| {
+            let mut bytes = 1u32.to_le_bytes().to_vec();
+            bytes.extend((if shared { mask | 1 << 31 } else { mask }).to_le_bytes());
+            bytes.extend(&plane);
+            if !shared {
+                bytes.extend(&plane);
+            }
+            bytes.extend(42u32.to_le_bytes());
+            bytes
+        };
+        let a = packet(true);
+        let b = packet(false);
+        let (mut a, mut b) = (Reader(&a), Reader(&b));
+        let (shared, full) = (
+            BiomeLayers::read(&mut a).unwrap(),
+            BiomeLayers::read(&mut b).unwrap(),
+        );
+        for y in [0, 8, 15] {
+            for channel in 0..4 {
+                for below in [false, true] {
+                    let at = [15, y, 8];
+                    assert_eq!(
+                        shared.average(at, channel, below),
+                        full.average(at, channel, below)
+                    );
+                }
+            }
+        }
+        assert_eq!(a.word(), Ok(42));
+        assert_eq!(b.word(), Ok(42));
+    }
+
     #[test]
     fn tall_grass_uses_lower_layer_and_integer_rgb_average() {
         let mut layer = vec![0u8; 18 * 18 * 16];

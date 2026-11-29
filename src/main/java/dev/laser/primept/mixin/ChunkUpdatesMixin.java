@@ -14,14 +14,15 @@ abstract class ChunkUpdatesMixin {
     @Inject(method = "replaceWithPacketData", at = @At("RETURN"))
     private void primept$loaded(int x, int z, ClientboundLevelChunkPacketData data,
                                 CallbackInfoReturnable<LevelChunk> ci) {
-        ClientSession.columnChanged(x, z);
+        if (ci.getReturnValue() != null)
+            ClientSession.columnChanged(x, z, true);
     }
     @Inject(method = "drop", at = @At("RETURN"))
     private void primept$dropped(ChunkPos pos, CallbackInfo ci) {
-        ClientSession.columnChanged(pos.x(), pos.z());
+        ClientSession.columnChanged(pos.x(), pos.z(), false);
     }
     @Inject(method = "replaceBiomes", at = @At("RETURN"))
     private void primept$biomes(int x, int z, FriendlyByteBuf data, CallbackInfo ci) {
-        ClientSession.columnChanged(x, z);
+        ClientSession.columnChanged(x, z, true);
     }
 }

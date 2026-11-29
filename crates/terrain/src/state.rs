@@ -4,6 +4,7 @@ use super::{Reader, Result, fluid, model::Model, tint::Tint};
 pub(super) struct Block {
     pub fluid: fluid::State,
     pub model: Model,
+    pub fixed_parts: Option<Vec<u32>>,
     pub leaves: bool,
     pub seed_delta: [i32; 3],
     pub horizontal: f32,
@@ -77,9 +78,16 @@ impl Block {
             "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
             _ => 0.,
         };
+        let model = Model::read(r)?;
+        let fixed_parts = (!model.needs_seed()).then(|| {
+            let mut parts = Vec::new();
+            model.all_parts(&mut parts);
+            parts
+        });
         Ok(Self {
             fluid,
-            model: Model::read(r)?,
+            model,
+            fixed_parts,
             leaves,
             seed_delta,
             horizontal,
