@@ -44,16 +44,17 @@ final class TerrainBatch {
         long budget = Math.clamp(5_000_000 - outside, 250_000, allowance);
         long deadline = start + budget;
         do {
-            if (!advance(mc, gpu, player, budget))
+            if (!advance(mc, gpu, player, deadline))
                 break;
             didWork = true;
         } while (System.nanoTime() + waveCost < deadline);
         previousEnd = System.nanoTime();
     }
 
-    private boolean advance(Minecraft mc, LiveNative gpu, BlockPos player, long budget)
+    private boolean advance(Minecraft mc, LiveNative gpu, BlockPos player, long deadline)
         throws Throwable {
         long began = System.nanoTime();
+        long budget = Math.max(0L, deadline - began);
         var nextTexture =
             mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
         int radius = mc.options.biomeBlendRadius().get();
@@ -62,12 +63,14 @@ final class TerrainBatch {
                          texture != nextTexture;
         boolean leaves = mc.options.cutoutLeaves().get();
         var origin = gpu.origin;
-        long changes = gpu.plan(player,
-                                (mc.options.getEffectiveRenderDistance() << 8) | (radius << 1) |
-                                    (leaves ? 1 : 0),
-                                reload, mc.level.getMinSectionY(), mc.level.getMaxSectionY());
-        if (changes == 0 && !reload)
+        long changes = gpu.plan(
+            player,
+            (mc.options.getEffectiveRenderDistance() << 8) | (radius << 1) | (leaves ? 1 : 0),
+            reload, mc.level.getMinSectionY(), mc.level.getMaxSectionY(), deadline);
+        if (changes == 0 && !reload) {
+            didWork |= System.nanoTime() - deadline >= 0;
             return false;
+        }
         int x = origin.getInt(0), y = origin.getInt(4), z = origin.getInt(8);
         // FULL 列的 section 数组覆盖整个维度高度。36 列齐备即可证明 6³ 邻域完整。
         LevelChunk[] columns = new LevelChunk[36];

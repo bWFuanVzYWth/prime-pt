@@ -1,0 +1,10 @@
+[package]
+name = "mc_rt_surface"
+version.workspace = true
+edition.workspace = true
+
+[features]
+build = ["dep:laser_engine"]
+
+[dependencies]
+laser_engine = { workspace = true, features = ["shader-build"], optional = true }

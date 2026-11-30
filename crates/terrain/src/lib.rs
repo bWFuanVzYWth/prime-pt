@@ -1,5 +1,7 @@
 //! 消费一次性捕获的 section 与邻域状态。原版模型部件、状态对遮挡规则和图集按资源世代共享。
 mod fluid;
+mod rectangle;
+pub use rectangle::RectanglePacker;
 mod model;
 mod virtual_section;
 pub use virtual_section::VirtualSection;
@@ -56,24 +58,30 @@ impl<'a> Snapshot<'a> {
     }
 }
 struct ModelQuad {
+    sprite: [u32; 2],
+    tile: Option<rectangle::Face>,
+    rule: u32,
     face: u32,
     tint: u32,
-    cutout: u32,
+    flags: u32,
     points: [[f32; 5]; 4],
 }
 /// 与 BLAS 图元顺序一致的三列。每个 quad 的四个 xyz 共 48 B，属性保留原始 UV 与 RGB8。
 #[derive(Default)]
 struct Mesh {
+    fluid_uv: Vec<[u32; 9]>,
+    cells: Vec<rectangle::Cell>,
+    world: [i32; 3],
     positions: Vec<[[f32; 3]; 4]>,
     uv: Vec<[[f32; 2]; 4]>,
     colors: Vec<u32>,
 }
 impl Mesh {
-    fn quad(&mut self, points: &[[f32; 5]; 4], offset: [f32; 3], rgb: u32, cutout: u32) {
+    fn quad(&mut self, points: &[[f32; 5]; 4], offset: [f32; 3], rgb: u32, flags: u32) {
         self.positions
             .push(points.map(|v| std::array::from_fn(|i| v[i] + offset[i])));
         self.uv.push(points.map(|v| [v[3], v[4]]));
-        self.colors.push((rgb & 0xffffff) | (cutout << 24));
+        self.colors.push((rgb & 0xffffff) | (flags << 24));
     }
 }
 
@@ -84,7 +92,23 @@ struct Part {
     untinted: bool,
 }
 impl Part {
-    fn new(quads: Vec<ModelQuad>) -> Self {
+    fn new(mut quads: Vec<ModelQuad>) -> Self {
+        // 旧 Prime surfaces::mapping：十字草和发光地衣的共面正反片各有自己的 UV。
+        // 只在两面具有相同可见条件时按绕序裁背，未配对的单片继续双面显示。
+        for i in 0..quads.len() {
+            let (before, rest) = quads.split_at_mut(i);
+            let q = &mut rest[0];
+            for other in before {
+                if other.face == q.face
+                    && (0..4).any(|k| {
+                        (0..4).all(|j| other.points[(k + 4 - j) % 4][..3] == q.points[j][..3])
+                    })
+                {
+                    q.flags |= 2;
+                    other.flags |= 2;
+                }
+            }
+        }
         let faces = quads.iter().fold(0, |mask, q| mask | 1 << q.face);
         let untinted = quads.iter().all(|q| q.tint == u32::MAX);
         Self {
@@ -133,6 +157,7 @@ impl Drop for MeshWorkers {
 }
 #[derive(Default)]
 pub struct Terrain {
+    rules: rectangle::Rules,
     workers: Option<MeshWorkers>,
     states: HashMap<u32, state::Block>,
     parts: Vec<Part>,
@@ -147,7 +172,7 @@ impl Terrain {
             .filter(|(_, p)| p.untinted && !p.quads.is_empty())
             .map(|(i, _)| i as u32)
     }
-    /// 借用烘焙部件的局部顶点及 cutout 标志，借用期内目录保持有效。
+    /// 借用烘焙部件的局部顶点、材质标志和着色方向，借用期内目录保持有效。
     pub fn untinted_quads(
         &self,
         id: u32,
@@ -157,7 +182,7 @@ impl Terrain {
             .get(id as usize)
             .filter(|p| p.untinted)
             .ok_or("invalid untinted part")?;
-        Ok(part.quads.iter().map(|q| (&q.points, q.cutout)))
+        Ok(part.quads.iter().map(|q| (&q.points, q.flags)))
     }
     /// 对应 FallingBlockRenderer 的 randomSeedPos。只返回当前可共享的完整模型部件。
     pub fn parts_at(&self, id: u32, pos: [i32; 3], out: &mut Vec<u32>) -> Result<()> {
@@ -186,16 +211,21 @@ impl Terrain {
         let mut r = Reader(packet);
         let width = r.word()?;
         if width != 0 {
-            if r.word()? == 0 {
+            let height = r.word()?;
+            if height == 0 {
                 return Err("invalid atlas height");
             }
+            self.rules = Default::default();
+            self.rules.atlas_size = [width, height];
             self.states.clear();
             self.parts.clear();
             self.faces.clear();
         }
         let mut states = r.sub()?;
+        let mut changed = Vec::new();
         while !states.0.is_empty() {
             let id = states.word()?;
+            changed.push(id);
             self.states.insert(id, state::Block::read(&mut states)?);
         }
         let mut parts = r.sub()?;
@@ -204,18 +234,29 @@ impl Terrain {
             for _ in 0..parts.word()? {
                 let face = parts.word()?;
                 let tint = parts.word()?;
-                let cutout = parts.word()?;
-                if face > 6 || cutout > 1 {
+                let flags = parts.word()?;
+                if face > 6 || !matches!(flags & 31, 0 | 1 | 16) || flags >> 5 > 6 {
                     return Err("invalid model face");
                 }
+                let sprite = [parts.word()?, parts.word()?];
+                let points = parts.points()?;
+                let tile = rectangle::Face::read(&points);
+                let rule = tile.map_or(0, |f| self.rules.fixed(f));
                 model.push(ModelQuad {
+                    sprite,
+                    tile,
+                    rule,
                     face,
                     tint,
-                    cutout,
-                    points: parts.points()?,
+                    flags,
+                    points,
                 });
             }
             self.parts.push(Part::new(model));
+        }
+        for id in changed {
+            let block = self.states.get_mut(&id).unwrap();
+            block.rules = self.rules.prepare(&block.model, &self.parts);
         }
         let mut faces = r.sub()?;
         while !faces.0.is_empty() {
@@ -292,7 +333,10 @@ impl Terrain {
         } = snapshot;
         let state = |i: usize| u32::from_le_bytes(grid[i * 4..i * 4 + 4].try_into().unwrap());
         let origin = [slot & 3, slot >> 4, slot >> 2 & 3].map(|v| (v * 16) as f32);
-        let mut mesh = Mesh::default();
+        let mut mesh = Mesh {
+            world: std::array::from_fn(|i| absolute[i] - origin[i] as i32),
+            ..Default::default()
+        };
         let mut parts = Vec::new();
         let mut pairs = [(u32::MAX, u32::MAX, 0u32); 256];
         for pos in 0..4096 {
@@ -362,27 +406,50 @@ impl Terrain {
                 mask |= entry.2 & (1 << face);
             }
             // ModelBlockRenderer.forceOpaque 对关闭 cutoutLeaves 的树叶禁用 alpha 裁切。
+            let first_cell = mesh.cells.len();
             for &part in selected {
                 let model = self.parts.get(part as usize).ok_or("unknown model part")?;
                 if model.faces & mask == 0 {
                     continue;
                 }
-                for q in &model.quads {
+                let rules = block.rules.get(&part);
+                for (index, q) in model.quads.iter().enumerate() {
                     if mask & (1 << q.face) == 0 {
                         continue;
                     }
                     let color = block.tint.color(q.tint, at, &biomes)?;
-                    mesh.quad(
-                        &q.points,
-                        offset,
-                        color,
-                        if block.leaves && !cutout_leaves {
-                            0
-                        } else {
-                            q.cutout
-                        },
-                    );
+                    let flags = if block.leaves && !cutout_leaves {
+                        q.flags & !1
+                    } else {
+                        q.flags | u32::from(block.force_cutout)
+                    };
+                    if let Some(cell) = q.tile.and_then(|f| {
+                        f.cell(
+                            offset,
+                            rules.map_or(q.rule, |r| r[index]),
+                            q.sprite,
+                            color & 0xffffff
+                                | flags << 24
+                                | if block.wire && q.tint == u32::MAX
+                                    || block.grass_overlay
+                                        && q.tint != u32::MAX
+                                        && q.points.iter().any(|p| p[1] != q.points[0][1])
+                                {
+                                    rectangle::OVERLAY
+                                } else {
+                                    0
+                                },
+                            block.seed_delta,
+                        )
+                    }) {
+                        mesh.cells.push(cell);
+                    } else {
+                        mesh.quad(&q.points, offset, color, flags);
+                    }
                 }
+            }
+            if block.wire || block.grass_overlay {
+                rectangle::combine_layers(&mut mesh.cells, first_cell);
             }
         }
         Ok(mesh)

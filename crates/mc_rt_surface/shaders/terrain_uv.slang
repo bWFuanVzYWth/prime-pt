@@ -1,0 +1,76 @@
+#include "legacy_random.slang"
+
+// 右/上边界归入最后一格，格内坐标可以恰好为 1。底图和贴层共用这次定位。
+struct Tile {
+    uint2 cell;
+    float2 uv;
+};
+func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
+    let extent = uint2(rect[1], rect[2]);
+    let p = saturate((primitive & 1) == 0 ? float2(bary.x + bary.y, bary.y)
+                                          : float2(bary.x, bary.x + bary.y)) *
+            extent;
+    let cell = min(uint2(p), extent - 1);
+    return {cell, p - float2(cell)};
+}
+
+// 规则由 terrain::rectangle 按先序编码，multipart 的每个子模型从同一个 nextLong 开始。
+static const uint FIXED_UV = 0, MULTIPART = 2;
+func select_uv(rule : uint *, rect : uint *, cell : uint2) -> uint * {
+    var node = rule;
+    if (node[0] == FIXED_UV)
+        return node;
+    var pos = int3(rect[5], rect[6], rect[7]);
+    pos[rect[3]] += int(cell.x);
+    pos[rect[4]] += int(cell.y);
+    var state = position_seed(pos);
+    while (node[0] != FIXED_UV) {
+        if (node[0] == MULTIPART) {
+            let hi = next_word(state);
+            let lo = next_word(state);
+            state = uint2(lo, hi - (lo >> 31)) ^ LCG_MULTIPLIER;
+            node = node + 1;
+        } else {
+            let choice = next_bounded(state, node[1]);
+            uint i = 2;
+            while (choice >= node[i])
+                i += 2;
+            node = node + node[i + 1];
+        }
+    }
+    return node;
+}
+
+// 轴向 sprite 的两个端点各占一个字。保留原三角形的插值方向，避免旋转后的边界舍入差异。
+func rectangle_texel(mapping : uint, first : uint, last : uint, uv : float2) -> int2 {
+    let a = int2(first & 0xffffu, first >> 16);
+    let c = int2(last & 0xffffu, last >> 16);
+    let origin = min(a, c);
+    let span = c - a;
+    let f = (mapping & 4) != 0 ? uv.yx : uv;
+    let from_c = (mapping & 1) != 0 && uv.x + uv.y > 1;
+    let local = from_c ? float2(c - origin) - span * (1 - f) : float2(a - origin) + span * f;
+    return min(origin + int2(local), max(a, c) - 1);
+}
+
+// 非矩形或亚像素 UV 保留四个局部纹素坐标与采样边界。
+func tile_texel(rule : uint *, rect : uint *, tile : Tile) -> int2 {
+    let node = select_uv(rule, rect, tile.cell);
+    let mapping = node[1];
+    if ((mapping & 2) != 0)
+        return rectangle_texel(mapping, node[2], node[3], tile.uv);
+    let origin = int2(node[2], node[3]);
+    let last = int2(node[4], node[5]);
+    let a = asfloat(uint2(node[6], node[7]));
+    let b = asfloat(uint2(node[8], node[9]));
+    let c = asfloat(uint2(node[10], node[11]));
+    let d = asfloat(uint2(node[12], node[13]));
+    let f = tile.uv;
+    float2 local;
+    if (node[1] == 0)
+        local = f.x >= f.y ? a + (b - a) * f.x + (c - b) * f.y : a + (c - d) * f.x + (d - a) * f.y;
+    else
+        local = f.x + f.y <= 1 ? a + (b - a) * f.x + (d - a) * f.y
+                               : c + (d - c) * (1 - f.x) + (b - c) * (1 - f.y);
+    return clamp(origin + max(int2(floor(local)), 0), 0, last);
+}

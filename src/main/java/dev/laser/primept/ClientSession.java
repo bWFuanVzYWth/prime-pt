@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import java.io.IOException;
 import java.nio.file.*;
+import java.util.List;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
@@ -14,8 +15,23 @@ public final class ClientSession {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("prime_pt");
     private static final Path CONFIG =
         FabricLoader.getInstance().getConfigDir().resolve("prime-pt-first-hit.txt");
-    public static final OptionInstance<Boolean> OPTION =
-        OptionInstance.createBoolean("Prime PT First Hit", load(), ClientSession::set);
+    public enum Mode {
+        OFF("Off"),
+        REALTIME_PT("Realtime PT"),
+        VANILLA_RT("Vanilla RT");
+
+        final String label;
+        Mode(String label) {
+            this.label = label;
+        }
+    }
+    private static final com.mojang.serialization.Codec<Mode> CODEC =
+        com.mojang.serialization.Codec.STRING.xmap(Mode::valueOf, Mode::name);
+    public static final OptionInstance<Mode> OPTION = new OptionInstance<>(
+        "Prime Renderer", OptionInstance.noTooltip(),
+        (caption, mode)
+            -> net.minecraft.network.chat.Component.literal("Prime Renderer: " + mode.label),
+        new OptionInstance.Enum<>(List.of(Mode.values()), CODEC), load(), ClientSession::set);
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
@@ -36,7 +52,7 @@ public final class ClientSession {
 
     /** 在暂停原版前检查宿主能力并打开会话。地形和光追资源在首次发布时创建。 */
     public static synchronized boolean prepare() {
-        if (!OPTION.get() || failed)
+        if (OPTION.get() == Mode.OFF || failed)
             return false;
         var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null)
@@ -51,7 +67,7 @@ public final class ClientSession {
                       com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
                     !HostTracing.enabled(device))
                     throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
-                gpu = new LiveNative(device);
+                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT);
                 batch = new TerrainBatch();
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
@@ -77,23 +93,28 @@ public final class ClientSession {
         LOG.error("Prime session failed; restoring vanilla rendering", error);
     }
 
-    private static boolean load() {
+    private static Mode load() {
         try {
-            return Files.isRegularFile(CONFIG) &&
-                Boolean.parseBoolean(Files.readString(CONFIG).trim());
+            if (Files.isRegularFile(CONFIG)) {
+                return switch (Files.readString(CONFIG).trim()) {
+                    case "true", "REALTIME_PT" -> Mode.REALTIME_PT;
+                    case "VANILLA_RT" -> Mode.VANILLA_RT;
+                    default -> Mode.OFF;
+                };
+            }
         } catch (IOException e) {
-            LOG.warn("Cannot read first-hit setting", e);
-            return false;
+            LOG.warn("Cannot read renderer setting", e);
         }
+        return Mode.OFF;
     }
-    private static void set(boolean enabled) {
+
+    private static void set(Mode mode) {
+        reset();
         try {
-            Files.writeString(CONFIG, Boolean.toString(enabled));
+            Files.writeString(CONFIG, mode.name());
         } catch (IOException e) {
-            LOG.warn("Cannot save first-hit setting", e);
+            LOG.warn("Cannot save renderer setting", e);
         }
-        if (!enabled)
-            reset();
     }
     /** 游戏退出世界、切换维度或关闭显示时释放资源。 */
     public static synchronized void reset() {
@@ -145,6 +166,14 @@ public final class ClientSession {
             camera.putDouble(state.pos.x).putDouble(state.pos.y).putDouble(state.pos.z);
             state.viewRotationMatrix.get(24, camera);
             state.projectionMatrix.get(88, camera);
+            var light = mc.level.cardinalLighting();
+            camera.position(152);
+            camera.putFloat(light.down())
+                .putFloat(light.up())
+                .putFloat(light.north())
+                .putFloat(light.south())
+                .putFloat(light.west())
+                .putFloat(light.east());
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(

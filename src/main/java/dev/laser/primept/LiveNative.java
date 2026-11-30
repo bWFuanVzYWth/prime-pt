@@ -17,7 +17,8 @@ final class LiveNative implements AutoCloseable {
 
     private final MethodHandle models, scene, frame, reset, dirty, plan;
 
-    LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device) throws Throwable {
+    LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt)
+        throws Throwable {
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
         dll = Files.createTempFile("prime-pt-live-", ".dll");
         try {
@@ -27,14 +28,15 @@ final class LiveNative implements AutoCloseable {
             var linker = Linker.nativeLinker();
             var bind = linker.downcallHandle(library.findOrThrow("prime_device"),
                                              FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
-                                                                   JAVA_LONG, JAVA_LONG, JAVA_INT));
+                                                                   JAVA_LONG, JAVA_LONG, JAVA_INT,
+                                                                   JAVA_INT));
             dirty = linker.downcallHandle(
                 library.findOrThrow("prime_dirty"),
                 FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
             plan = linker.downcallHandle(
                 library.findOrThrow("prime_plan"),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
-                                      JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS, ADDRESS));
             scene =
                 linker.downcallHandle(library.findOrThrow("prime_sections"),
                                       FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -47,13 +49,13 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(24 + 2 * 64);
+            camera = buffer(24 + 2 * 64 + 6 * 4);
             origin = buffer(24);
-            app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
-                                                  device.vkDevice().getPhysicalDevice().address(),
-                                                  device.vkDevice().address(),
-                                                  device.graphicsQueue().vkQueue().address(),
-                                                  device.graphicsQueue().queueFamilyIndex());
+            app = (MemorySegment)bind.invokeExact(
+                device.instance().vkInstance().address(),
+                device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
+                device.graphicsQueue().vkQueue().address(),
+                device.graphicsQueue().queueFamilyIndex(), vanillaRt ? 1 : 0);
 
         } catch (Throwable e) {
             arena.close();
@@ -74,11 +76,13 @@ final class LiveNative implements AutoCloseable {
         }
     }
 
-    long plan(net.minecraft.core.BlockPos pos, int settings, boolean reload, int minY, int maxY)
-        throws Throwable {
+    long plan(net.minecraft.core.BlockPos pos, int settings, boolean reload, int minY, int maxY,
+              long deadline) throws Throwable {
         var out = MemorySegment.ofBuffer(origin);
+        var mask = out.asSlice(16);
+        long remaining = Math.max(0L, deadline - System.nanoTime());
         int status = (int)plan.invokeExact(app, pos.getX(), pos.getY(), pos.getZ(), settings,
-                                           reload ? 1 : 0, minY, maxY, out, out.asSlice(16));
+                                           reload ? 1 : 0, minY, maxY, remaining, out, mask);
         if (status != 0)
             throw new IllegalStateException("Terrain planning failed");
         return origin.getLong(16);

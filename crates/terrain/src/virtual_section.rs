@@ -22,7 +22,7 @@ impl Default for VirtualSection {
 }
 impl VirtualSection {
     pub(crate) fn replace(&mut self, slot: usize, mesh: Mesh) {
-        self.sections[slot] = if mesh.positions.is_empty() {
+        self.sections[slot] = if mesh.positions.is_empty() && mesh.cells.is_empty() {
             Section::Empty
         } else {
             Section::Geometry(Box::new(mesh))
@@ -37,15 +37,14 @@ impl VirtualSection {
             }
         }
     }
-    /// 独立打包本批次已捕获的槽。
-    pub fn pack(&self) -> (Vec<[[f32; 3]; 4]>, Vec<u32>) {
-        self.pack_over(None)
-    }
-
-    /// 按相同顺序拼接局部三角形与四边形属性，供单个 BLAS 使用。
-    /// 第 i 条属性对应本 BLAS 中编号 2i、2i+1 的三角形，顺序跨 section 拼接后仍成立。
-    /// 属性按 u32 排列为数量、每面 RGB8 与第 24 位裁切标志、每面八个 UV 浮点字。
-    pub fn pack_over(&self, previous: Option<&Self>) -> (Vec<[[f32; 3]; 4]>, Vec<u32>) {
+    /// 在整个 64³ 发布单位内合并共面格子，未更新的槽从上一版借用。
+    /// GPU 属性依次为数量、颜色与标志、每面八字的 UV 或矩形描述、共享 UV 规则。
+    pub fn pack_over(
+        &self,
+        previous: Option<&Self>,
+        catalog: &super::Terrain,
+        packer: &mut super::RectanglePacker,
+    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>) {
         let meshes = self
             .sections
             .iter()
@@ -60,6 +59,15 @@ impl VirtualSection {
                     _ => None,
                 }
             });
+        let mut merged = Mesh::default();
+        let world = meshes.clone().next().map_or([0; 3], |m| m.world);
+        let extra = packer.merge(
+            meshes.clone().map(Box::as_ref),
+            &catalog.rules,
+            world,
+            &mut merged,
+        );
+        let meshes = meshes.map(Box::as_ref).chain(std::iter::once(&merged));
         let count: usize = meshes.clone().map(|mesh| mesh.positions.len()).sum();
         let mut vertices = Vec::with_capacity(count);
         let mut attributes = Vec::with_capacity(1 + count * 9);
@@ -71,6 +79,7 @@ impl VirtualSection {
         for mesh in meshes {
             attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
         }
+        attributes.extend(extra);
         (vertices, attributes)
     }
 }
@@ -80,6 +89,8 @@ mod tests {
     use super::*;
     #[test]
     fn partial_refresh_preserves_other_meshes_and_published_version() {
+        let catalog = super::super::Terrain::default();
+        let mut packer = super::super::RectanglePacker::default();
         let mut batch = VirtualSection::default();
         for slot in [0, 63] {
             let mut mesh = Mesh::default();
@@ -92,11 +103,14 @@ mod tests {
         crate::Terrain::default()
             .apply(bytemuck::cast_slice(&[0u32, 0, 0, 0, 0, 0]), &mut next, 1)
             .unwrap();
-        assert_eq!(batch.pack().0.len(), 2);
-        let (positions, words) = next.pack_over(Some(&batch));
+        assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 2);
+        let (positions, words) = next.pack_over(Some(&batch), &catalog, &mut packer);
         next.inherit_unchanged(&mut batch);
-        assert_eq!(next.pack(), (positions.clone(), words.clone()));
-        assert_eq!(batch.pack().0.len(), 1);
+        assert_eq!(
+            next.pack_over(None, &catalog, &mut packer),
+            (positions.clone(), words.clone())
+        );
+        assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 1);
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0].map(|v| v[1]), [0., 1., 2., 3.]);
         assert_eq!(&words[..2], &[1, 0x01ff0000]);

@@ -138,7 +138,8 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
     enabled[1] &= !occluded(neighbors[1], 1, heights.into_iter().fold(1., f32::min));
     let bottom = if enabled[0] { INSET } else { 0. };
 
-    let mut emit = |positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], which: usize| {
+    let mut emit = |direction: usize, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], which: usize| {
+        let material = ((direction as u32 + 1) << 5) | if state.kind == 1 { 16 } else { 0 };
         let [u0, v0, u1, v1] = state.sprites[which];
         let points = std::array::from_fn(|i| {
             [
@@ -149,7 +150,27 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
                 v0 + uv[i][1] * (v1 - v0),
             ]
         });
-        out.quad(&points, origin, rgb, 0);
+        if let Some(cell) = super::rectangle::Face::read(&points).and_then(|face| {
+            let id = out
+                .fluid_uv
+                .iter()
+                .position(|uv| *uv == face.uv)
+                .unwrap_or_else(|| {
+                    out.fluid_uv.push(face.uv);
+                    out.fluid_uv.len() - 1
+                });
+            face.cell(
+                origin,
+                super::rectangle::FLUID | id as u32,
+                [u0.to_bits(), v0.to_bits()],
+                (rgb & 0xffffff) | material << 24,
+                [0; 3],
+            )
+        }) {
+            out.cells.push(cell);
+        } else {
+            out.quad(&points, origin, rgb, material);
+        }
     };
     if enabled[1] {
         let top_inset = INSET;
@@ -172,6 +193,7 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
             ([[0., 0.], [0., 1.], [1., 1.], [1., 0.]], 0)
         };
         emit(
+            1,
             [
                 [0., heights[0], 0.],
                 [0., heights[1], 1.],
@@ -184,6 +206,7 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
     }
     if enabled[0] {
         emit(
+            0,
             [
                 [0., bottom, 0.],
                 [1., bottom, 0.],
@@ -211,6 +234,7 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
         let dx = dx as f32 * side_inset;
         let dz = dz as f32 * side_inset;
         emit(
+            direction,
             [
                 [x0 - dx, ha, z0 - dz],
                 [x1 - dx, hb, z1 - dz],

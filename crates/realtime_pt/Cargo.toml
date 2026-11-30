@@ -1,11 +1,11 @@
 [package]
-name = "pre_trace"
+name = "realtime_pt"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mc_rt_surface = { path = "../mc_rt_surface" }
 laser_engine = { workspace = true, features = ["vulkan"] }
-bytemuck.workspace = true
 
 [build-dependencies]
-laser_engine = { workspace = true, features = ["shader-build"] }
+mc_rt_surface = { path = "../mc_rt_surface", features = ["build"] }

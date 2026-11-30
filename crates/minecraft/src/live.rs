@@ -1,5 +1,6 @@
 //! Minecraft FFM 入口。ClientSession 串行化所有调用，设备相关调用限于渲染线程。
 use prime_pt::{App, BorrowedDevice, CameraSnapshot};
+use std::time::{Duration, Instant};
 fn status(result: prime_pt::Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
@@ -20,15 +21,23 @@ pub unsafe extern "C" fn prime_device(
     device: u64,
     queue: u64,
     family: u32,
+    vanilla_rt: i32,
 ) -> *mut App {
     Box::into_raw(Box::new(unsafe {
-        App::new(BorrowedDevice {
-            instance,
-            physical,
-            device,
-            queue,
-            family,
-        })
+        App::new(
+            BorrowedDevice {
+                instance,
+                physical,
+                device,
+                queue,
+                family,
+            },
+            if vanilla_rt == 0 {
+                prime_pt::Renderer::RealtimePt
+            } else {
+                prime_pt::Renderer::VanillaRt
+            },
+        )
     }))
 }
 
@@ -42,7 +51,7 @@ pub unsafe extern "C" fn prime_dirty(app: *mut App, x: i32, y: i32, z: i32, colu
     }
 }
 
-/// 返回待捕获的对齐原点和掩码，同时提交已经就绪的覆盖变化。
+/// 按宿主剩余的纳秒数推进规划，返回待捕获的对齐原点和掩码，同时提交已经就绪的覆盖变化。
 /// # Safety
 /// app 有效且独占，origin 和 mask 分别指向可写的三个 i32 和一个 u64。
 #[unsafe(no_mangle)]
@@ -55,11 +64,13 @@ pub unsafe extern "C" fn prime_plan(
     reload: i32,
     min_y: i32,
     max_y: i32,
+    remaining_ns: i64,
     origin: *mut [i32; 3],
     mask: *mut u64,
 ) -> i32 {
+    let deadline = Instant::now() + Duration::from_nanos(remaining_ns.max(0) as u64);
     status(
-        unsafe { (*app).plan([x, y, z], settings, reload != 0, [min_y, max_y]) }.map(
+        unsafe { (*app).plan([x, y, z], settings, reload != 0, [min_y, max_y], deadline) }.map(
             |(coord, dirty)| unsafe {
                 origin.write(coord);
                 mask.write(dirty);

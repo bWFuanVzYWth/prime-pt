@@ -1,0 +1,12 @@
+[package]
+name = "vanilla_rt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+mc_rt_surface = { path = "../mc_rt_surface" }
+laser_engine = { workspace = true, features = ["vulkan"] }
+
+[build-dependencies]
+mc_rt_surface = { path = "../mc_rt_surface", features = ["build"] }

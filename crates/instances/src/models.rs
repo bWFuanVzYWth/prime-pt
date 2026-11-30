@@ -81,9 +81,9 @@ fn block_template(
     let mut attr = vec![0; 1 + count];
     attr[0] = count.try_into()?;
     attr.reserve(8 * count);
-    for (i, (points, cutout)) in quads.enumerate() {
+    for (i, (points, flags)) in quads.enumerate() {
         positions.push(points.map(|v| [v[0], v[1], v[2]]));
-        attr[1 + i] = 0xffffff | (cutout << 24);
+        attr[1 + i] = 0xffffff | (flags << 24);
         for v in points {
             attr.extend([v[3].to_bits(), v[4].to_bits()]);
         }

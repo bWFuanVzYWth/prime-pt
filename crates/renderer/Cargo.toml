@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-pre_trace = { path = "../pre_trace" }
+mc_rt_surface = { path = "../mc_rt_surface" }
+realtime_pt = { path = "../realtime_pt" }
+vanilla_rt = { path = "../vanilla_rt" }
 laser_engine = { workspace = true, features = ["vulkan", "capture"] }
 bytemuck.workspace = true
 glam = "0.30"

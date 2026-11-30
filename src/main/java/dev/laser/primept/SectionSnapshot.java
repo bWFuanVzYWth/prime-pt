@@ -72,7 +72,14 @@ final class SectionSnapshot {
             for (BakedQuad q : part.getQuads(face == FACES.length ? null : FACES[face])) {
                 newParts.integer(face);
                 newParts.integer(q.materialInfo().tintIndex());
-                newParts.integer(q.materialInfo().layer() == ChunkSectionLayer.CUTOUT ? 1 : 0);
+                var layer = q.materialInfo().layer();
+                int material = layer == ChunkSectionLayer.CUTOUT ? 1 : layer.translucent() ? 16 : 0;
+                var override = q.materialInfo().shadeDirectionOverride();
+                var normal = override != null ? override : q.direction();
+                // 高三位使用 Direction.ordinal() + 1，零留给无方向着色的实体与粒子。
+                newParts.integer(material | ((normal.ordinal() + 1) << 5));
+                newParts.scalar(q.materialInfo().sprite().getU0());
+                newParts.scalar(q.materialInfo().sprite().getV0());
                 for (int i = 0; i < 4; i++) {
                     var p = q.position(i);
                     newParts.scalar(p.x());

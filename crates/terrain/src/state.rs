@@ -2,6 +2,10 @@
 use super::{Reader, Result, fluid, model::Model, tint::Tint};
 
 pub(super) struct Block {
+    pub grass_overlay: bool,
+    pub wire: bool,
+    pub force_cutout: bool,
+    pub rules: std::collections::BTreeMap<u32, Vec<u32>>,
     pub fluid: fluid::State,
     pub model: Model,
     pub fixed_parts: Option<Vec<u32>>,
@@ -85,6 +89,13 @@ impl Block {
             parts
         });
         Ok(Self {
+            grass_overlay: name == "grass_block",
+            wire: name == "redstone_wire",
+            force_cutout: matches!(
+                name,
+                "redstone_wire" | "redstone_torch" | "redstone_wall_torch"
+            ),
+            rules: Default::default(),
             fluid,
             model,
             fixed_parts,

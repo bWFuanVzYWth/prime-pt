@@ -1,6 +1,6 @@
 //! 读取沿用旧 Prime PT `capture_tests.rs` 布局的场景快照。
 use crate::Result;
-use prime_renderer::{ReplayScene, TriangleInstance};
+use prime_renderer::{ReplayRegion, ReplayScene};
 use std::{fs, path::Path};
 
 struct Reader<'a>(&'a [u8]);
@@ -33,7 +33,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     let generation = frame.pod::<u64>()?;
     let anchor: [f64; 3] = frame.pod()?;
     let camera = frame.pod()?;
-    let sun = frame.pod()?;
+    frame.take(12)?; // 旧太阳方向
     frame.take(8 + 16 + 8)?; // exposure、海平面、介质与光照增益
     let extent: [u32; 2] = frame.pod()?;
     if extent.contains(&0) {
@@ -59,57 +59,89 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     {
         return Err("invalid atlas or material table".into());
     }
-    let mut quads = Vec::new();
-    let mut triangles = Vec::new();
-    let mut instances = Vec::new();
-    let mut bases = Vec::new();
+    let flags = materials
+        .chunks_exact(112)
+        .map(|material| {
+            let flags = u32::from_le_bytes(material[72..76].try_into().unwrap());
+            let [u0, v0, u1, v1]: [f32; 4] = bytemuck::pod_read_unaligned(&material[80..96]);
+            let x0 = ((u0 * width as f32).floor() as u32).min(width - 1);
+            let y0 = ((v0 * height as f32).floor() as u32).min(height - 1);
+            let x1 = ((u1 * width as f32).ceil() as u32).clamp(x0 + 1, width);
+            let y1 = ((v1 * height as f32).ceil() as u32).clamp(y0 + 1, height);
+            let cutout = flags & 8 != 0;
+            let blend = !cutout
+                && (y0..y1).any(|y| {
+                    let row = y as usize * width as usize;
+                    atlas[4 * (row + x0 as usize)..4 * (row + x1 as usize)]
+                        .chunks_exact(4)
+                        .any(|rgba| rgba[3] < 255)
+                });
+            (u32::from(cutout) << 24)
+                | (u32::from(flags & 32 != 0) << 25)
+                | (u32::from(blend) << 28)
+        })
+        .collect::<Vec<_>>();
+    let mut meshes = Vec::new();
     for _ in 0..regions {
         let key = frame.pod::<[i32; 3]>()?;
         frame.take(16)?;
-        let count = frame.pod::<u64>()?;
+        let count = u32::try_from(frame.pod::<u64>()?)?;
         if count == 0 {
             continue;
         }
-        bases.push(u32::try_from(quads.len() / 48)?);
-        let first = u32::try_from(triangles.len())?;
-        for _ in 0..count {
-            let attributes = frame.take(48)?;
-            let material = u32::from_le_bytes(attributes[44..48].try_into()?);
-            if material as usize >= materials.len() / 112 {
-                return Err("invalid material index".into());
-            }
-            quads.extend_from_slice(attributes);
-            let corners = frame.pod::<[[f32; 3]; 4]>()?.map(|[x, y, z]| [x, y, z, 0.]);
-            let [a, b, c, d] = corners;
-            triangles.extend([[a, b, c], [a, c, d]]);
+        if count as usize > frame.0.len() / 96 {
+            return Err("truncated region".into());
         }
-        let [x, y, z] = std::array::from_fn(|i| (f64::from(key[i]) * 64.0 - anchor[i]) as f32);
-        instances.push(TriangleInstance {
-            triangles: first..u32::try_from(triangles.len())?,
-            transform: [1., 0., 0., x, 0., 1., 0., y, 0., 0., 1., z],
+        let mut positions = Vec::with_capacity(count as usize);
+        // 与 VirtualSection::pack_over 的普通模型面布局一致。
+        let mut attributes = vec![0u32; 1 + 9 * count as usize];
+        attributes[0] = count;
+        for i in 0..count as usize {
+            let uv = frame.pod::<[u32; 8]>()?;
+            let tint = frame
+                .pod::<[f32; 3]>()?
+                .map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
+            let material = *flags
+                .get(frame.pod::<u32>()? as usize)
+                .ok_or("invalid material index")?;
+            let points = frame.pod::<[[f32; 3]; 4]>()?;
+            attributes[1 + i] =
+                tint[0] << 16 | tint[1] << 8 | tint[2] | material | face_direction(&points) << 29;
+            let offset = 1 + count as usize + 8 * i;
+            attributes[offset..offset + 8].copy_from_slice(&uv);
+            positions.push(points);
+        }
+        let offset = std::array::from_fn(|i| (f64::from(key[i]) * 64. - anchor[i]) as f32);
+        meshes.push(ReplayRegion {
+            positions,
+            attributes,
+            offset,
         });
     }
     if !frame.0.is_empty() {
         return Err("unexpected frame trailer".into());
     }
-    // 表头后依次为实例的 quad 起点、quad 属性、材质与 RGBA8 图集。
-    let quad = (5 + bases.len()) * 4;
-    let material = quad + quads.len();
-    let texels = material + materials.len();
-    u32::try_from(texels + atlas.len())?;
-    let mut storage =
-        bytemuck::cast_slice(&[quad as u32, material as u32, texels as u32, width, height])
-            .to_vec();
-    storage.extend_from_slice(bytemuck::cast_slice(&bases));
-    storage.extend(quads);
-    storage.extend(materials);
-    storage.extend(atlas);
     Ok(ReplayScene {
         camera,
-        sun,
         extent,
-        triangles,
-        instances,
-        storage,
+        atlas_size: [width, height],
+        atlas: atlas.to_vec(),
+        regions: meshes,
     })
+}
+
+// 旧捕获只有顶点绕序；转换为游戏模型使用的 Direction.ordinal() + 1。
+fn face_direction(points: &[[f32; 3]; 4]) -> u32 {
+    let [a, b, c, _] = *points;
+    let edge = |p: [f32; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let [x, y, z] = edge(b);
+    let [u, v, w] = edge(c);
+    let [nx, ny, nz] = [y * w - z * v, z * u - x * w, x * v - y * u];
+    if ny.abs() >= nx.abs().max(nz.abs()) {
+        1 + u32::from(ny >= 0.)
+    } else if nz.abs() >= nx.abs() {
+        3 + u32::from(nz >= 0.)
+    } else {
+        5 + u32::from(nx >= 0.)
+    }
 }

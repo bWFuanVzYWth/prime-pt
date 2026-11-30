@@ -1,10 +1,9 @@
 //! 管理三维覆盖、每块的捕获缓存与 BLAS，以及引用已发布覆盖的 TLAS。
-use chunk_manager::Ticket;
 use laser_engine::chunk_manager::{
-    self, Bounds, Budget, Build, Chunk, Config, Handle, Plan, State, Target, VisibleChange,
+    self, Bounds, Budget, Build, Chunk, Config, Handle, Plan, State, Target, Ticket, VisibleChange,
 };
 use prime_renderer::{LiveRenderer, RayGeometry, Result};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 use terrain::{Terrain, VirtualSection};
 
 struct Region {
@@ -14,10 +13,7 @@ struct Region {
 }
 
 /// 同步 FFM 每轮只交回一个掩码和一份快照。提高构建额度需要同时扩展往返协议。
-const BUDGET: Budget = Budget {
-    requests: 1,
-    switches: 8,
-};
+const BUDGET: Budget = Budget { requests: 1 };
 
 const _: () = assert!(BUDGET.requests == 1);
 
@@ -36,6 +32,7 @@ struct PartialBatch {
     center: [i64; 3],
 }
 pub(super) struct World {
+    packer: terrain::RectanglePacker,
     partial: Option<PartialBatch>,
     center: [i64; 3],
     pub(super) renderer: LiveRenderer,
@@ -52,12 +49,13 @@ pub(super) struct World {
 }
 
 fn config() -> Config {
-    Config::new(1, 4, 4096).unwrap()
+    Config::new(1, 4).unwrap()
 }
 
 impl World {
     pub(super) fn new(renderer: LiveRenderer) -> Self {
         Self {
+            packer: Default::default(),
             renderer,
             origin: [0; 3],
             partial: None,
@@ -66,7 +64,7 @@ impl World {
             static_count: 0,
             static_generation: 0,
             regions: State::new(config()),
-            output: Plan::with_capacity(BUDGET.requests, BUDGET.switches),
+            output: Plan::with_capacity(BUDGET.requests, 0),
             capture: None,
             waiting: HashMap::new(),
             settings: None,
@@ -150,19 +148,15 @@ impl World {
         settings: i32,
         reload: bool,
         heights: [i32; 2],
+        deadline: Instant,
     ) -> Result<([i32; 3], u64)> {
         if self.capture.is_some() {
             return Err("missing capture response".into());
         }
         self.center = pos.map(|v| i64::from(v.div_euclid(64)));
-        if let Some(partial) = self.partial.take() {
-            if !reload && self.settings == Some(settings) && partial.center == self.center {
-                let build = partial.build;
-                let mask = partial.remaining;
-                self.partial = Some(partial);
-                self.capture = Some(Capture::Sections(build, mask));
-                return Ok((build.chunk.coord.map(|v| (v * 4) as i32), mask));
-            }
+        if let Some(partial) = self.partial.take_if(|partial| {
+            reload || self.settings != Some(settings) || partial.center != self.center
+        }) {
             self.regions.cancel(partial.build.ticket)?;
         }
         if reload || self.settings != Some(settings) {
@@ -175,32 +169,66 @@ impl World {
             self.renderer.dispatch()?.clear_geometry()?;
             self.static_count = 0;
             self.static_generation = self.static_generation.wrapping_add(1);
-            self.regions = State::new(
+            self.regions = State::try_new(
                 config()
                     .with_radius(((settings as u32 >> 8).div_ceil(4).saturating_sub(2)).max(4))?
                     .with_bounds(Some(bounds)),
-            );
+            )?;
             self.waiting.clear();
             self.settings = Some(settings);
         }
         let center = self.center;
         self.output.clear();
-        chunk_manager::plan(
+        let budget = if self.partial.is_none() && Instant::now() < deadline {
+            BUDGET
+        } else {
+            Budget::default()
+        };
+        let planned = chunk_manager::plan(
             &mut self.regions,
             Target::new(center)?,
-            BUDGET,
+            budget,
             &mut self.output,
-        )?;
-        for canceled in self.output.cancellations() {
-            self.waiting.retain(|_, (ticket, _)| ticket != canceled);
+        );
+        for canceled in self.output.coverage.cancellations() {
+            self.partial
+                .take_if(|partial| partial.build.ticket == canceled.ticket);
+            if self
+                .waiting
+                .get(&canceled.chunk)
+                .is_some_and(|(ticket, _)| *ticket == canceled.ticket)
+            {
+                self.waiting.remove(&canceled.chunk);
+            }
         }
-        self.publish_coverage(center)?;
+        let published = planned
+            .map_err(Into::into)
+            .and_then(|_| self.publish_coverage(center));
+        if let Err(error) = published {
+            // 两份计划来自同一轮。GPU 尚未提交，释放家族锁并交回未派发的构建。
+            for patch in self.output.coverage.patches() {
+                self.regions.reject_patch(patch.token)?;
+            }
+            for build in self.output.builds.requests() {
+                self.regions.fail(build.ticket)?;
+            }
+            return Err(error);
+        }
         while let Some(region) = self.regions.take_retired(0) {
             if let Some(id) = region.geometry {
                 self.renderer.dispatch()?.release_geometry(id)?;
             }
         }
-        let build = match self.output.requests() {
+        if let Some(partial) = &self.partial {
+            if Instant::now() >= deadline {
+                return Ok(([0; 3], 0));
+            }
+            let build = partial.build;
+            let mask = partial.remaining;
+            self.capture = Some(Capture::Sections(build, mask));
+            return Ok((build.chunk.coord.map(|v| (v * 4) as i32), mask));
+        }
+        let build = match self.output.builds.requests() {
             [] => {
                 self.capture = reload.then_some(Capture::Catalog);
                 return Ok(([0; 3], 0));
@@ -224,7 +252,7 @@ impl World {
     /// GPU 失败时旧覆盖和原点仍有效；成功后 CPU 提交和原点更新均无失败路径。
     fn publish_coverage(&mut self, center: [i64; 3]) -> Result<()> {
         let mut rebuild = false;
-        for patch in self.output.switches() {
+        for patch in self.output.coverage.patches() {
             for change in self.regions.patch_resources(patch.token)? {
                 let handle = match change {
                     VisibleChange::Upsert {
@@ -244,7 +272,7 @@ impl World {
         }
         let publication = self
             .regions
-            .prepare_publication(self.output.switches(), 0)?;
+            .prepare_publication(self.output.coverage.patches(), 0)?;
         if rebuild {
             let mut geometries = Vec::new();
             let mut instances = Vec::new();
@@ -266,6 +294,10 @@ impl World {
         }
         publication.commit_with(|old, next| next.batch.inherit_unchanged(&mut old.batch));
         Ok(())
+    }
+
+    pub(super) fn presented(&mut self) {
+        self.regions.presented();
     }
 
     pub(super) fn respond_slice(
@@ -316,13 +348,14 @@ impl World {
             .find(build.chunk)
             .and_then(|h| self.regions.resource(h))
             .map(|region| &region.batch);
-        let (vertices, attributes) = batch.pack_over(previous);
+        let (vertices, attributes) = batch.pack_over(previous, &self.catalog, &mut self.packer);
         let geometry = if vertices.is_empty() {
             None
         } else {
-            let opaque = attributes[1..=vertices.len()]
-                .iter()
-                .all(|word| word & (1 << 24) == 0);
+            let opaque = self
+                .renderer
+                .mode()
+                .opaque_quads(&attributes[1..=vertices.len()]);
             Some(self.renderer.dispatch()?.build_quads_with_opacity(
                 &vertices,
                 bytemuck::cast_slice(&attributes),
@@ -348,13 +381,17 @@ impl World {
 mod tests {
     use super::*;
 
+    fn deadline() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(60)
+    }
+
     #[test]
     fn missing_halo_sleeps_until_last_column_returns() {
         let mut world = World::new(LiveRenderer::default());
         let bounds = Bounds::new([0; 3], [1; 3]).unwrap();
         world.regions = State::new(config().with_bounds(Some(bounds)));
         world.settings = Some(0);
-        let plan = |w: &mut World| w.plan([0; 3], 0, false, [0, 3]).unwrap().1;
+        let plan = |w: &mut World| w.plan([0; 3], 0, false, [0, 3], deadline()).unwrap().1;
         assert_eq!(plan(&mut world), u64::MAX);
         let catalog = [0u8; 16];
         world.respond_slice(&catalog, 1 | 1 << 35, 0).unwrap();
@@ -383,13 +420,27 @@ mod tests {
         world.regions =
             State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
         world.settings = Some(0);
-        let plan = |w: &mut World| w.plan([0; 3], 0, false, [0, 3]).unwrap().1;
+        let plan = |w: &mut World| w.plan([0; 3], 0, false, [0, 3], deadline()).unwrap().1;
+        assert_eq!(
+            world
+                .plan([0; 3], 0, false, [0, 3], Instant::now())
+                .unwrap()
+                .1,
+            0
+        );
         assert_eq!(plan(&mut world), u64::MAX);
         let first = [0u32, 0, 0, 0, 0, 0];
         world
             .respond_slice(bytemuck::cast_slice(&first), 0, !1)
             .unwrap();
         assert_eq!(world.regions.visible().count(), 0);
+        assert_eq!(
+            world
+                .plan([0; 3], 0, false, [0, 3], Instant::now())
+                .unwrap()
+                .1,
+            0
+        );
         world.invalidate([0; 3], false, false);
         assert_eq!(plan(&mut world), u64::MAX);
         let mut packet = vec![0u32; 4];
@@ -411,7 +462,9 @@ mod tests {
         world.settings = Some(0);
         let settle = |world: &mut World, y| {
             for _ in 0..40 {
-                let (_, mask) = world.plan([0, y, 0], 0, false, [-4, 47]).unwrap();
+                let (_, mask) = world
+                    .plan([0, y, 0], 0, false, [-4, 47], deadline())
+                    .unwrap();
                 if mask == 0 {
                     return;
                 }
@@ -442,10 +495,16 @@ mod tests {
         );
         world.invalidate([1, 13, 2], false, false);
         assert_eq!(
-            world.plan([0, 512, 0], 0, false, [-4, 47]).unwrap(),
+            world
+                .plan([0, 512, 0], 0, false, [-4, 47], deadline())
+                .unwrap(),
             ([0, 12, 0], 1 << 25)
         );
-        assert!(world.plan([0, 512, 0], 0, false, [-4, 47]).is_err());
+        assert!(
+            world
+                .plan([0, 512, 0], 0, false, [-4, 47], deadline())
+                .is_err()
+        );
         let packet = [0u32, 0, 0, 0, 25, 0];
         world
             .respond_slice(bytemuck::cast_slice(&packet), 0, 0)
@@ -455,5 +514,12 @@ mod tests {
                 .respond_slice(bytemuck::cast_slice(&packet), 0, 0)
                 .is_err()
         );
+        // 即使本轮捕获时间已耗尽，瞬移也会在一次规划中撤下所有旧叶。
+        assert!(world.regions.visible().count() > 8);
+        let (_, mask) = world
+            .plan([64000, 512, 0], 0, false, [-4, 47], Instant::now())
+            .unwrap();
+        assert_eq!(mask, 0);
+        assert_eq!(world.regions.visible().count(), 0);
     }
 }

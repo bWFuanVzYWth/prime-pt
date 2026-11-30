@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+laser_engine.workspace = true
 bytemuck.workspace = true
 rayon = "1.11"

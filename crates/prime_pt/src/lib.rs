@@ -1,6 +1,7 @@
 //! 一次开启到关闭之间的实时会话。宿主设备借用随渲染器一起结束。
 use prime_renderer::LiveRenderer;
-pub use prime_renderer::{BorrowedDevice, CameraSnapshot, FrameStatus, Result};
+pub use prime_renderer::{BorrowedDevice, CameraSnapshot, FrameStatus, Renderer, Result};
+use std::time::Instant;
 use world::World;
 mod world;
 
@@ -14,8 +15,8 @@ impl App {
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::bind_host 的契约并存活到 App 销毁。
-    pub unsafe fn new(host: BorrowedDevice) -> Self {
-        let mut renderer = LiveRenderer::default();
+    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Self {
+        let mut renderer = LiveRenderer::new(mode);
         unsafe {
             renderer.bind_host(host);
         }
@@ -31,6 +32,7 @@ impl App {
     }
 
     /// 推进三维覆盖并返回本帧需要捕获的 section 原点与槽位。
+    /// 规划共用宿主地形更新的软截止时间，耗尽时可返回零掩码并在下帧继续。
     /// 非零掩码要求宿主在下一轮规划前恰好调用一次 [`Self::publish`]，只交回选中的槽位。
     /// 掩码为零时，资源重载仍需交回一次目录包。捕获或发布失败由宿主关闭本次会话。
     pub fn plan(
@@ -39,9 +41,10 @@ impl App {
         settings: i32,
         reload: bool,
         heights: [i32; 2],
+        deadline: Instant,
     ) -> Result<([i32; 3], u64)> {
         let before = self.world.static_generation;
-        let plan = self.world.plan(pos, settings, reload, heights)?;
+        let plan = self.world.plan(pos, settings, reload, heights, deadline)?;
         if self.world.static_generation != before {
             self.instances.static_replaced();
         }
@@ -87,7 +90,7 @@ impl App {
             self.world.static_count,
             features,
         )?;
-        unsafe {
+        let status = unsafe {
             self.world.renderer.draw(
                 camera,
                 self.world.origin,
@@ -96,7 +99,11 @@ impl App {
                 atlas,
                 width,
                 height,
-            )
+            )?
+        };
+        if matches!(status, FrameStatus::Submitted) {
+            self.world.presented();
         }
+        Ok(status)
     }
 }
