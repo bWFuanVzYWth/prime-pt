@@ -1,8 +1,8 @@
 //! 组装 Minecraft 光追管线与回放输出。
 mod geometry;
 mod replay;
-pub use geometry::{build_static_quads, static_decode_keys};
-pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayGeometry};
+pub use geometry::{build_static_quads, quad_lights, static_decode_keys};
+pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
 pub use replay::{ReplayRegion, ReplayScene, replay};
@@ -23,28 +23,45 @@ impl Renderer {
         let mask = (3 << 24) | (1 << 28);
         colors.iter().all(|word| word & mask == 0)
     }
-    /// PT 在 UV 列后保存求交三角形的原始位置，矩形偏移相对于规则表首。
+    /// PT 在 UV 列后为每个 quad 写入四个原始顶点和线性发光强度。空发光列表示全暗。
     pub fn quad_attributes(
         self,
         points: &[[[f32; 3]; 4]],
         mut words: Vec<u32>,
+        emission: &[f32],
     ) -> Result<Vec<u32>> {
         if self == Self::RealtimePt {
             let n = points.len();
-            let vertices: &[u32] = bytemuck::cast_slice(points);
             let end = 1 + 9 * n;
-            if words.first() != Some(&u32::try_from(n)?) || end > words.len() {
+            if words.first() != Some(&u32::try_from(n)?)
+                || end > words.len()
+                || !emission.is_empty() && emission.len() != n
+            {
                 return Err("invalid quad attributes".into());
             }
-            words.splice(end..end, vertices.iter().copied());
+            let mut packed = Vec::with_capacity(words.len() + 13 * n);
+            packed.extend_from_slice(&words[..end]);
+            for (i, point) in points.iter().enumerate() {
+                packed.extend_from_slice(bytemuck::cast_slice(point));
+                packed.push(emission.get(i).copied().unwrap_or(0.).to_bits());
+            }
+            packed.extend_from_slice(&words[end..]);
+            words = packed;
         }
         Ok(words)
     }
 
-    fn program(self, omm: bool) -> (laser_engine::vulkan::RayProgram<'static>, &'static [u8]) {
+    fn program(
+        self,
+        features: RayFeatures,
+    ) -> (laser_engine::vulkan::RayProgram<'static>, &'static [u8]) {
+        let RayFeatures {
+            opacity_micromap: omm,
+            shader_reorder: ser,
+        } = features;
         match self {
             Self::RealtimePt => (
-                realtime_pt::program(omm),
+                realtime_pt::program(omm, ser),
                 if omm {
                     realtime_pt::ANY_HIT_OMM
                 } else {
@@ -52,7 +69,7 @@ impl Renderer {
                 },
             ),
             Self::VanillaRt => (
-                vanilla_rt::program(omm),
+                vanilla_rt::program(omm, ser),
                 if omm {
                     vanilla_rt::ANY_HIT_OMM
                 } else {
@@ -101,7 +118,7 @@ impl Uniforms {
 fn empty_scene() -> TriangleScene<'static> {
     TriangleScene {
         triangles: &[],
-        storage: &[0; 8],
+        storage: &[0; 16],
     }
 }
 
@@ -190,14 +207,17 @@ impl LiveRenderer {
         let host = self.host.ok_or("missing host device")?;
         let start = std::time::Instant::now();
         let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
-        let (program, any_hit) = self.mode.program(host.opacity_micromap);
+        let (program, any_hit) = self.mode.program(RayFeatures {
+            opacity_micromap: host.opacity_micromap,
+            shader_reorder: host.shader_reorder,
+        });
         let mut dispatch = unsafe {
             RayDispatch::new_borrowed(
                 host,
                 PhysicalSize::new(1, 1),
                 empty_scene(),
                 &[],
-                program.with_hit_constants(&constants),
+                program.with_hit_constants(&constants).specialize_any_hit(),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
                 laser_engine::vulkan::RayOutput::Rgba8,
@@ -236,6 +256,7 @@ impl LiveRenderer {
         positions: Vec<[[f32; 3]; 4]>,
         attributes: Vec<u32>,
         indices: Vec<u32>,
+        emission: Vec<f32>,
     ) -> Result<Vec<RayGeometry>> {
         build_static_quads(
             self.mode,
@@ -244,6 +265,7 @@ impl LiveRenderer {
             positions,
             attributes,
             indices,
+            emission,
         )
     }
 
@@ -296,14 +318,15 @@ mod tests {
         attributes[3] = 1; // 第一个矩形使用规则表中偏移为 1 的规则。
         attributes.extend([6, 7]);
         let packed = Renderer::RealtimePt
-            .quad_attributes(&points, attributes.clone())
+            .quad_attributes(&points, attributes.clone(), &[0., 0.5])
             .unwrap();
         assert_eq!(&packed[..19], &attributes[..19]);
-        assert_eq!(&packed[19..43], bytemuck::cast_slice::<_, u32>(&points));
-        assert_eq!(&packed[43..], &[6, 7]);
+        assert_eq!(&packed[19..31], bytemuck::cast_slice::<_, u32>(&points[0]));
+        assert_eq!(&packed[32..44], bytemuck::cast_slice::<_, u32>(&points[1]));
+        assert_eq!(&packed[44..], &[0.5f32.to_bits(), 6, 7]);
         assert_eq!(
             Renderer::VanillaRt
-                .quad_attributes(&points, attributes.clone())
+                .quad_attributes(&points, attributes.clone(), &[0., 0.5])
                 .unwrap(),
             attributes
         );

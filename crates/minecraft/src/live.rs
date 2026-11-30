@@ -23,6 +23,7 @@ pub unsafe extern "C" fn prime_device(
     family: u32,
     vanilla_rt: i32,
     omm: i32,
+    ser: i32,
 ) -> *mut App {
     match unsafe {
         App::new(
@@ -33,6 +34,7 @@ pub unsafe extern "C" fn prime_device(
                 queue,
                 family,
                 opacity_micromap: omm != 0,
+                shader_reorder: ser != 0,
             },
             if vanilla_rt == 0 {
                 prime_pt::Renderer::RealtimePt

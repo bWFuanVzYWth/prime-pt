@@ -1,12 +1,17 @@
-use super::{Renderer, Result, empty_scene};
-use laser_engine::vulkan::{RayDispatch, Translation};
-use std::{fs, path::Path};
+use super::{
+    Renderer, Result, empty_scene,
+    geometry::{OVERLAY, TILED, TRANSLUCENT},
+};
+use laser_engine::vulkan::{RayDispatch, RayFeatures, Translation};
+use std::{collections::BTreeMap, fs, path::Path};
 use winit::dpi::PhysicalSize;
 
 /// 一个捕获 region 的局部 quad 和与游戏相同的按列打包的命中属性。
 pub struct ReplayRegion {
     pub positions: Vec<[[f32; 3]; 4]>,
     pub attributes: Vec<u32>,
+    /// 每个 quad 的线性发光强度，空列表示整区块不发光。
+    pub emission: Vec<f32>,
     pub offset: [f32; 3],
 }
 
@@ -20,6 +25,51 @@ pub struct ReplayScene {
     pub regions: Vec<ReplayRegion>,
 }
 
+// 回放可替换图集。只对带包络的固定矩形按快照像素重建上下界，每种纹素矩形仅扫描一次。
+fn refresh_alpha_bounds(
+    region: &mut ReplayRegion,
+    extent: [u32; 2],
+    rgba: &[u8],
+    cache: &mut BTreeMap<[u32; 4], u32>,
+) {
+    let n = region.positions.len();
+    let (flags, rest) = region.attributes[1..].split_at_mut(n);
+    let (uv, rules) = rest.split_at_mut(8 * n);
+    for (&flags, record) in flags.iter().zip(uv.chunks_exact(8)) {
+        if flags & (TILED | OVERLAY | TRANSLUCENT) != TILED | TRANSLUCENT {
+            continue;
+        }
+        // static_decode_keys 已验证所有被引用规则的长度和形状。
+        let rule = &mut rules[record[0] as usize..];
+        if rule[0] != 0 || rule[1] & 2 == 0 || rule[1] >> 8 == 0 {
+            continue;
+        }
+        let [a, b] = [rule[2], rule[3]];
+        let (x, u) = (a & 65535, b & 65535);
+        let (y, v) = (a >> 16, b >> 16);
+        let rect = [x.min(u), y.min(v), x.max(u), y.max(v)];
+        let bounds = cache.entry(rect).or_insert_with(|| {
+            let [left, top, right, bottom] = rect;
+            if right > extent[0] || bottom > extent[1] || left == right || top == bottom {
+                return 0;
+            }
+            let mut min = 255u8;
+            let mut max = 0u8;
+            for row in top..bottom {
+                let base = row as usize * extent[0] as usize;
+                for p in
+                    rgba[(base + left as usize) * 4..(base + right as usize) * 4].chunks_exact(4)
+                {
+                    min = min.min(p[3]);
+                    max = max.max(p[3]);
+                }
+            }
+            u32::from(min) << 8 | u32::from(255 - max) << 16
+        });
+        rule[1] = (rule[1] & 7) | *bounds;
+    }
+}
+
 /// 使用游戏管线渲染一帧，将最终颜色按 PNG 行序读回。
 pub fn replay(
     mode: Renderer,
@@ -27,7 +77,7 @@ pub fn replay(
     width: u32,
     validate: bool,
     output: &Path,
-    auto_omm: bool,
+    requested: RayFeatures,
 ) -> Result<()> {
     if width == 0 || capture.extent.contains(&0) {
         return Err("empty replay extent".into());
@@ -52,27 +102,37 @@ pub fn replay(
         .copied()
         .map(super::DecodeKey::constants)
         .collect();
-    let (program, any_hit) = mode.program(false);
-    let mut dispatch = RayDispatch::new_instanced_with_micromap(
+    let mut dispatch = RayDispatch::new_instanced_with_features(
         None,
         PhysicalSize::new(width, height),
         validate,
         empty_scene(),
         &[],
-        program.with_hit_constants(&constants),
-        Some(any_hit),
         mode.uniform_bytes(),
         laser_engine::vulkan::RayOutput::Rgba8,
-        auto_omm.then(|| {
-            let (program, any_hit) = mode.program(true);
-            (program.with_hit_constants(&constants), any_hit)
-        }),
+        requested,
+        mode.program(RayFeatures::default()).0.debug_info,
+        |enabled| {
+            eprintln!(
+                "Ray tracing features: OMM={}, SER={}",
+                enabled.opacity_micromap, enabled.shader_reorder
+            );
+            let (program, any_hit) = mode.program(enabled);
+            (
+                program.with_hit_constants(&constants).specialize_any_hit(),
+                Some(any_hit),
+            )
+        },
     )?;
     let [w, h] = capture.atlas_size;
     dispatch.set_shared_atlas(w, h, &capture.atlas)?;
     let mut geometries = Vec::with_capacity(capture.regions.len());
     let mut placements = Vec::with_capacity(capture.regions.len());
     let mut regions = capture.regions;
+    let mut bounds = BTreeMap::new();
+    for region in &mut regions {
+        refresh_alpha_bounds(region, [w, h], &capture.atlas, &mut bounds);
+    }
     let mut region_indices = vec![Vec::new(); regions.len()];
     if let Some(limits) = dispatch.micromap_limits() {
         let mut catalog = mc_opacity::Catalog::from_rgba([w, h], &capture.atlas)?;
@@ -120,6 +180,7 @@ pub fn replay(
             region.positions,
             region.attributes,
             indices,
+            region.emission,
         )?;
         for geometry in groups {
             placements.push(Translation {

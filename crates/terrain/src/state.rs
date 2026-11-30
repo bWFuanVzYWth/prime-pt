@@ -2,6 +2,7 @@
 use super::{Reader, Result, fluid, model::Model, tint::Tint};
 
 pub(super) struct Block {
+    pub emission: u8,
     pub grass_overlay: bool,
     pub wire: bool,
     pub force_cutout: bool,
@@ -19,6 +20,10 @@ impl Block {
     pub(super) fn read(r: &mut Reader) -> Result<Self> {
         let kind = r.word()?;
         let amount = r.word()?;
+        let emission = u8::try_from(r.word()?)
+            .ok()
+            .filter(|l| *l <= 15)
+            .ok_or("invalid block light level")?;
         let name = r.sub()?;
         let name = std::str::from_utf8(name.0).map_err(|_| "invalid block name")?;
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -89,6 +94,7 @@ impl Block {
             parts
         });
         Ok(Self {
+            emission,
             grass_overlay: name == "grass_block",
             wire: name == "redstone_wire",
             force_cutout: matches!(

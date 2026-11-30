@@ -1,6 +1,6 @@
 mod capture;
 use clap::Parser;
-use prime_renderer::Result;
+use prime_renderer::{RayFeatures, Result};
 use std::path::PathBuf;
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Renderer {
@@ -9,7 +9,7 @@ enum Renderer {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Omm {
+enum FeatureMode {
     Auto,
     Off,
 }
@@ -26,8 +26,11 @@ struct Args {
     width: u32,
     #[arg(long)]
     validate: bool,
-    #[arg(long, value_enum, default_value_t=Omm::Auto)]
-    omm: Omm,
+    #[arg(long, value_enum, default_value_t=FeatureMode::Auto)]
+    omm: FeatureMode,
+    /// Reorder rays before material shading on devices advertising hardware reordering
+    #[arg(long, value_enum, default_value_t=FeatureMode::Auto)]
+    ser: FeatureMode,
 }
 
 fn main() -> Result<()> {
@@ -41,6 +44,9 @@ fn main() -> Result<()> {
         args.width,
         args.validate,
         &args.output,
-        matches!(args.omm, Omm::Auto),
+        RayFeatures {
+            opacity_micromap: matches!(args.omm, FeatureMode::Auto),
+            shader_reorder: matches!(args.ser, FeatureMode::Auto),
+        },
     )
 }

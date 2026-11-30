@@ -78,6 +78,7 @@ final class SectionSnapshot {
                 var normal = override != null ? override : q.direction();
                 // 高三位使用 Direction.ordinal() + 1，零留给无方向着色的实体与粒子。
                 newParts.integer(material | ((normal.ordinal() + 1) << 5));
+                newParts.integer(q.materialInfo().lightEmission());
                 newParts.scalar(q.materialInfo().sprite().getU0());
                 newParts.scalar(q.materialInfo().sprite().getV0());
                 for (int i = 0; i < 4; i++) {
@@ -129,6 +130,7 @@ final class SectionSnapshot {
         newStates.integer(id);
         newStates.integer(kind);
         newStates.integer(fluid.getAmount());
+        newStates.integer(state.getLightEmission());
         var block = state.getBlock();
         newStates.string(BuiltInRegistries.BLOCK.getKey(block).toString());
         newStates.integer(state.isSolid() ? 1 : 0);

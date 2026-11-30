@@ -132,6 +132,14 @@ impl super::Terrain {
 }
 
 impl Rules {
+    pub(super) fn set_alpha_bounds(&mut self, catalog: &mc_opacity::Catalog) {
+        for rule in &mut self.words {
+            if let [0, mapping, a, c] = rule.as_mut_slice() {
+                *mapping = (*mapping & 7) | catalog.rectangle_alpha_bounds(*a, *c);
+            }
+        }
+    }
+
     pub(super) fn has_flat_tile(&self, rule: u32) -> bool {
         let words = &self.words[rule as usize];
         words[0] == 0 && words[1] & 2 != 0
@@ -304,6 +312,7 @@ impl Rules {
 
 fn compatible(a: &ModelQuad, b: &ModelQuad) -> bool {
     a.sprite == b.sprite
+        && a.emission == b.emission
         && a.tint == b.tint
         && a.flags == b.flags
         && a.tile
@@ -323,6 +332,7 @@ pub(super) const FLUID: u32 = 1 << 31;
 pub(super) const OVERLAY: u32 = 1 << 27;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Cell {
+    pub(super) emission: u8,
     rule: u32,
     detail: Option<(u32, [u32; 2], u32)>,
     sprite: [u32; 2],
@@ -332,6 +342,12 @@ pub(super) struct Cell {
     seed_layer: i32,
     seed_delta: [i32; 3],
     xy: [u8; 2],
+}
+impl Cell {
+    pub(super) fn with_emission(mut self, level: u8) -> Self {
+        self.emission = level;
+        self
+    }
 }
 impl Face {
     pub(super) fn cell(
@@ -350,6 +366,7 @@ impl Face {
             return None;
         }
         Some(Cell {
+            emission: 0,
             detail: None,
             rule,
             sprite,
@@ -381,7 +398,17 @@ pub(super) fn combine_layers(cells: &mut Vec<Cell>, start: usize) {
             if let Some(j) = bases.next()
                 && bases.next().is_none()
             {
-                cells[j].detail = Some((top.rule, top.sprite, top.rgb_flags & 0xffffff));
+                // 高字节为贴层亮度覆写，零表示两层相同，1..16 编码原版等级 0..15。
+                let light = if top.emission == cells[j].emission {
+                    0
+                } else {
+                    u32::from(top.emission) + 1
+                };
+                cells[j].detail = Some((
+                    top.rule,
+                    top.sprite,
+                    (top.rgb_flags & 0xffffff) | light << 24,
+                ));
                 cells.swap_remove(i);
                 continue;
             }
@@ -559,6 +586,7 @@ fn emit_rectangle(
         vertex(x[1], y[1]),
         vertex(x[0], y[1]),
     ]);
+    out.emission.push(cell.emission);
     out.colors
         .push(cell.rgb_flags | (1 << 26) | if cell.detail.is_some() { OVERLAY } else { 0 });
     let mut seed = std::array::from_fn::<_, 3, _>(|i| world[i].wrapping_add(cell.seed_delta[i]));
@@ -589,6 +617,7 @@ mod tests {
             [x, y, depth, u, v]
         });
         ModelQuad {
+            emission: 0,
             face: 6,
             tint: u32::MAX,
             flags: 1,

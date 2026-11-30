@@ -35,30 +35,31 @@ public final class ClientSession {
         (caption, mode)
             -> Component.literal(mode.label),
         new OptionInstance.Enum<>(List.of(Mode.values()), CODEC), load(), ClientSession::set);
-    private static final Path OMM_CONFIG =
-        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-omm.txt");
-    private static boolean loadOmm() {
+    public static final OptionInstance<Boolean> OMM = autoOption("Prime OMM", "prime-pt-omm.txt");
+    public static final OptionInstance<Boolean> SER = autoOption("Prime SER", "prime-pt-ser.txt");
+    private static OptionInstance<Boolean> autoOption(String name, String filename) {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
+        boolean auto = true;
         try {
-            return !Files.isRegularFile(OMM_CONFIG) ||
-                !Files.readString(OMM_CONFIG).trim().equalsIgnoreCase("off");
+            if (Files.isRegularFile(path))
+                auto = !Files.readString(path).trim().equalsIgnoreCase("off");
         } catch (IOException error) {
-            LOG.warn("Cannot read OMM setting", error);
-            return true;
+            LOG.warn("Cannot read {} setting", name, error);
         }
+        return new OptionInstance<>(
+            name, OptionInstance.noTooltip(),
+            (caption, enabled)
+                -> Component.literal(enabled ? "Auto" : "Off"),
+            new OptionInstance.Enum<>(List.of(true, false), com.mojang.serialization.Codec.BOOL),
+            auto, enabled -> {
+                reset();
+                try {
+                    Files.writeString(path, enabled ? "auto" : "off");
+                } catch (IOException error) {
+                    LOG.warn("Cannot save {} setting", name, error);
+                }
+            });
     }
-    public static final OptionInstance<Boolean> OMM = new OptionInstance<>(
-        "Prime OMM", OptionInstance.noTooltip(),
-        (caption, enabled)
-            -> Component.literal(enabled ? "Auto" : "Off"),
-        new OptionInstance.Enum<>(List.of(true, false), com.mojang.serialization.Codec.BOOL),
-        loadOmm(), enabled -> {
-            reset();
-            try {
-                Files.writeString(OMM_CONFIG, enabled ? "auto" : "off");
-            } catch (IOException error) {
-                LOG.warn("Cannot save OMM setting", error);
-            }
-        });
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
@@ -96,7 +97,8 @@ public final class ClientSession {
                     throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
                 boolean omm =
                     OMM.get() && device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
-                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm);
+                boolean ser = SER.get() && HostTracing.serEnabled(device);
+                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm, ser);
                 batch = new TerrainBatch();
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
@@ -105,8 +107,8 @@ public final class ClientSession {
             var next = new DynamicCapture(mc, resources);
             gpu.models(resources.bytes());
             dynamic = next;
-            LOG.info("Prepared {} scene (opacity micromaps {})", OPTION.get(),
-                     gpu.omm ? "on" : "off");
+            LOG.info("Prepared {} scene (opacity micromaps {}, shader execution reordering {})",
+                     OPTION.get(), gpu.omm ? "on" : "off", gpu.ser ? "on" : "off");
             return true;
         } catch (Throwable error) {
             fail(error);

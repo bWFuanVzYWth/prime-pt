@@ -3,6 +3,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "shaders/path_trace.slang",
         &[
             (laser_engine::color::SHADER_DIR, "color"),
+            (laser_engine::light_tree::SHADER_DIR, "light_tree"),
             (laser_engine::pt::SHADER_DIR, "pt"),
             (laser_engine::shader_math::SHADER_DIR, "math"),
             (laser_engine::sampling::SHADER_DIR, "sampling"),

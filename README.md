@@ -12,11 +12,11 @@ cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
 
 默认按捕获相机的宽高比输出到 `target/prime-pt`，宽度为 320 像素。可用 `--width` 和 `--output` 覆盖。每个非空 region 按游戏的材质分组建立静态平移实例，使用相同的四顶点 quad、012/023 索引和实例属性地址表。捕获文件只有一张 RGBA8 图集，回放将其绑定到三个图集槽。旧格式缺少方块状态和烘焙模型规则，所以用已捕获的顶点 UV、几何法线及 sprite 的 alpha 还原普通模型面。
 
-回放默认选择 `realtime-pt`。两种模式均加载各自在游戏中使用的同一份 SPIR-V。Realtime PT 输出 `path-trace.png`，Vanilla RT 输出 `first-hit.png`。PNG 按从上到下的行序保存。
+回放默认选择 `realtime-pt`。两种模式均加载各自在游戏中使用的同一份 SPIR-V。旧捕获中的发光 RGB 按线性 BT.709 亮度折为标量，再乘图集颜色与面乘色。原材质的逐纹素发光掩码和独立发光朝向在转换中会丢失。Realtime PT 输出 `path-trace.png`，Vanilla RT 输出 `first-hit.png`。PNG 按从上到下的行序保存。
 
 ## Fabric 发布包和游戏内测试
 
-在 Windows x86-64 上从本目录运行。构建需要 JDK 25、Rust 工具链和 Slang。Gradle Wrapper 会编译 Rust release DLL 并放进模组 JAR。
+在 Windows x86-64 上从本目录运行。构建需要 JDK 25、Rust 工具链和支持 EXT SER 指令的 Slang 编译器。已验证 Slang 2026.20，可通过 `SLANGC` 指定其可执行文件。Gradle Wrapper 会编译 Rust release DLL 并放进模组 JAR。
 
 ```powershell
 .\gradlew.bat build publish
@@ -33,11 +33,11 @@ cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
 
 视频设置中的 **Prime Renderer** 可以切换 **Off**（原版光栅，默认）、**Realtime PT**（1 spp 路径追踪）和 **Vanilla RT**。选择保存在 `config/prime-pt-first-hit.txt`，旧值 `true` 对应 Realtime PT。开启后以玩家的三维位置规划多个 4×4×4 section 批次。三个轴都按世界网格对齐，垂直范围裁剪到当前维度。当前实时几何使用 LOD0。关闭后恢复原版画面。
 
-Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕获的太阳方向。主世界使用白色平行日光和均匀的上半球天光，天光辐亮度最高为 0.12，太阳低于地平线或维度没有日照时光源关闭。表面采用 Lambert 漫反射，日光显式采样，天光和间接光通过余弦加权方向采样。半透明面按 alpha 随机接受交点，当前材质模型仅包含漫反射与透明覆盖。地形、实体和粒子的纹理及乘色分别按 sRGB 解码，光传输在线性 Rec.2020 中进行，最终转为 sRGB 并写入 RGBA8，超出显示范围的值在写入时裁剪。
+Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕获的太阳方向。主世界使用白色平行日光和均匀的上半球天光，天光辐亮度最高为 0.12，太阳低于地平线或维度没有日照时光源关闭。表面采用 Lambert 漫反射，日光和局部面光源显式采样，天光和间接光通过余弦加权方向采样。半透明面按 alpha 随机接受交点，当前材质模型仅包含漫反射与透明覆盖。地形、实体和粒子的纹理及乘色分别按 sRGB 解码，光传输在线性 Rec.2020 中进行，最终转为 sRGB 并写入 RGBA8，超出显示范围的值在写入时裁剪。
 
-每次散射由 closest-hit 解码材质、选取光源样本并计算不含灯光颜色的直接光权重，同时采样下一跳。raygen 使用返回的光源方向与距离查询阴影，将可见光源的线性 Rec.2020 光照乘以该权重，再发射下一跳。路径在当前顶点终止时仍会结算直接光。当前选灯只返回太阳，light BVH 选灯和命中后的 SER 重排已在各自的调用位置留下注释。
+每次散射由 closest-hit 解码材质、选取光源样本并计算不含灯光颜色的直接光权重，同时采样下一跳。raygen 使用返回的光源方向与距离查询阴影，将可见光源的线性 Rec.2020 光照乘以该权重，再发射下一跳。路径在当前顶点终止时仍会结算直接光。太阳与局部灯同时存在时各以一半概率选取。局部灯通过 GPU 两级树按接收点选择实例与发光面，再在 quad 上按三角形面积采样。直接光与 BSDF 下一跳命中同一光源的贡献使用 MIS 合并。夜间和无太阳的维度也会追踪局部灯。
 
-每像素每帧发出一条带抖动的相机射线，直接显示该样本。采样使用引擎的 Cycles Pure Sobol，每帧单独扰乱像素序列。路径从第 5 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 多保存 48 B 顶点，用于按实例变换重建交点和计算二次射线的安全偏移。原首命中着色器保留在 `crates/realtime_pt/shaders/first_hit.slang`。
+每像素每帧发出一条带抖动的相机射线，直接显示该样本。采样使用引擎的 Cycles Pure Sobol，每帧单独扰乱像素序列。路径从第 5 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 另存 48 B 顶点及 4 B 发光强度，用于重建交点、计算安全偏移与读取自发光。原首命中着色器保留在 `crates/realtime_pt/shaders/first_hit.slang`。
 
 Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹理颜色。主世界顶面、南北面、东西面和底面的亮度系数分别为 1.0、0.8、0.6 和 0.5。方块优先采用模型指定的着色方向。每面沿用原有属性字中的三位，建网时无需邻域亮度采样。水和半透明材质按图集 alpha 从前向后合成，每条相机射线最多处理 16 层可见表面，剩余透射率降至 1/255 时提前结束。粒子和生物保持首命中裁切。
 
@@ -63,9 +63,13 @@ Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹�
 
 视频设置里的 **Prime OMM** 默认为 **Auto**。宿主在创建 Vulkan 设备时协商 `VK_EXT_opacity_micromap` 及其 `micromap` 特性；支持时 Realtime PT 和 Vanilla RT 可以使用 OMM，选择 **Off** 则使用软件 alpha 判定。离线回放使用相同选择，命令行参数为 `--omm auto` 和 `--omm off`。
 
-发布构建预编译两种渲染器各自的普通和 OMM raygen、any-hit，复用相同的 miss 和 closest-hit。进入世界或切换选项时，模组只创建当前选中的光追管线和实例展开计算管线，并烘焙本资源代的纹理覆盖模板与模型 BLAS。新加载或被编辑的区块沿用现有的分帧建网和 BLAS 发布流程。
+发布构建预编译两种渲染器的 OMM、SER 开关组合。any-hit 按 OMM 选择，miss 和 closest-hit 由各组合共享。进入世界或切换选项时，模组按当前设置创建管线，并烘焙本资源代的纹理覆盖模板与模型 BLAS。新加载或被编辑的区块沿用现有的分帧建网和 BLAS 发布流程。
 
 像素对齐的静态镂空使用二值 OMM。单面草叶放在启用硬件裁背的实例，两侧各自保留模型提供的 UV。每个区块批次按解码键分组，OMM 开启时将同一键的单面与双面几何进一步分开。可重复的合并叶面按当前纹理方向覆盖为边长 1、2、4 方块的正方形，共享两三角形模板。动画纹理按所有有效帧的 alpha 阈值结果烘焙四态 OMM，亚像素 UV 则按微三角可能触及的纹素范围烘焙。只有不能由模板确定覆盖的区域需要在命中时读取纹理 alpha。透明混合、动态粒子、实体皮肤及复合贴层沿用各渲染器的材质判定。
+
+## Shader Execution Reordering
+
+视频设置 **Prime SER** 默认为 **Auto**。当设备支持 `VK_EXT_ray_tracing_invocation_reorder`、启用对应特性，并且驱动报告 `REORDER` 时，Realtime PT 和 Vanilla RT 会在遍历结束、调用材质着色器之前请求重排。Realtime PT 的阴影射线只判断可见性，沿用普通追踪。选择 **Off** 可单独关闭 SER，场景就绪日志会列出 OMM 与 SER 的实际状态。离线回放支持 `--ser auto` 和 `--ser off`。
 
 ## 实时捕获边界
 

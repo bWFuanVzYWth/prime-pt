@@ -21,36 +21,35 @@ pub fn compile_program(source: &str, modules: &[(&str, &str)]) -> shader_build::
         println!("cargo:rustc-cfg=shader_debug_info");
     }
     println!("cargo:rerun-if-changed={SHADER_DIR}");
-    for (entry, stage) in [
-        ("raygen_main", "raygeneration"),
-        ("closest_hit_main", "closesthit"),
-        ("any_hit_main", "anyhit"),
-        ("miss_main", "miss"),
-    ] {
+    let compile = |entry: &str, stage, suffix, options: &[&str]| {
         shader_build::compile_entry(
             &out,
             source,
             entry,
             stage,
             "spirv_1_5",
-            &options,
-            &format!("{entry}.spv"),
-        )?;
-    }
-    options.push(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/shaders/opacity_micromap.slang"
-    ));
-    for (entry, stage) in [("raygen_main", "raygeneration"), ("any_hit_main", "anyhit")] {
-        shader_build::compile_entry(
-            &out,
-            source,
-            entry,
-            stage,
-            "spirv_1_5",
-            &options,
-            &format!("{entry}_omm.spv"),
-        )?;
+            options,
+            &format!("{entry}{suffix}.spv"),
+        )
+    };
+    compile("closest_hit_main", "closesthit", "", &options)?;
+    compile("miss_main", "miss", "", &options)?;
+    for (omm, suffix, ser_suffix) in [(false, "", "_ser"), (true, "_omm", "_omm_ser")] {
+        if omm {
+            options.push(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/shaders/opacity_micromap.slang"
+            ));
+        }
+        compile("any_hit_main", "anyhit", suffix, &options)?;
+        compile("raygen_main", "raygeneration", suffix, &options)?;
+        let mut ser = options.clone();
+        ser.extend([
+            "-DMATERIAL_SER=1",
+            "-capability",
+            "spvShaderInvocationReorderEXT",
+        ]);
+        compile("raygen_main", "raygeneration", ser_suffix, &ser)?;
     }
     Ok(())
 }

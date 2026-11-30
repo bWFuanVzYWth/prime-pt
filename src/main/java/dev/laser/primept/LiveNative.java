@@ -17,10 +17,12 @@ final class LiveNative implements AutoCloseable {
 
     private final MethodHandle models, scene, frame, reset, dirty, plan, opacity;
     final boolean omm;
+    final boolean ser;
 
     LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
-               boolean omm) throws Throwable {
+               boolean omm, boolean ser) throws Throwable {
         this.omm = omm;
+        this.ser = ser;
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
         dll = Files.createTempFile("prime-pt-live-", ".dll");
         try {
@@ -31,7 +33,7 @@ final class LiveNative implements AutoCloseable {
             var bind = linker.downcallHandle(library.findOrThrow("prime_device"),
                                              FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
                                                                    JAVA_LONG, JAVA_LONG, JAVA_INT,
-                                                                   JAVA_INT, JAVA_INT));
+                                                                   JAVA_INT, JAVA_INT, JAVA_INT));
             opacity = linker.downcallHandle(
                 library.findOrThrow("prime_opacity"),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
@@ -56,11 +58,12 @@ final class LiveNative implements AutoCloseable {
                                           FunctionDescriptor.ofVoid(ADDRESS));
             camera = buffer(24 + 2 * 64 + 9 * 4);
             origin = buffer(24);
-            app = (MemorySegment)bind.invokeExact(
-                device.instance().vkInstance().address(),
-                device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
-                device.graphicsQueue().vkQueue().address(),
-                device.graphicsQueue().queueFamilyIndex(), vanillaRt ? 1 : 0, omm ? 1 : 0);
+            app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
+                                                  device.vkDevice().getPhysicalDevice().address(),
+                                                  device.vkDevice().address(),
+                                                  device.graphicsQueue().vkQueue().address(),
+                                                  device.graphicsQueue().queueFamilyIndex(),
+                                                  vanillaRt ? 1 : 0, omm ? 1 : 0, ser ? 1 : 0);
             if (app.address() == 0)
                 throw new IllegalStateException("Cannot create ray tracing pipeline");
 

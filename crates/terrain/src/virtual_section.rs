@@ -38,13 +38,14 @@ impl VirtualSection {
         }
     }
     /// 在整个 64³ 发布单位内合并共面格子，未更新的槽从上一版借用。
-    /// GPU 属性依次为数量、颜色与标志、每面八字的 UV 或矩形描述、共享 UV 规则。第三个返回值按三角形顺序索引 OMM，普通 BLAS 为空。
+    /// GPU 属性依次为数量、颜色与标志、每面八字的 UV 或矩形描述、共享 UV 规则。
+    /// 第三列按三角形顺序索引 OMM，第四列为底层各面的线性发光强度，全暗时为空。
     pub fn pack_over(
         &self,
         previous: Option<&Self>,
         catalog: &super::Terrain,
         packer: &mut super::RectanglePacker,
-    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>) {
+    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>, Vec<f32>) {
         let meshes = self
             .sections
             .iter()
@@ -70,6 +71,13 @@ impl VirtualSection {
         let meshes = meshes.map(Box::as_ref).chain(std::iter::once(&merged));
         let count: usize = meshes.clone().map(|mesh| mesh.positions.len()).sum();
         let mut vertices = Vec::with_capacity(count);
+        let mut emission = Vec::new();
+        let emits = meshes
+            .clone()
+            .any(|mesh| mesh.emission.iter().any(|&level| level > 0));
+        if emits {
+            emission.reserve_exact(count);
+        }
         let mut attributes = Vec::with_capacity(1 + count * 9);
         attributes.push(count as u32);
         let has_maps = meshes.clone().any(|mesh| !mesh.opacity.is_empty());
@@ -89,13 +97,20 @@ impl VirtualSection {
                 }
             }
             vertices.extend_from_slice(&mesh.positions);
+            if emits {
+                emission.extend(
+                    mesh.emission
+                        .iter()
+                        .map(|&level| super::Terrain::emission_strength(level)),
+                );
+            }
             attributes.extend_from_slice(&mesh.colors);
         }
         for mesh in meshes {
             attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
         }
         attributes.extend(extra);
-        (vertices, attributes, indices)
+        (vertices, attributes, indices, emission)
     }
 }
 
@@ -111,7 +126,7 @@ mod tests {
             let mut mesh = Mesh::default();
             let points =
                 std::array::from_fn(|i| [slot as f32, i as f32, 0., i as f32, slot as f32]);
-            mesh.quad(&points, [0.; 3], 0xff0000, 1);
+            mesh.quad(&points, [0.; 3], 0xff0000, 1, 15);
             batch.replace(slot, mesh);
         }
         let mut next = VirtualSection::default();
@@ -119,11 +134,12 @@ mod tests {
             .apply(bytemuck::cast_slice(&[0u32, 0, 0, 0, 0, 0]), &mut next, 1)
             .unwrap();
         assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 2);
-        let (positions, words, indices) = next.pack_over(Some(&batch), &catalog, &mut packer);
+        let (positions, words, indices, emission) =
+            next.pack_over(Some(&batch), &catalog, &mut packer);
         next.inherit_unchanged(&mut batch);
         assert_eq!(
             next.pack_over(None, &catalog, &mut packer),
-            (positions.clone(), words.clone(), indices)
+            (positions.clone(), words.clone(), indices, emission)
         );
         assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 1);
         assert_eq!(positions.len(), 1);

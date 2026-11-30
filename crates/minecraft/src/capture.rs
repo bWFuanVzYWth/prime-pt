@@ -34,7 +34,8 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     let anchor: [f64; 3] = frame.pod()?;
     let camera = frame.pod()?;
     let sun = frame.pod()?;
-    frame.take(8 + 16 + 8)?; // exposure、海平面、介质与光照增益
+    frame.take(8 + 16)?; // exposure、海平面、介质
+    let [_, emission_gain] = frame.pod::<[f32; 2]>()?;
     let extent: [u32; 2] = frame.pod()?;
     if extent.contains(&0) {
         return Err("empty camera extent".into());
@@ -59,7 +60,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     {
         return Err("invalid atlas or material table".into());
     }
-    let flags = materials
+    let surfaces = materials
         .chunks_exact(112)
         .map(|material| {
             let flags = u32::from_le_bytes(material[72..76].try_into().unwrap());
@@ -76,9 +77,18 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
                         .chunks_exact(4)
                         .any(|rgba| rgba[3] < 255)
                 });
-            (u32::from(cutout) << 24)
+            let surface = (u32::from(cutout) << 24)
                 | (u32::from(flags & 32 != 0) << 25)
-                | (u32::from(blend) << 28)
+                | (u32::from(blend) << 28);
+            // 旧捕获的线性 BT.709 发光乘子折为新版的标量，颜色仍来自图集与面乘色。
+            let [r, g, b, strength]: [f32; 4] = bytemuck::pod_read_unaligned(&material[48..64]);
+            let sides = u32::from_le_bytes(material[68..72].try_into().unwrap());
+            let emission = if sides & 3 != 0 {
+                (r * 0.2126 + g * 0.7152 + b * 0.0722) * strength * emission_gain
+            } else {
+                0.
+            };
+            (surface, emission)
         })
         .collect::<Vec<_>>();
     let mut meshes = Vec::new();
@@ -96,14 +106,21 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
         // 与 VirtualSection::pack_over 的普通模型面布局一致。
         let mut attributes = vec![0u32; 1 + 9 * count as usize];
         attributes[0] = count;
+        let mut emission = Vec::new();
         for i in 0..count as usize {
             let uv = frame.pod::<[u32; 8]>()?;
             let tint = frame
                 .pod::<[f32; 3]>()?
                 .map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
-            let material = *flags
+            let (material, strength) = *surfaces
                 .get(frame.pod::<u32>()? as usize)
                 .ok_or("invalid material index")?;
+            if strength > 0. {
+                if emission.is_empty() {
+                    emission.resize(count as usize, 0.);
+                }
+                emission[i] = strength;
+            }
             let points = frame.pod::<[[f32; 3]; 4]>()?;
             attributes[1 + i] =
                 tint[0] << 16 | tint[1] << 8 | tint[2] | material | face_direction(&points) << 29;
@@ -116,6 +133,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
             positions,
             attributes,
             offset,
+            emission,
         });
     }
     if !frame.0.is_empty() {

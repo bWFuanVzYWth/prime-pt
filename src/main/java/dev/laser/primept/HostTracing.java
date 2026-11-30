@@ -1,5 +1,7 @@
 package dev.laser.primept;
 
+import static org.lwjgl.vulkan.EXTRayTracingInvocationReorder.*;
+
 import com.mojang.renderpearl.backend.vulkan.*;
 import com.mojang.renderpearl.backend.vulkan.init.*;
 import java.util.*;
@@ -22,6 +24,8 @@ public final class HostTracing {
                 EXTOpacityMicromap.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) &&
             (coreSync || physical.hasDeviceExtension(
                              KHRSynchronization2.VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME));
+        boolean useSer =
+            physical.hasDeviceExtension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
         try (var stack = MemoryStack.stackPush()) {
             var bda = VkPhysicalDeviceVulkan12Features.calloc(stack).sType$Default();
             var accel =
@@ -35,8 +39,14 @@ public final class HostTracing {
             var omm = VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(stack).sType$Default();
             if (useOmm)
                 features.pNext(omm);
+            var ser = VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT.calloc(stack)
+                          .sType$Default();
+            if (useSer)
+                features.pNext(ser);
             VK12.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(), features);
             useOmm = useOmm && omm.micromap();
+            useSer = useSer && ser.rayTracingInvocationReorder() &&
+                     reorders(physical.vkPhysicalDevice(), stack);
             if (!bda.bufferDeviceAddress() || !accel.accelerationStructure() ||
                 !rt.rayTracingPipeline())
                 return original;
@@ -44,6 +54,14 @@ public final class HostTracing {
         var extensions = new HashSet<>(original.extensions());
         extensions.addAll(EXTENSIONS);
         var features = new HashSet<>(original.features());
+        if (useSer) {
+            extensions.add(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
+            features.add(new VulkanFeature(
+                new VulkanPNextStruct(VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT.class),
+                "rayTracingInvocationReorder",
+                VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT
+                    .RAYTRACINGINVOCATIONREORDER));
+        }
         if (useOmm) {
             if (!coreSync)
                 extensions.add(KHRSynchronization2.VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
@@ -70,5 +88,23 @@ public final class HostTracing {
     /** 查询当前逻辑设备是否启用了追踪管线。 */
     public static boolean enabled(VulkanDevice device) {
         return device.vkDevice().getCapabilities().VK_KHR_ray_tracing_pipeline;
+    }
+
+    private static boolean reorders(VkPhysicalDevice physical, MemoryStack stack) {
+        var ser =
+            VkPhysicalDeviceRayTracingInvocationReorderPropertiesEXT.calloc(stack).sType$Default();
+        var properties = VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(ser);
+        VK12.vkGetPhysicalDeviceProperties2(physical, properties);
+        return ser.rayTracingInvocationReorderReorderingHint() ==
+            VK_RAY_TRACING_INVOCATION_REORDER_MODE_REORDER_EXT;
+    }
+
+    /** Auto 只选择当前逻辑设备已启用且驱动报告会实际重排的路径。 */
+    public static boolean serEnabled(VulkanDevice device) {
+        if (!device.vkDevice().getCapabilities().VK_EXT_ray_tracing_invocation_reorder)
+            return false;
+        try (var stack = MemoryStack.stackPush()) {
+            return reorders(device.vkDevice().getPhysicalDevice(), stack);
+        }
     }
 }

@@ -1,7 +1,9 @@
 import brdf;
 import camera;
 import color;
+import emitter;
 import lighting;
+import material_trace;
 import pt;
 import sampling;
 import surface;
@@ -16,8 +18,6 @@ RWTexture2D<float4> film;
 [[vk::binding(5, 0)]]
 ConstantBuffer<Params> params;
 
-static const uint POSITION_WORDS = 12;
-typealias MaterialSurface = Surface<true, POSITION_WORDS>;
 static const uint MAX_BOUNCES = 64;
 static const uint ROULETTE_START = 5;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3;
@@ -33,135 +33,138 @@ struct PathPayload {
     sampling::CyclesPure sampler;
     uint bounce;
     float3 throughput;
+    float3 previous_point;
+    // 入射时为 BSDF PDF / 局部灯概率，返回 raygen 时复用为当前面的局部灯概率。
+    float pdf_ratio_or_local_p;
 
     PathStatus status;
     // Lambert 的两条出射线共享几何法线同一侧的安全起点。
     float3 origin;
-    float3 next_direction;
+    float3 normal;
     lighting::LightSample light;
-    float3 direct_weight;
+    float direct_weight;
+    float emission;
 
-    [mutating] func shade(face : Face, primitive : uint, bary : float2, texel : float4) {
-        let endpoint = surface_point(face, primitive, bary);
-        let normal =
-            dot(endpoint.normal, WorldRayDirection()) > 0. ? -endpoint.normal : endpoint.normal;
-
-        let albedo = color::LinearBt709(texel.rgb).to_linear_bt2020().value();
-        let reflected = throughput * albedo;
+    [mutating] func shade(face : Face, primitive : uint, bary : float2, sampled : SurfaceSample) {
+        let reflected = throughput * emitter::rec2020(sampled.texel.rgb);
         if (!any(reflected > 0.))
             return;
-
+        let endpoint = emitter::surface_point(face, primitive, bary);
+        normal =
+            dot(endpoint.normal, WorldRayDirection()) > 0. ? -endpoint.normal : endpoint.normal;
+        let intensity = emitter::strength(face, InstanceID(), sampled.overlay_level);
+        if (intensity > 0.) {
+            let weight = lighting::emission_weight(endpoint, face, InstanceID(), previous_point,
+                                                   pdf_ratio_or_local_p);
+            emission = intensity * weight;
+        }
         origin = pt::offset_origin(endpoint, normal);
-        // TODO: 在此用 light BVH 选灯，把选灯和灯上采样的 PDF 计入直接光权重。
-        let sun_sample = lighting::sample_sun(params.sun);
-        let cosine = dot(normal, sun_sample.direction);
-        if (cosine > 0.) {
-            light = sun_sample;
-            direct_weight = brdf::lambertian_eval(reflected) * cosine;
-        }
-
-        // 直接光已按入射吞吐量结算权重，即使在这里终止路径仍可送去查询阴影。
         let depth = bounce + 1;
-        if (depth == MAX_BOUNCES)
-            return;
-        let domain = bounce << 2;
+        let domain = bounce << 3;
+        let local_p =
+            lighting::local_probability(params.sun.y > 0. && dot(normal, params.sun) > 0.);
+        direct_weight = lighting::sample(endpoint, normal, params.sun, local_p, sampler, domain,
+                                         depth < MAX_BOUNCES, light);
         throughput = reflected;
-        if (depth >= ROULETTE_START) {
-            let survival = pt::rouletteProbability(reflected);
-            if (sampler.sample_1d(domain | ROULETTE) >= survival)
-                return;
-            throughput /= survival;
-        }
-        next_direction = brdf::lambertian_sample(normal, sampler.sample_2d(domain | BSDF_UV));
+        previous_point = endpoint.position;
+        pdf_ratio_or_local_p = local_p;
         status = PathStatus.Scatter;
     }
 };
 
 [shader("miss")] func miss_main(inout hit : PathPayload) { hit.status = PathStatus.Miss; }
 
-func vertex(words : uint *, index : uint) -> float3 {
-    let p = words + 3 * index;
-    return asfloat(uint3(p[0], p[1], p[2]));
-}
-
-func surface_point(face : Face, primitive : uint, bary : float2) -> pt::SurfacePoint {
-    let vertices = face.words + 1 + 9 * face.words[0] + POSITION_WORDS * face.quad;
-    let middle = 1 + (primitive & 1);
-    return pt::triangle_point(vertex(vertices, 0), vertex(vertices, middle),
-                              vertex(vertices, middle + 1), bary, ObjectToWorld3x4(),
-                              WorldToObject3x4());
-}
-
-[shader("closesthit")] func closest_hit_main(inout hit : PathPayload,
-                                             attr : BuiltInTriangleIntersectionAttributes) {
+    [shader("closesthit")] func
+    closest_hit_main(inout hit : PathPayload, attr : BuiltInTriangleIntersectionAttributes) {
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
-    let face = load_face(instance, primitive);
-    let texel = MaterialSurface.decode(face, instance, primitive, attr.barycentrics);
+    let face = load_hit_face(instance, primitive);
+    let texel = emitter::MaterialSurface.decode(face, instance, primitive, attr.barycentrics);
     hit.shade(face, primitive, attr.barycentrics, texel);
 }
 
-    // 图元和射线共同确定覆盖率样本，阴影使用独立的种子。
-    [shader("anyhit")] func
-    any_hit_main(inout hit : PathPayload, attr : BuiltInTriangleIntersectionAttributes) {
+// 图元和射线共同确定覆盖率样本，阴影使用独立的种子。
+[shader("anyhit")] func any_hit_main(inout hit : PathPayload,
+                                     attr : BuiltInTriangleIntersectionAttributes) {
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
-    let face = load_face(instance, primitive);
+    let face = load_hit_face(instance, primitive);
     let candidate = classify_candidate(face.flags, CUTOUT | TRANSLUCENT);
     if (candidate != Candidate.SampleAlpha) {
         if (candidate == Candidate.Reject)
             IgnoreHit();
         return;
     }
-    let alpha = MaterialSurface.alpha(face, instance, primitive, attr.barycentrics);
     if ((face.flags & CUTOUT) != 0) {
-        if (alpha < CUTOUT_ALPHA)
+        if (emitter::MaterialSurface.decode(face, instance, primitive, attr.barycentrics).texel.a <
+            CUTOUT_ALPHA)
             IgnoreHit();
         return;
     }
     let bits = sampling::pcg4d(uint4(hit.coverage_seed, instance, primitive, 0)).x;
     let u = float(bits >> 8) * (1. / 16777216.);
-    if (u >= alpha)
+    if (face.fixedRect) {
+        if (!stochastic_alpha(face, primitive, attr.barycentrics, u))
+            IgnoreHit();
+    } else if (u >= emitter::MaterialSurface.decode(face, instance, primitive, attr.barycentrics)
+                        .texel.a)
         IgnoreHit();
 }
 
-func visible_light(PathPayload hit, uint seed) -> float3 {
-    let light = hit.light;
-    if (light.distance == 0.)
+func visible_light(float3 origin, lighting::LightSample light, uint seed) -> float3 {
+    if (light.t_max == 0.)
         return 0.;
-    var shadow : PathPayload = {seed, hit.sampler};
-    RayDesc ray = {hit.origin, 0., light.direction, light.distance};
+    // 阴影命中仅读 coverage_seed；给未使用的采样器传编译期常量。
+    var shadow : PathPayload = {seed, sampling::CyclesPure(uint2(0), 0, 0, 1)};
+    RayDesc ray = {origin, 0., light.direction, light.t_max};
     TraceRay(scene,
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 0, 0, ray, shadow);
-    return shadow.status == PathStatus.Miss ? light.irradiance() : float3(0.);
+    return shadow.status == PathStatus.Miss ? light.radiance() : float3(0.);
 }
 
 func trace_path(uint2 pixel) -> float3 {
-    if (params.sun.y <= 0.)
-        return 0.;
     let sampler = sampling::CyclesPure(pixel, params.frame, 0xc6c9dc26u, 1);
     var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
     let coverage = sampling::pcg4d(uint4(pixel, params.frame, 0)).x;
     var throughput = float3(1.);
+    var previous_point = float3(0.);
+    var previous_bsdf_over_local = 0.;
     var radiance = float3(0.);
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         let seed = coverage + 2 * bounce;
-        var hit : PathPayload = {seed, sampler, bounce, throughput};
-        // TODO: 启用 SER 后，在遍历取得命中与调用材质 closest-hit 之间重排。
-        TraceRay(scene, SURFACE_RAY_FLAGS, 0xff, 0, 0, 0, ray, hit);
+        var hit : PathPayload = {seed,       sampler,        bounce,
+                                 throughput, previous_point, previous_bsdf_over_local};
+        trace_material(ray, hit);
         if (hit.status == PathStatus.Miss) {
             radiance += throughput * lighting::sky_radiance(ray.Direction, params.sun.y);
             break;
         }
-        radiance += hit.direct_weight * visible_light(hit, seed + 1);
         if (hit.status == PathStatus.Stop)
             break;
+        let visibility = visible_light(hit.origin, hit.light, seed + 1);
         throughput = hit.throughput;
+        radiance += throughput * hit.emission +
+                    (brdf::lambertian_eval(throughput) * hit.direct_weight) * visibility;
+        let depth = bounce + 1;
+        if (depth == MAX_BOUNCES)
+            break;
+        // 阴影查询结束后才生成下一跳，方向和 BSDF PDF 无需跨 TraceRay 保活。
+        let domain = bounce << 3;
+        if (depth >= ROULETTE_START) {
+            let survival = pt::rouletteProbability(throughput);
+            if (sampler.sample_1d(domain | ROULETTE) >= survival)
+                break;
+            throughput /= survival;
+        }
+        previous_point = hit.previous_point;
         ray.Origin = hit.origin;
         ray.TMin = 0.;
-        ray.Direction = hit.next_direction;
+        ray.Direction = brdf::lambertian_sample(hit.normal, sampler.sample_2d(domain | BSDF_UV));
+        let local_p = hit.pdf_ratio_or_local_p;
+        previous_bsdf_over_local =
+            local_p > 0. ? brdf::lambertian_pdf(hit.normal, ray.Direction) / local_p : 0.;
     }
     return radiance;
 }

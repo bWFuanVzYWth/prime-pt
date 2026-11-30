@@ -59,6 +59,7 @@ impl<'a> Snapshot<'a> {
     }
 }
 struct ModelQuad {
+    emission: u8,
     sprite: [u32; 2],
     tile: Option<rectangle::Face>,
     rule: u32,
@@ -78,6 +79,7 @@ impl ModelQuad {
 /// 与 BLAS 图元顺序一致的三列。每个 quad 的四个 xyz 共 48 B，属性保留原始 UV 与 RGB8。
 #[derive(Default)]
 struct Mesh {
+    emission: Vec<u8>,
     fluid_uv: Vec<[u32; 9]>,
     cells: Vec<rectangle::Cell>,
     world: [i32; 3],
@@ -88,7 +90,15 @@ struct Mesh {
     opacity: Vec<(usize, [u32; 2])>,
 }
 impl Mesh {
-    fn quad(&mut self, points: &[[f32; 5]; 4], offset: [f32; 3], rgb: u32, flags: u32) {
+    fn quad(
+        &mut self,
+        points: &[[f32; 5]; 4],
+        offset: [f32; 3],
+        rgb: u32,
+        flags: u32,
+        emission: u8,
+    ) {
+        self.emission.push(emission);
         self.positions
             .push(points.map(|v| std::array::from_fn(|i| v[i] + offset[i])));
         self.uv.push(points.map(|v| [v[3], v[4]]));
@@ -124,6 +134,7 @@ impl Part {
                 other.flags |= 2;
                 q.flags |= 2;
                 let identical = other.flags == q.flags
+                    && other.emission == q.emission
                     && q.flags & 1 != 0
                     && q.tile.is_none()
                     && other.tile.is_none()
@@ -222,6 +233,29 @@ pub struct Terrain {
     faces: HashMap<(u32, u32), u32>,
 }
 impl Terrain {
+    /// 返回该方块状态自身的光源等级，供下落实例按状态重用烘焙模板。
+    pub fn light_level(&self, id: u32) -> Result<u8> {
+        self.states
+            .get(&id)
+            .map(|state| state.emission)
+            .ok_or("unknown light state")
+    }
+    /// 资源代内可能由发光方块状态选择的部件，按模板编号直接索引。
+    pub fn emitting_parts(&self) -> Vec<bool> {
+        let mut emits = vec![false; self.parts.len()];
+        let mut parts = Vec::new();
+        for state in self.states.values().filter(|s| s.emission != 0) {
+            state.model.all_parts(&mut parts);
+            for id in parts.drain(..) {
+                emits[id as usize] = true;
+            }
+        }
+        emits
+    }
+    /// 原版光源等级对应旧 Prime 的线性辐射亮度幅度。
+    pub fn emission_strength(level: u8) -> f32 {
+        (f32::from(level) / 15.0).powi(2)
+    }
     /// 以资源代内固定的递增编号枚举所有可独立放置的非空无染色部件。
     pub fn untinted_part_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.parts
@@ -234,7 +268,7 @@ impl Terrain {
     pub fn untinted_quads(
         &self,
         id: u32,
-    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2])>> {
+    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2], u8)>> {
         let part = self
             .parts
             .get(id as usize)
@@ -248,7 +282,7 @@ impl Terrain {
                     .or_else(|| part.raw_opacity.get(i))
                     .copied(),
             );
-            (&q.points, flags, indices)
+            (&q.points, flags, indices, q.emission)
         }))
     }
     /// 对应 FallingBlockRenderer 的 randomSeedPos。只返回当前可共享的完整模型部件。
@@ -303,6 +337,10 @@ impl Terrain {
                 let face = parts.word()?;
                 let tint = parts.word()?;
                 let flags = parts.word()?;
+                let emission = u8::try_from(parts.word()?)
+                    .ok()
+                    .filter(|v| *v <= 15)
+                    .ok_or("invalid baked face light level")?;
                 if face > 6 || !matches!(flags & 31, 0 | 1 | 16) || flags >> 5 > 6 {
                     return Err("invalid model face");
                 }
@@ -311,6 +349,7 @@ impl Terrain {
                 let tile = rectangle::Face::read(&points);
                 let rule = tile.map_or(0, |f| self.rules.fixed(f));
                 model.push(ModelQuad {
+                    emission,
                     sprite,
                     tile,
                     rule,
@@ -433,7 +472,7 @@ impl Terrain {
                 } else {
                     0xffffff
                 };
-                fluid::emit(&cells, local, rgb, &mut mesh)?;
+                fluid::emit(&cells, local, rgb, block.emission, &mut mesh)?;
             }
             if matches!(block.model, model::Model::Empty) {
                 continue;
@@ -519,14 +558,21 @@ impl Terrain {
                             )
                         })
                     {
-                        mesh.cells.push(cell);
+                        mesh.cells
+                            .push(cell.with_emission(block.emission.max(q.emission)));
                     } else {
                         let (flags, indices) =
                             opacity::surface_coverage(flags, model.raw_opacity.get(index).copied());
                         if self.opacity_enabled && indices != [opacity::plain_index(flags); 2] {
                             mesh.opacity.push((mesh.positions.len(), indices));
                         }
-                        mesh.quad(&q.points, offset, color, flags);
+                        mesh.quad(
+                            &q.points,
+                            offset,
+                            color,
+                            flags,
+                            block.emission.max(q.emission),
+                        );
                     }
                 }
             }

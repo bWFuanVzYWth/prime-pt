@@ -9,6 +9,7 @@ mod models;
 #[derive(Default)]
 pub struct Instances {
     blocks: Vec<u32>,
+    block_face_gain: Vec<f32>,
     bone_base: u32,
     skins: Vec<u64>,
     last_frame: Vec<u8>,

@@ -6,13 +6,16 @@ public struct Tile {
     public uint2 cell;
     public float2 uv;
 };
-public func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
-    let extent = uint2(rect[1], rect[2]);
+public func tile_position(uint2 extent, uint primitive, float2 bary) -> Tile {
     let p = saturate((primitive & 1) == 0 ? float2(bary.x + bary.y, bary.y)
                                           : float2(bary.x, bary.x + bary.y)) *
             extent;
     let cell = min(uint2(p), extent - 1);
     return {cell, p - float2(cell)};
+}
+
+public func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
+    return tile_position(uint2(rect[1], rect[2]), primitive, bary);
 }
 
 // 规则由 terrain::rectangle 按先序编码，multipart 的每个子模型从同一个 nextLong 开始。
@@ -50,7 +53,7 @@ func select_uv(rule : uint *, rect : uint *, cell : uint2, supported : UvRules) 
 }
 
 // 轴向 sprite 的两个端点各占一个字。保留原三角形的插值方向，避免旋转后的边界舍入差异。
-func rectangle_texel(mapping : uint, first : uint, last : uint, uv : float2) -> int2 {
+public func rectangle_texel(mapping : uint, first : uint, last : uint, uv : float2) -> int2 {
     let a = int2(first & 0xffffu, first >> 16);
     let c = int2(last & 0xffffu, last >> 16);
     let origin = min(a, c);

@@ -369,13 +369,13 @@ impl World {
             .find(build.chunk)
             .and_then(|h| self.regions.resource(h))
             .map(|region| &region.batch);
-        let (vertices, attributes, indices) =
+        let (vertices, attributes, indices, emission) =
             batch.pack_over(previous, &self.catalog, &mut self.packer);
         let geometry = if vertices.is_empty() {
             Vec::new()
         } else {
             self.renderer
-                .build_static_quads(vertices, attributes, indices)?
+                .build_static_quads(vertices, attributes, indices, emission)?
         };
         let region = Region {
             batch,

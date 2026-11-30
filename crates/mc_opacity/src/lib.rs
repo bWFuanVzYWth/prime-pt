@@ -70,6 +70,17 @@ impl Catalog {
             prepared: BTreeMap::new(),
         }
     }
+    /// 查询精确覆盖整张 sprite 的矩形在全部动画帧上的 alpha 界。
+    /// 返回 (min << 8) | ((255 - max) << 16)，未记录或跨 sprite 的矩形返回零。
+    pub fn rectangle_alpha_bounds(&self, a: u32, c: u32) -> u32 {
+        let lo = (a & 65535).min(c & 65535) | ((a >> 16).min(c >> 16) << 16);
+        let hi = (a & 65535).max(c & 65535) | ((a >> 16).max(c >> 16) << 16);
+        self.atlas
+            .sprite_bounds
+            .get(&[lo, hi])
+            .copied()
+            .unwrap_or(0)
+    }
     /// 返回按索引排列的 Vulkan 模板，特殊索引无需占用目录。
     pub fn maps(&self) -> &[Map] {
         &self.maps
@@ -351,6 +362,25 @@ mod tests {
         }
         packet.extend(states);
         Catalog::from_packet([2, 2], &packet).unwrap()
+    }
+
+    #[test]
+    fn sprite_alpha_bounds_require_exact_rectangle_and_support_legacy_packets() {
+        let bounds = (102 << 8) | ((255 - 163) << 16);
+        let corner = (2 << 16) | 2;
+        let mut packet: Vec<_> = [0u32, 0, 2, 2, bounds | 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        packet.extend([CLEAR, SOLID, MIXED, SOLID]);
+        let c = Catalog::from_packet([4, 4], &packet).unwrap();
+        assert_eq!(c.rectangle_alpha_bounds(corner, 0), bounds);
+        assert_eq!(c.rectangle_alpha_bounds(2, 2 << 16), bounds);
+        assert_eq!(c.rectangle_alpha_bounds(0, corner - 1), 0);
+        assert_eq!(
+            atlas(&[SOLID; 4], true).rectangle_alpha_bounds(0, corner),
+            0
+        );
     }
 
     #[test]

@@ -877,6 +877,7 @@ dependencies = [
  "drt",
  "laser_capture",
  "laser_vulkan",
+ "light_tree",
  "pt",
  "rectangle_decomposition",
  "sampling",
@@ -890,6 +891,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "light_tree",
  "scopeguard",
  "shader_build",
  "thiserror 2.0.21",
@@ -935,6 +937,13 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.5",
+]
+
+[[package]]
+name = "light_tree"
+version = "0.1.0"
+dependencies = [
+ "shader_build",
 ]
 
 [[package]]
@@ -1582,6 +1591,7 @@ dependencies = [
  "laser_engine",
  "mc_opacity",
  "mc_rt_surface",
+ "png",
  "realtime_pt",
  "vanilla_rt",
  "winit",

@@ -1,4 +1,4 @@
-use prime_renderer::{Renderer, ReplayRegion, ReplayScene, Result, replay};
+use prime_renderer::{RayFeatures, Renderer, ReplayRegion, ReplayScene, Result, replay};
 use std::{fs, path::Path};
 
 const ATLAS: [[u8; 4]; 8] = [
@@ -88,6 +88,7 @@ fn scene(specialized: bool) -> ReplayScene {
             positions,
             attributes,
             offset: [0.; 3],
+            emission: Vec::new(),
         }],
     }
 }
@@ -102,13 +103,28 @@ fn specialized_materials_match_explicit_uv() -> Result<()> {
         (Renderer::VanillaRt, "first-hit.png"),
         (Renderer::RealtimePt, "path-trace.png"),
     ] {
-        replay(mode, scene(true), WIDTH, true, &specialized, false)?;
-        replay(mode, scene(false), WIDTH, true, &reference, false)?;
-        let actual = fs::read(specialized.join(file))?;
-        assert!(
-            actual == fs::read(reference.join(file))?,
-            "{file} differs from explicit UV"
-        );
+        replay(
+            mode,
+            scene(false),
+            WIDTH,
+            true,
+            &reference,
+            RayFeatures::default(),
+        )?;
+        let expected_image = fs::read(reference.join(file))?;
+        for omm in [false, true] {
+            for ser in [false, true] {
+                let features = RayFeatures {
+                    opacity_micromap: omm,
+                    shader_reorder: ser,
+                };
+                replay(mode, scene(true), WIDTH, true, &specialized, features)?;
+                assert!(
+                    fs::read(specialized.join(file))? == expected_image,
+                    "{file} differs from explicit UV with OMM={omm} SER={ser}"
+                );
+            }
+        }
         if mode == Renderer::VanillaRt {
             // 额外逐条验证原始颜色，防止两次渲染都未命中场景而误通过。
             let pixels: Vec<_> = (0..WIDTH * HEIGHT)
@@ -116,8 +132,61 @@ fn specialized_materials_match_explicit_uv() -> Result<()> {
                 .collect();
             let expected = out.join("colors.png");
             laser_engine::capture::write_png(&expected, WIDTH as usize, HEIGHT as usize, &pixels)?;
-            assert!(actual == fs::read(expected)?, "unexpected stripe colors");
+            assert!(
+                expected_image == fs::read(expected)?,
+                "unexpected stripe colors"
+            );
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn stochastic_rectangle_bounds_match_texture_lookup() -> Result<()> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stochastic-rectangle");
+    let glass = |mapping| {
+        let mut s = scene(true);
+        let r = &mut s.regions[0];
+        r.positions = vec![r.positions[3]];
+        r.attributes = vec![
+            1,
+            TILED | (1 << 28) | WHITE,
+            0,
+            1,
+            1,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            mapping,
+            0,
+            (1 << 16) | 2,
+        ];
+        s.camera[2][0] = 0.5;
+        s.extent = [128, 128];
+        s.atlas_size = [2, 1];
+        s.atlas = vec![150, 80, 30, 102, 30, 70, 150, 163];
+        s
+    };
+    let features = RayFeatures {
+        opacity_micromap: true,
+        shader_reorder: true,
+    };
+    replay(Renderer::RealtimePt, glass(2), 128, true, &out, features)?;
+    let image = out.join("path-trace.png");
+    let reference = fs::read(&image)?;
+    // 故意提供另一张图集的窄界，验证回放用当前图集刷新后逐像素等同完整采样。
+    replay(
+        Renderer::RealtimePt,
+        glass(2 | (200 << 8) | (55 << 16)),
+        128,
+        true,
+        &out,
+        features,
+    )?;
+    assert!(fs::read(image)? == reference);
     Ok(())
 }

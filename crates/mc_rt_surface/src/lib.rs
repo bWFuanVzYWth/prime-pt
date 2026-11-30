@@ -9,12 +9,19 @@ pub type Camera = [[f32; 4]; 4];
 macro_rules! ray_programs {
     () => {
         /// 创建光追管线的 raygen、miss 和 closest-hit 程序描述。
-        pub fn program(omm: bool) -> laser_engine::vulkan::RayProgram<'static> {
+        pub fn program(omm: bool, ser: bool) -> laser_engine::vulkan::RayProgram<'static> {
             laser_engine::vulkan::RayProgram {
-                raygen: if omm {
-                    include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm.spv"))
-                } else {
-                    include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main.spv"))
+                raygen: match (omm, ser) {
+                    (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main.spv")),
+                    (false, true) => {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_ser.spv"))
+                    }
+                    (true, false) => {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm.spv"))
+                    }
+                    (true, true) => {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_ser.spv"))
+                    }
                 },
                 miss: include_bytes!(concat!(env!("OUT_DIR"), "/miss_main.spv")),
                 closest_hit: include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main.spv")),

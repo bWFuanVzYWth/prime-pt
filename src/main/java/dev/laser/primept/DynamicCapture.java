@@ -6,11 +6,16 @@ import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.state.level.ParticlesRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.block.Block;
 
 /** 每次提取覆盖上一帧。原版只在 extract 同步调用栈内向此缓冲写粒子。 */
 public final class DynamicCapture {
+    /** 标记一次仅取实体自身亮度的 renderer 查询。普通原版光照查询仍使用其实际环境。 */
+    public static final class IntrinsicLightPos extends BlockPos.MutableBlockPos {}
+    private final IntrinsicLightPos lightPos = new IntrinsicLightPos();
+    private int boneLight;
     private static final ThreadLocal<DynamicCapture> collecting = new ThreadLocal<>();
     private final TerrainPacket blocks = new TerrainPacket(), particlesStream = new TerrainPacket(),
                                 bones = new TerrainPacket();
@@ -34,6 +39,7 @@ public final class DynamicCapture {
         bones.integer(part);
         bones.integer(skin);
         bones.integer(tint);
+        bones.integer(boneLight);
         bones.scalar(m.m30());
         bones.scalar(m.m31());
         bones.scalar(m.m32());
@@ -65,8 +71,18 @@ public final class DynamicCapture {
             if (entity == camera.entity() && !camera.isDetached())
                 continue;
             var dispatcher = mc.getEntityRenderDispatcher();
-            if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks))
+            var entityRenderer = dispatcher.getRenderer(entity);
+            lightPos.set(entity.blockPosition());
+            boneLight = entityRenderer.getBlockLightLevel(entity, lightPos);
+            int blockLight = entity instanceof FallingBlockEntity falling
+                                 ? falling.getBlockState().getLightEmission()
+                                 : boneLight;
+            if (blockLight > 0 || entity instanceof FallingBlockEntity) {
+                if (!entity.shouldRender(eye.x, eye.y, eye.z))
+                    continue;
+            } else if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks)) {
                 continue;
+            }
             if(dispatcher.getRenderer(entity) instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
                 var state = (net.minecraft.client.renderer.entity.state.LivingEntityRenderState)
                                 dispatcher.extractEntity(entity, ticks);

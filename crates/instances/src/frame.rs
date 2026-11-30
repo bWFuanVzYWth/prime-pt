@@ -23,6 +23,7 @@ struct Bone {
     part: u32,
     skin: u32,
     tint: u32,
+    light_level: u32,
     offset: [f32; 3],
     basis: [f32; 9],
 }
@@ -78,6 +79,9 @@ fn records<T: Pod>(bytes: &[u8]) -> impl Iterator<Item = T> + '_ {
 }
 #[derive(Default)]
 struct Publication {
+    // 部件可同时具有逐面原生亮度。顶层权重覆盖所有可发光面，着色时仍逐面求亮度。
+    block_weights: Vec<f32>,
+    emission: Vec<f32>,
     blocks: Vec<Translation>,
     particles: Vec<SimilarityInstance>,
     bones: Vec<AffineInstance>,
@@ -90,6 +94,7 @@ impl Publication {
         let mut parts = Vec::new();
         for block in records::<FallingBlock>(frame.blocks) {
             catalog.parts_at(block.state, block.seed, &mut parts)?;
+            let emission = Terrain::emission_strength(catalog.light_level(block.state)?);
             for &id in &parts {
                 let template = *resources
                     .blocks
@@ -99,6 +104,9 @@ impl Publication {
                     template,
                     offset: std::array::from_fn(|i| frame.eye[i] + block.offset[i]),
                 });
+                self.emission.push(emission);
+                self.block_weights
+                    .push(emission.max(resources.block_face_gain[id as usize]));
             }
         }
         Ok(())
@@ -116,11 +124,15 @@ impl Publication {
                 scale: p.scale,
             });
             self.sprites.push(p.material);
+            self.emission.push(0.);
         }
         Ok(())
     }
     fn bones(&mut self, frame: &Frame, resources: &Instances) -> Result<()> {
         for bone in records::<Bone>(frame.bones) {
+            if bone.light_level > 15 {
+                return Err("invalid entity light level".into());
+            }
             let template = resources
                 .bone_base
                 .checked_add(bone.part)
@@ -137,10 +149,12 @@ impl Publication {
                     .ok_or("unknown skin")?,
             );
             self.tints.push(bone.tint);
+            self.emission
+                .push(Terrain::emission_strength(bone.light_level as u8));
         }
         Ok(())
     }
-    fn submit(&self, renderer: &mut LiveRenderer, static_count: usize) -> Result<()> {
+    fn submit(&mut self, renderer: &mut LiveRenderer, static_count: usize) -> Result<()> {
         // 命中按 TLAS 槽位寻址。16 B 头后依次为粒子材质、8 B 对齐皮肤地址、部件乘色。
         let particles = u32::try_from(static_count + self.blocks.len())?;
         let bones = particles
@@ -149,21 +163,33 @@ impl Publication {
         let end = bones
             .checked_add(self.bones.len().try_into()?)
             .ok_or("too many bones")?;
-        let header = [particles, bones, end, 0];
-        let columns: [&[u8]; 4] = [
+        let lit = renderer.mode() == prime_renderer::Renderer::RealtimePt;
+        let header = [particles, bones, end, u32::try_from(static_count)?];
+        let columns: [&[u8]; 5] = [
             bytemuck::cast_slice(&header),
             bytemuck::cast_slice(&self.sprites),
             bytemuck::cast_slice(&self.skins),
             bytemuck::cast_slice(&self.tints),
-        ];
-        renderer.dispatch()?.replace_dynamic(
-            InstanceTransforms {
-                translations: &self.blocks,
-                similarities: &self.particles,
-                affines: &self.bones,
+            if lit {
+                bytemuck::cast_slice(&self.emission)
+            } else {
+                &[]
             },
-            &columns.concat(),
-        )?;
+        ];
+        let transforms = InstanceTransforms {
+            translations: &self.blocks,
+            similarities: &self.particles,
+            affines: &self.bones,
+        };
+        let data = columns.concat();
+        if lit {
+            self.emission[..self.block_weights.len()].copy_from_slice(&self.block_weights);
+            renderer
+                .dispatch()?
+                .replace_dynamic_lit(transforms, &data, &self.emission)?;
+        } else {
+            renderer.dispatch()?.replace_dynamic(transforms, &data)?;
+        }
         Ok(())
     }
 }
@@ -211,17 +237,17 @@ mod tests {
                 size_of::<Particle>(),
                 size_of::<Bone>()
             ],
-            [28, 56, 60]
+            [28, 56, 64]
         );
         let mut packet = vec![0; 24];
-        packet.extend(bytemuck::cast_slice(&[28u32, 0, 60]));
+        packet.extend(bytemuck::cast_slice(&[28u32, 0, 64]));
         packet.extend([1; 28]);
-        packet.extend([3; 60]);
+        packet.extend([3; 64]);
         let frame = Frame::read(&packet, [1, 0, -1]).unwrap();
         assert_eq!(frame.eye, [-16., 0., 16.]);
         assert!(frame.particles.is_empty());
         assert_eq!(frame.blocks, &[1; 28]);
-        assert_eq!(frame.bones, &[3; 60]);
+        assert_eq!(frame.bones, &[3; 64]);
         packet.pop();
         assert!(Frame::read(&packet, [0; 3]).is_err());
         packet[24] = 27;

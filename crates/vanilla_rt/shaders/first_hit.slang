@@ -1,5 +1,6 @@
 module first_hit;
 import camera;
+import material_trace;
 import surface;
 
 struct Params {
@@ -14,7 +15,7 @@ ConstantBuffer<Params> params;
 static const uint MAX_LAYERS = 16;
 static const float MIN_TRANSMITTANCE = 1. / 255.;
 
-static const uint POSITION_WORDS = 0;
+static const uint ATTRIBUTE_WORDS = 0;
 
 struct Hit {
     float4 texel;
@@ -28,15 +29,16 @@ struct Hit {
     closest_hit_main(inout hit : Hit, attr : BuiltInTriangleIntersectionAttributes) {
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
-    let face = load_face(instance, primitive);
-    hit.texel = Surface<false, POSITION_WORDS>.decode(face, instance, primitive, attr.barycentrics);
+    let face = load_hit_face(instance, primitive);
+    hit.texel =
+        Surface<false, ATTRIBUTE_WORDS>.decode(face, instance, primitive, attr.barycentrics).texel;
     hit.flags = face.flags;
     hit.t = RayTCurrent();
 }
 
 [shader("anyhit")] func any_hit_main(inout hit : Hit,
                                      attr : BuiltInTriangleIntersectionAttributes) {
-    if (!covered<POSITION_WORDS>(attr, CUTOUT | TRANSLUCENT))
+    if (!covered<ATTRIBUTE_WORDS>(attr, CUTOUT | TRANSLUCENT))
         IgnoreHit();
 }
 
@@ -46,7 +48,7 @@ struct Hit {
     float remaining = 1;
     for (uint layer = 0; layer < MAX_LAYERS; ++layer) {
         var hit : Hit = {};
-        TraceRay(scene, SURFACE_RAY_FLAGS, 0xff, 0, 0, 0, ray, hit);
+        trace_material(ray, hit);
         if (hit.t < 0.)
             break;
         let opacity = (hit.flags & TRANSLUCENT) != 0 ? hit.texel.a : 1;

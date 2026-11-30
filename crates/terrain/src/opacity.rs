@@ -67,6 +67,7 @@ impl Terrain {
                 }
             }
         }
+        self.rules.set_alpha_bounds(catalog);
         self.opacity_enabled = true;
         Ok(())
     }

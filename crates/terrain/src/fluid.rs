@@ -91,7 +91,13 @@ fn horizontal_flow(cells: &[State; 27]) -> [f64; 2] {
     flow
 }
 
-pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Mesh) -> Result<()> {
+pub(super) fn emit(
+    cells: &[State; 27],
+    origin: [f32; 3],
+    rgb: u32,
+    emission: u8,
+    out: &mut Mesh,
+) -> Result<()> {
     let state = &cells[13];
     if state.kind == 0 {
         return Err("fluid record for dry block");
@@ -167,9 +173,9 @@ pub(super) fn emit(cells: &[State; 27], origin: [f32; 3], rgb: u32, out: &mut Me
                 [0; 3],
             )
         }) {
-            out.cells.push(cell);
+            out.cells.push(cell.with_emission(emission));
         } else {
-            out.quad(&points, origin, rgb, material);
+            out.quad(&points, origin, rgb, material, emission);
         }
     };
     if enabled[1] {

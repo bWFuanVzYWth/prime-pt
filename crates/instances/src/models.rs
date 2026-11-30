@@ -20,16 +20,20 @@ impl Instances {
         let attributes = mode.quad_attributes(
             &billboard,
             vec![1, 0x1ffffff, one, one, one, 0, 0, 0, 0, one],
+            &[],
         )?;
         let slot = builder.build_template(&billboard, bytemuck::cast_slice(&attributes))?;
         builder.set_hit_record(slot, particle)?;
 
         let mut next = Instances::default();
+        let emits = catalog.emitting_parts();
         for id in catalog.untinted_part_ids() {
             next.blocks.resize(id as usize + 1, u32::MAX);
-            let slot = block_template(&mut builder, mode, catalog, id)?;
+            next.block_face_gain.resize(id as usize + 1, 0.);
+            let (slot, gain) = block_template(&mut builder, mode, catalog, id, emits[id as usize])?;
             builder.set_hit_record(slot, block)?;
             next.blocks[id as usize] = slot;
+            next.block_face_gain[id as usize] = gain;
         }
         next.bone_base = builder.next_slot()?;
         let mut bone_count = 0usize;
@@ -52,10 +56,25 @@ impl Instances {
                             attributes.extend([v[3].to_bits(), v[4].to_bits()]);
                         }
                     }
-                    let attributes = mode.quad_attributes(&positions, attributes)?;
+                    // 同一部件可在普通、着火或自身发光的实例之间共享。可见辐射由每帧实例决定。
+                    let emission = match mode {
+                        prime_renderer::Renderer::RealtimePt => vec![1.; count],
+                        prime_renderer::Renderer::VanillaRt => Vec::new(),
+                    };
+                    let attributes = mode.quad_attributes(&positions, attributes, &[])?;
                     let slot =
                         builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
                     builder.set_hit_record(slot, bone)?;
+                    if !emission.is_empty() {
+                        builder.set_lights(
+                            slot,
+                            &prime_renderer::quad_lights(
+                                &positions,
+                                &emission,
+                                &attributes[1..=count],
+                            ),
+                        )?;
+                    }
                     bone_count += 1;
                 }
                 2 => {
@@ -87,7 +106,8 @@ fn block_template(
     mode: prime_renderer::Renderer,
     catalog: &Terrain,
     id: u32,
-) -> Result<u32> {
+    emits: bool,
+) -> Result<(u32, f32)> {
     let quads = catalog.untinted_quads(id)?;
     let count = quads.len();
     let mut positions = Vec::with_capacity(count);
@@ -95,10 +115,12 @@ fn block_template(
     attr[0] = count.try_into()?;
     attr.reserve(8 * count);
     let mut indices = Vec::new();
+    let mut gains = Vec::with_capacity(count);
     if catalog.uses_opacity() {
         indices.reserve_exact(2 * count);
     }
-    for (i, (points, flags, maps)) in quads.enumerate() {
+    for (i, (points, flags, maps, light_level)) in quads.enumerate() {
+        gains.push(Terrain::emission_strength(light_level));
         if catalog.uses_opacity() {
             indices.extend(maps);
         }
@@ -108,11 +130,22 @@ fn block_template(
             attr.extend([v[3].to_bits(), v[4].to_bits()]);
         }
     }
-    let attr = mode.quad_attributes(&positions, attr)?;
+    let max_gain = gains.iter().copied().fold(0., f32::max);
+    let attr = mode.quad_attributes(&positions, attr, &gains)?;
     let bytes = bytemuck::cast_slice(&attr);
-    Ok(if indices.is_empty() {
+    let slot = if indices.is_empty() {
         dispatch.build_template(&positions, bytes)?
     } else {
         dispatch.build_template_with_micromap(&positions, bytes, &indices)?
-    })
+    };
+    if mode == prime_renderer::Renderer::RealtimePt && (emits || max_gain > 0.) {
+        if emits {
+            gains.fill(1.);
+        }
+        dispatch.set_lights(
+            slot,
+            &prime_renderer::quad_lights(&positions, &gains, &attr[1..=count]),
+        )?;
+    }
+    Ok((slot, max_gain))
 }

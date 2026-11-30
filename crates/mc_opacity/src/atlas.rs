@@ -7,6 +7,7 @@ pub(crate) const ANIMATED: u8 = 4;
 pub(crate) struct Atlas {
     pub extent: [u32; 2],
     texels: Vec<u8>,
+    pub(crate) sprite_bounds: std::collections::BTreeMap<[u32; 2], u32>,
 }
 
 fn area([w, h]: [u32; 2]) -> Result<usize, &'static str> {
@@ -27,28 +28,38 @@ impl Atlas {
             .iter()
             .map(|p| if p[3] >= 128 { SOLID } else { CLEAR })
             .collect();
-        Ok(Self { extent, texels })
+        Ok(Self {
+            extent,
+            texels,
+            sprite_bounds: Default::default(),
+        })
     }
 
     // 每张 sprite 写出内部矩形及已合并的各帧判定，atlas padding 和未分配位置保持未知。
     pub fn packet(extent: [u32; 2], mut bytes: &[u8]) -> Result<Self, &'static str> {
         let mut texels = vec![MIXED | ANIMATED; area(extent)?];
+        let mut sprite_bounds = std::collections::BTreeMap::new();
         while !bytes.is_empty() {
             let (header, tail) = bytes
                 .split_at_checked(20)
                 .ok_or("truncated opacity sprite")?;
-            let [x, y, w, h, animated]: [u32; 5] = std::array::from_fn(|i| {
+            let [x, y, w, h, info]: [u32; 5] = std::array::from_fn(|i| {
                 u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap())
             });
+            let animated = info & 1;
             if x >= extent[0]
                 || y >= extent[1]
                 || w == 0
                 || h == 0
                 || w > extent[0] - x
                 || h > extent[1] - y
-                || animated > 1
+                || info & 0xff0000fe != 0
+                || ((info >> 8) & 255) + ((info >> 16) & 255) > 255
             {
                 return Err("invalid opacity sprite rectangle");
+            }
+            if info >> 8 != 0 {
+                sprite_bounds.insert([x | y << 16, (x + w) | (y + h) << 16], info & !1);
             }
             let (states, rest) = tail
                 .split_at_checked(w as usize * h as usize)
@@ -64,7 +75,11 @@ impl Atlas {
             }
             bytes = rest;
         }
-        Ok(Self { extent, texels })
+        Ok(Self {
+            extent,
+            texels,
+            sprite_bounds,
+        })
     }
 
     pub fn texel(&self, [x, y]: [usize; 2]) -> u8 {
