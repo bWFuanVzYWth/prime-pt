@@ -3,6 +3,7 @@ mod fluid;
 mod rectangle;
 pub use rectangle::RectanglePacker;
 mod model;
+mod opacity;
 mod virtual_section;
 pub use virtual_section::VirtualSection;
 mod state;
@@ -75,6 +76,8 @@ struct Mesh {
     positions: Vec<[[f32; 3]; 4]>,
     uv: Vec<[[f32; 2]; 4]>,
     colors: Vec<u32>,
+    // 仅保存需要纹素覆盖测试的面的硬件索引。
+    opacity: Vec<(usize, [u32; 2])>,
 }
 impl Mesh {
     fn quad(&mut self, points: &[[f32; 5]; 4], offset: [f32; 3], rgb: u32, flags: u32) {
@@ -87,31 +90,77 @@ impl Mesh {
 
 /// 资源表保存完整部件的可见面集合。模板只使用资源代内固定的 UV、裁切和乘色。
 struct Part {
+    raw_opacity: Vec<mc_opacity::Coverage>,
+    falling_opacity: Vec<mc_opacity::Coverage>,
     quads: Vec<ModelQuad>,
     faces: u32,
     untinted: bool,
 }
 impl Part {
     fn new(mut quads: Vec<ModelQuad>) -> Self {
-        // 旧 Prime surfaces::mapping：十字草和发光地衣的共面正反片各有自己的 UV。
-        // 只在两面具有相同可见条件时按绕序裁背，未配对的单片继续双面显示。
+        // 反向重合的十字草片常把背面 UV 镜像，须分别裁背。只有覆盖、材质和插值
+        // 都相同的一对裸片才可共享双面三角形，使静态纹理使用二态 OMM。
+        let mut shared = Vec::new();
         for i in 0..quads.len() {
             let (before, rest) = quads.split_at_mut(i);
             let q = &mut rest[0];
-            for other in before {
-                if other.face == q.face
-                    && (0..4).any(|k| {
-                        (0..4).all(|j| other.points[(k + 4 - j) % 4][..3] == q.points[j][..3])
-                    })
+            for (j, other) in before.iter_mut().enumerate() {
+                if other.face != q.face {
+                    continue;
+                }
+                let Some(k) = (0..4).find(|&k| {
+                    (0..4).all(|n| other.points[(k + 4 - n) % 4][..3] == q.points[n][..3])
+                }) else {
+                    continue;
+                };
+                other.flags |= 2;
+                q.flags |= 2;
+                let identical = other.flags == q.flags
+                    && q.flags & 1 != 0
+                    && q.tile.is_none()
+                    && other.tile.is_none()
+                    && other.tint == q.tint
+                    && other.sprite == q.sprite
+                    && (0..4).all(|n| other.points[(k + 4 - n) % 4] == q.points[n]);
+                // 奇数旋转改变对角线；位置和 UV 必须同时构成平行四边形。
+                if identical
+                    && (k % 2 == 0
+                        || (0..5).all(|a| {
+                            let p = q.points.map(|v| f64::from(v[a]));
+                            p[0] + p[2] == p[1] + p[3]
+                        }))
                 {
-                    q.flags |= 2;
-                    other.flags |= 2;
+                    shared.push((j, i));
                 }
             }
+        }
+        if !shared.is_empty() {
+            let mut omit = vec![false; quads.len()];
+            for (front, back) in shared {
+                let points = &quads[front].points;
+                let copies = quads
+                    .iter()
+                    .filter(|q| {
+                        q.face == quads[front].face
+                            && q.points
+                                .iter()
+                                .all(|p| points.iter().any(|v| p[..3] == v[..3]))
+                    })
+                    .take(3)
+                    .count();
+                if copies == 2 {
+                    quads[front].flags &= !2;
+                    omit[back] = true;
+                }
+            }
+            let mut omit = omit.into_iter();
+            quads.retain(|_| !omit.next().unwrap());
         }
         let faces = quads.iter().fold(0, |mask, q| mask | 1 << q.face);
         let untinted = quads.iter().all(|q| q.tint == u32::MAX);
         Self {
+            raw_opacity: Vec::new(),
+            falling_opacity: Vec::new(),
             quads,
             faces,
             untinted,
@@ -158,6 +207,7 @@ impl Drop for MeshWorkers {
 #[derive(Default)]
 pub struct Terrain {
     rules: rectangle::Rules,
+    opacity_enabled: bool,
     workers: Option<MeshWorkers>,
     states: HashMap<u32, state::Block>,
     parts: Vec<Part>,
@@ -176,13 +226,22 @@ impl Terrain {
     pub fn untinted_quads(
         &self,
         id: u32,
-    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32)>> {
+    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2])>> {
         let part = self
             .parts
             .get(id as usize)
             .filter(|p| p.untinted)
             .ok_or("invalid untinted part")?;
-        Ok(part.quads.iter().map(|q| (&q.points, q.flags)))
+        Ok(part.quads.iter().enumerate().map(|(i, q)| {
+            let (flags, indices) = opacity::surface_coverage(
+                q.flags,
+                part.falling_opacity
+                    .get(i)
+                    .or_else(|| part.raw_opacity.get(i))
+                    .copied(),
+            );
+            (&q.points, flags, indices)
+        }))
     }
     /// 对应 FallingBlockRenderer 的 randomSeedPos。只返回当前可共享的完整模型部件。
     pub fn parts_at(&self, id: u32, pos: [i32; 3], out: &mut Vec<u32>) -> Result<()> {
@@ -216,6 +275,7 @@ impl Terrain {
                 return Err("invalid atlas height");
             }
             self.rules = Default::default();
+            self.opacity_enabled = false;
             self.rules.atlas_size = [width, height];
             self.states.clear();
             self.parts.clear();
@@ -423,27 +483,45 @@ impl Terrain {
                     } else {
                         q.flags | u32::from(block.force_cutout)
                     };
-                    if let Some(cell) = q.tile.and_then(|f| {
-                        f.cell(
-                            offset,
-                            rules.map_or(q.rule, |r| r[index]),
-                            q.sprite,
-                            color & 0xffffff
-                                | flags << 24
-                                | if block.wire && q.tint == u32::MAX
-                                    || block.grass_overlay
-                                        && q.tint != u32::MAX
-                                        && q.points.iter().any(|p| p[1] != q.points[0][1])
-                                {
-                                    rectangle::OVERLAY
+                    // 镂空模板绑定本格实际选中的模型旋转。带叠层的模型仍共用原来的组合规则。
+                    let map_tile = self.opacity_enabled
+                        && flags & 1 != 0
+                        && !block.wire
+                        && !block.grass_overlay;
+                    if let Some(cell) = q
+                        .tile
+                        .filter(|_| !map_tile || self.rules.has_flat_tile(q.rule))
+                        .and_then(|f| {
+                            f.cell(
+                                offset,
+                                if map_tile {
+                                    q.rule
                                 } else {
-                                    0
+                                    rules.map_or(q.rule, |r| r[index])
                                 },
-                            block.seed_delta,
-                        )
-                    }) {
+                                q.sprite,
+                                color & 0xffffff
+                                    | flags << 24
+                                    | if block.wire && q.tint == u32::MAX
+                                        || block.grass_overlay
+                                            && q.tint != u32::MAX
+                                            && q.points.iter().any(|p| p[1] != q.points[0][1])
+                                    {
+                                        rectangle::OVERLAY
+                                    } else {
+                                        0
+                                    },
+                                block.seed_delta,
+                            )
+                        })
+                    {
                         mesh.cells.push(cell);
                     } else {
+                        let (flags, indices) =
+                            opacity::surface_coverage(flags, model.raw_opacity.get(index).copied());
+                        if self.opacity_enabled && indices != [opacity::plain_index(flags); 2] {
+                            mesh.opacity.push((mesh.positions.len(), indices));
+                        }
                         mesh.quad(&q.points, offset, color, flags);
                     }
                 }

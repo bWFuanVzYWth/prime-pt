@@ -8,7 +8,7 @@ use terrain::{Terrain, VirtualSection};
 
 struct Region {
     batch: VirtualSection,
-    geometry: Option<RayGeometry>,
+    geometry: [Option<RayGeometry>; 2],
     dirty: u64,
 }
 
@@ -32,6 +32,7 @@ struct PartialBatch {
     center: [i64; 3],
 }
 pub(super) struct World {
+    pending_opacity: Option<mc_opacity::Catalog>,
     packer: terrain::RectanglePacker,
     partial: Option<PartialBatch>,
     center: [i64; 3],
@@ -55,6 +56,7 @@ fn config() -> Config {
 impl World {
     pub(super) fn new(renderer: LiveRenderer) -> Self {
         Self {
+            pending_opacity: None,
             packer: Default::default(),
             renderer,
             origin: [0; 3],
@@ -177,6 +179,10 @@ impl World {
             self.waiting.clear();
             self.settings = Some(settings);
         }
+        if reload {
+            self.capture = Some(Capture::Catalog);
+            return Ok(([0; 3], 0));
+        }
         let center = self.center;
         self.output.clear();
         let budget = if self.partial.is_none() && Instant::now() < deadline {
@@ -215,7 +221,7 @@ impl World {
             return Err(error);
         }
         while let Some(region) = self.regions.take_retired(0) {
-            if let Some(id) = region.geometry {
+            for id in region.geometry.into_iter().flatten() {
                 self.renderer.dispatch()?.release_geometry(id)?;
             }
         }
@@ -229,10 +235,7 @@ impl World {
             return Ok((build.chunk.coord.map(|v| (v * 4) as i32), mask));
         }
         let build = match self.output.builds.requests() {
-            [] => {
-                self.capture = reload.then_some(Capture::Catalog);
-                return Ok(([0; 3], 0));
-            }
+            [] => return Ok(([0; 3], 0)),
             &[build] => build,
             _ => return Err("single capture plan exceeded its request budget".into()),
         };
@@ -258,7 +261,7 @@ impl World {
                     VisibleChange::Upsert {
                         handle, resource, ..
                     } => {
-                        rebuild |= resource.geometry.is_some();
+                        rebuild |= resource.geometry.iter().any(Option::is_some);
                         handle
                     }
                     VisibleChange::Remove { handle, .. } => handle,
@@ -267,7 +270,7 @@ impl World {
                     && self
                         .regions
                         .resource(handle)
-                        .is_some_and(|region| region.geometry.is_some());
+                        .is_some_and(|region| region.geometry.iter().any(Option::is_some));
             }
         }
         let publication = self
@@ -277,7 +280,7 @@ impl World {
             let mut geometries = Vec::new();
             let mut instances = Vec::new();
             for (_, chunk, region) in publication.prepared_visible() {
-                if let Some(geometry) = &region.geometry {
+                for geometry in region.geometry.iter().flatten() {
                     instances.push(laser_engine::vulkan::Translation {
                         template: u32::try_from(geometries.len())?,
                         offset: std::array::from_fn(|i| ((chunk.coord[i] - center[i]) * 64) as f32),
@@ -300,6 +303,14 @@ impl World {
         self.regions.presented();
     }
 
+    pub(super) fn stage_opacity(&mut self, catalog: mc_opacity::Catalog) -> Result<()> {
+        if !matches!(self.capture, Some(Capture::Catalog)) || self.pending_opacity.is_some() {
+            return Err("unexpected opacity atlas".into());
+        }
+        self.pending_opacity = Some(catalog);
+        Ok(())
+    }
+
     pub(super) fn respond_slice(
         &mut self,
         packet: &[u8],
@@ -308,9 +319,17 @@ impl World {
     ) -> Result<()> {
         let (build, mask) = match self.capture.take().ok_or("unexpected capture response")? {
             Capture::Catalog if missing == 0 && remaining == 0 => {
-                return Ok(self
-                    .catalog
-                    .apply(packet, &mut VirtualSection::default(), 0)?);
+                self.catalog
+                    .apply(packet, &mut VirtualSection::default(), 0)?;
+                if let Some(mut opacity) = self.pending_opacity.take() {
+                    let gpu = self.renderer.dispatch()?;
+                    let limits = gpu
+                        .micromap_limits()
+                        .ok_or("opacity micromaps unavailable")?;
+                    self.catalog.prepare_opacity(&mut opacity, limits)?;
+                    prime_renderer::upload_opacity(gpu, opacity.maps())?;
+                }
+                return Ok(());
             }
             Capture::Sections(build, mask)
                 if missing == 0 && remaining & !mask == 0 && remaining != mask =>
@@ -348,19 +367,18 @@ impl World {
             .find(build.chunk)
             .and_then(|h| self.regions.resource(h))
             .map(|region| &region.batch);
-        let (vertices, attributes) = batch.pack_over(previous, &self.catalog, &mut self.packer);
+        let (vertices, attributes, indices) =
+            batch.pack_over(previous, &self.catalog, &mut self.packer);
         let geometry = if vertices.is_empty() {
-            None
+            [None, None]
         } else {
-            let opaque = self
-                .renderer
-                .mode()
-                .opaque_quads(&attributes[1..=vertices.len()]);
-            Some(self.renderer.dispatch()?.build_quads_with_opacity(
-                &vertices,
-                bytemuck::cast_slice(&attributes),
-                opaque,
-            )?)
+            prime_renderer::build_static_quads(
+                self.renderer.mode(),
+                self.renderer.dispatch()?,
+                vertices,
+                attributes,
+                indices,
+            )?
         };
         let region = Region {
             batch,
@@ -368,7 +386,7 @@ impl World {
             dirty: 0,
         };
         if let Err(rejected) = self.regions.complete(build.ticket, region) {
-            if let Some(id) = rejected.resource.geometry {
+            for id in rejected.resource.geometry.into_iter().flatten() {
                 self.renderer.dispatch()?.release_geometry(id)?;
             }
             return Err(rejected.error.into());

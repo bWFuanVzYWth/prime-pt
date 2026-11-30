@@ -22,8 +22,9 @@ pub unsafe extern "C" fn prime_device(
     queue: u64,
     family: u32,
     vanilla_rt: i32,
+    omm: i32,
 ) -> *mut App {
-    Box::into_raw(Box::new(unsafe {
+    match unsafe {
         App::new(
             BorrowedDevice {
                 instance,
@@ -31,6 +32,7 @@ pub unsafe extern "C" fn prime_device(
                 device,
                 queue,
                 family,
+                opacity_micromap: omm != 0,
             },
             if vanilla_rt == 0 {
                 prime_pt::Renderer::RealtimePt
@@ -38,7 +40,32 @@ pub unsafe extern "C" fn prime_device(
                 prime_pt::Renderer::VanillaRt
             },
         )
-    }))
+    } {
+        Ok(app) => Box::into_raw(Box::new(app)),
+        Err(error) => {
+            eprintln!("prime_pt: {error}");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// 暂存一次资源换代的 sprite 覆盖率数据。
+/// # Safety
+/// 渲染线程独占 app；packet 在同步调用期间可读 bytes 字节。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_opacity(
+    app: *mut App,
+    width: u32,
+    height: u32,
+    packet: *const u8,
+    bytes: u32,
+) -> i32 {
+    status(unsafe {
+        (*app).opacity(
+            [width, height],
+            std::slice::from_raw_parts(packet, bytes as usize),
+        )
+    })
 }
 
 /// 转发区块通知；只访问可跨线程传递的捕获计划。

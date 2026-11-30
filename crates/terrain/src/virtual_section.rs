@@ -38,13 +38,13 @@ impl VirtualSection {
         }
     }
     /// 在整个 64³ 发布单位内合并共面格子，未更新的槽从上一版借用。
-    /// GPU 属性依次为数量、颜色与标志、每面八字的 UV 或矩形描述、共享 UV 规则。
+    /// GPU 属性依次为数量、颜色与标志、每面八字的 UV 或矩形描述、共享 UV 规则。第三个返回值按三角形顺序索引 OMM，普通 BLAS 为空。
     pub fn pack_over(
         &self,
         previous: Option<&Self>,
         catalog: &super::Terrain,
         packer: &mut super::RectanglePacker,
-    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>) {
+    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>) {
         let meshes = self
             .sections
             .iter()
@@ -72,7 +72,22 @@ impl VirtualSection {
         let mut vertices = Vec::with_capacity(count);
         let mut attributes = Vec::with_capacity(1 + count * 9);
         attributes.push(count as u32);
+        let has_maps = meshes.clone().any(|mesh| !mesh.opacity.is_empty());
+        let mut indices = if has_maps {
+            Vec::with_capacity(count * 2)
+        } else {
+            Vec::new()
+        };
         for mesh in meshes.clone() {
+            if has_maps {
+                let base = indices.len();
+                for flags in &mesh.colors {
+                    indices.extend([super::opacity::plain_index(flags >> 24); 2]);
+                }
+                for &(quad, pair) in &mesh.opacity {
+                    indices[base + 2 * quad..base + 2 * quad + 2].copy_from_slice(&pair);
+                }
+            }
             vertices.extend_from_slice(&mesh.positions);
             attributes.extend_from_slice(&mesh.colors);
         }
@@ -80,7 +95,7 @@ impl VirtualSection {
             attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
         }
         attributes.extend(extra);
-        (vertices, attributes)
+        (vertices, attributes, indices)
     }
 }
 
@@ -104,11 +119,11 @@ mod tests {
             .apply(bytemuck::cast_slice(&[0u32, 0, 0, 0, 0, 0]), &mut next, 1)
             .unwrap();
         assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 2);
-        let (positions, words) = next.pack_over(Some(&batch), &catalog, &mut packer);
+        let (positions, words, indices) = next.pack_over(Some(&batch), &catalog, &mut packer);
         next.inherit_unchanged(&mut batch);
         assert_eq!(
             next.pack_over(None, &catalog, &mut packer),
-            (positions.clone(), words.clone())
+            (positions.clone(), words.clone(), indices)
         );
         assert_eq!(batch.pack_over(None, &catalog, &mut packer).0.len(), 1);
         assert_eq!(positions.len(), 1);

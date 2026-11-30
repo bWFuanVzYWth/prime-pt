@@ -15,6 +15,13 @@ public final class HostTracing {
     public static FeatureSet enable(FeatureSet original, VulkanPhysicalDevice physical) {
         if (!EXTENSIONS.stream().allMatch(physical::hasDeviceExtension))
             return original;
+        boolean coreSync =
+            physical.vkPhysicalDeviceProperties().apiVersion() >= VK13.VK_API_VERSION_1_3;
+        boolean useOmm =
+            physical.hasDeviceExtension(
+                EXTOpacityMicromap.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) &&
+            (coreSync || physical.hasDeviceExtension(
+                             KHRSynchronization2.VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME));
         try (var stack = MemoryStack.stackPush()) {
             var bda = VkPhysicalDeviceVulkan12Features.calloc(stack).sType$Default();
             var accel =
@@ -25,7 +32,11 @@ public final class HostTracing {
                                .pNext(bda)
                                .pNext(accel)
                                .pNext(rt);
+            var omm = VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(stack).sType$Default();
+            if (useOmm)
+                features.pNext(omm);
             VK12.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(), features);
+            useOmm = useOmm && omm.micromap();
             if (!bda.bufferDeviceAddress() || !accel.accelerationStructure() ||
                 !rt.rayTracingPipeline())
                 return original;
@@ -33,6 +44,14 @@ public final class HostTracing {
         var extensions = new HashSet<>(original.extensions());
         extensions.addAll(EXTENSIONS);
         var features = new HashSet<>(original.features());
+        if (useOmm) {
+            if (!coreSync)
+                extensions.add(KHRSynchronization2.VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+            extensions.add(EXTOpacityMicromap.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME);
+            features.add(new VulkanFeature(
+                new VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesEXT.class), "micromap",
+                VkPhysicalDeviceOpacityMicromapFeaturesEXT.MICROMAP));
+        }
         features.add(new VulkanFeature(VulkanFeatureSets.VK12_FEATURES_STRUCT,
                                        "bufferDeviceAddress",
                                        VkPhysicalDeviceVulkan12Features.BUFFERDEVICEADDRESS));

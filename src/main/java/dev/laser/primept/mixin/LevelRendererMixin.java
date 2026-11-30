@@ -111,7 +111,7 @@ abstract class LevelRendererMixin implements WorldRaster {
             return;
         var game = Minecraft.getInstance().gameRenderer;
         if (primept$mode == Mode.PRIME)
-            ClientSession.forwardFrame(game.gameRenderState().levelRenderState.cameraRenderState,
+            ClientSession.forwardFrame(game.gameRenderState().levelRenderState,
                                        game.mainRenderTarget());
         ci.cancel();
     }

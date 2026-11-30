@@ -1,7 +1,9 @@
-//! 组装首命中管线、实时显示后处理与回放输出。
+//! 组装 Minecraft 光追管线与回放输出。
+mod geometry;
 mod replay;
+pub use geometry::build_static_quads;
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayGeometry};
-use laser_engine::vulkan::{DisplayProgram, RayDispatch, TriangleScene};
+use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use replay::{ReplayRegion, ReplayScene, replay};
 use winit::dpi::PhysicalSize;
 pub type Result<T> = laser_engine::capture::Result<T>;
@@ -17,52 +19,79 @@ pub enum Renderer {
 impl Renderer {
     /// 输入每个 quad 的 RGB8 与标志字。全部无需裁切、裁背和透明覆盖判定时可标记 BLAS 为 opaque。
     pub fn opaque_quads(self, colors: &[u32]) -> bool {
-        let mask = match self {
-            Self::RealtimePt => 3 << 24,
-            Self::VanillaRt => (3 << 24) | (1 << 28),
-        };
+        let mask = (3 << 24) | (1 << 28);
         colors.iter().all(|word| word & mask == 0)
     }
-    fn program(self) -> (laser_engine::vulkan::RayProgram<'static>, &'static [u8]) {
-        match self {
-            Self::RealtimePt => (realtime_pt::program(), realtime_pt::ANY_HIT),
-            Self::VanillaRt => (vanilla_rt::program(), vanilla_rt::ANY_HIT),
-        }
-    }
-    fn output(self) -> laser_engine::vulkan::RayOutput<'static> {
-        match self {
-            Self::VanillaRt => laser_engine::vulkan::RayOutput::Rgba8,
-            Self::RealtimePt => DisplayProgram {
-                spirv: include_bytes!(concat!(env!("OUT_DIR"), "/display.spv")),
-                entry: c"display_main",
-                workgroup: [8.try_into().unwrap(); 2],
-                debug_info: cfg!(shader_debug_info),
+    /// PT 在 UV 列后保存求交三角形的原始位置，矩形偏移相对于规则表首。
+    pub fn quad_attributes(
+        self,
+        points: &[[[f32; 3]; 4]],
+        mut words: Vec<u32>,
+    ) -> Result<Vec<u32>> {
+        if self == Self::RealtimePt {
+            let n = points.len();
+            let vertices: &[u32] = bytemuck::cast_slice(points);
+            let end = 1 + 9 * n;
+            if words.first() != Some(&u32::try_from(n)?) || end > words.len() {
+                return Err("invalid quad attributes".into());
             }
-            .into(),
+            words.splice(end..end, vertices.iter().copied());
+        }
+        Ok(words)
+    }
+
+    fn program(self, omm: bool) -> (laser_engine::vulkan::RayProgram<'static>, &'static [u8]) {
+        match self {
+            Self::RealtimePt => (
+                realtime_pt::program(omm),
+                if omm {
+                    realtime_pt::ANY_HIT_OMM
+                } else {
+                    realtime_pt::ANY_HIT
+                },
+            ),
+            Self::VanillaRt => (
+                vanilla_rt::program(omm),
+                if omm {
+                    vanilla_rt::ANY_HIT_OMM
+                } else {
+                    vanilla_rt::ANY_HIT
+                },
+            ),
         }
     }
-    fn uniforms(self, camera: mc_rt_surface::Camera, light: [f32; 6]) -> Uniforms {
+    fn uniforms(
+        self,
+        camera: mc_rt_surface::Camera,
+        light: [f32; 6],
+        sun: [f32; 3],
+        frame: u32,
+    ) -> Uniforms {
         match self {
-            Self::RealtimePt => Uniforms::Camera(camera),
+            Self::RealtimePt => Uniforms::Path(realtime_pt::Params {
+                camera,
+                sun: glam::Vec3::from_array(sun).normalize_or_zero().to_array(),
+                frame,
+            }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
     }
     fn uniform_bytes(self) -> usize {
         match self {
-            Self::RealtimePt => size_of::<mc_rt_surface::Camera>(),
+            Self::RealtimePt => size_of::<realtime_pt::Params>(),
             Self::VanillaRt => size_of::<vanilla_rt::Params>(),
         }
     }
 }
 
 enum Uniforms {
-    Camera(mc_rt_surface::Camera),
+    Path(realtime_pt::Params),
     Lit(vanilla_rt::Params),
 }
 impl Uniforms {
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Camera(camera) => bytemuck::bytes_of(camera),
+            Self::Path(camera) => bytemuck::bytes_of(camera),
             Self::Lit(params) => bytemuck::bytes_of(params),
         }
     }
@@ -82,6 +111,7 @@ pub struct CameraSnapshot {
     rotation: [f32; 16],
     projection: [f32; 16],
     face_light: [f32; 6],
+    sun: [f32; 3],
 }
 
 impl CameraSnapshot {
@@ -103,16 +133,35 @@ impl CameraSnapshot {
     }
 }
 
-/// 用于实时显示的首命中管线，首次发布几何时创建设备。
+/// 在资源换代时上传共享 OMM 模板，索引顺序与 CPU 目录一致。
+pub fn upload_opacity(dispatch: &mut RayDispatch, maps: &[mc_opacity::Map]) -> Result<()> {
+    let descriptors: Vec<_> = maps
+        .iter()
+        .map(|m| laser_engine::vulkan::OpacityMap {
+            level: m.level,
+            four_state: m.four_state,
+            data: &m.data,
+        })
+        .collect();
+    dispatch.set_opacity_maps(&descriptors)?;
+    let binary = maps.iter().filter(|m| !m.four_state).count();
+    eprintln!(
+        "Opacity micromap templates: {binary} two-state, {} four-state",
+        maps.len() - binary
+    );
+    Ok(())
+}
+
+/// 用于实时显示的光追管线，在会话绑定时创建选中的管线。
 #[derive(Default)]
 pub struct LiveRenderer {
     mode: Renderer,
+    frame: u32,
     dispatch: Option<RayDispatch>,
-    host: Option<BorrowedDevice>,
 }
 
 impl LiveRenderer {
-    /// 创建指定模式的实时会话，管线在首次提交时初始化。
+    /// 创建指定模式的实时会话，管线随宿主设备一起绑定。
     pub fn new(mode: Renderer) -> Self {
         Self {
             mode,
@@ -127,28 +176,29 @@ impl LiveRenderer {
     /// 绑定宿主设备；其队列和设备须在会话销毁前保持有效。
     /// # Safety
     /// 调用方保证宿主满足 RayDispatch::new_borrowed 的所有设备与队列约束。
-    pub unsafe fn bind_host(&mut self, host: BorrowedDevice) {
-        self.dispatch = None;
-        self.host = Some(host);
+    pub unsafe fn bind_host(&mut self, host: BorrowedDevice) -> Result<()> {
+        let (program, any_hit) = self.mode.program(host.opacity_micromap);
+        let mut dispatch = unsafe {
+            RayDispatch::new_borrowed(
+                host,
+                PhysicalSize::new(1, 1),
+                empty_scene(),
+                &[],
+                program,
+                Some(any_hit),
+                self.mode.uniform_bytes(),
+                laser_engine::vulkan::RayOutput::Rgba8,
+            )?
+        };
+        dispatch.prepare_instance_pipeline()?;
+        self.dispatch = Some(dispatch);
+        Ok(())
     }
-    /// 首次使用时创建空场景；随后复用同一条宿主渲染管线。
+    /// 借用本会话初始化时选中的光追管线。
     pub fn dispatch(&mut self) -> Result<&mut RayDispatch> {
-        if self.dispatch.is_none() {
-            let (program, any_hit) = self.mode.program();
-            self.dispatch = Some(unsafe {
-                RayDispatch::new_borrowed(
-                    self.host.ok_or("missing host device")?,
-                    PhysicalSize::new(1, 1),
-                    empty_scene(),
-                    &[],
-                    program,
-                    Some(any_hit),
-                    self.mode.uniform_bytes(),
-                    self.mode.output(),
-                )?
-            });
-        }
-        Ok(self.dispatch.as_mut().unwrap())
+        self.dispatch
+            .as_mut()
+            .ok_or_else(|| "missing host device".into())
     }
 
     /// 通过 GPU 复制将显示结果写入宿主颜色附件。
@@ -167,7 +217,10 @@ impl LiveRenderer {
         let Some(basis) = camera.basis(origin) else {
             return Ok(FrameStatus::Skipped);
         };
-        let uniforms = self.mode.uniforms(basis, camera.face_light);
+        let uniforms = self
+            .mode
+            .uniforms(basis, camera.face_light, camera.sun, self.frame);
+        self.frame = self.frame.wrapping_add(1);
         let dispatch = self.dispatch()?;
         if dispatch.extent() != (width as usize, height as usize) {
             dispatch.resize(PhysicalSize::new(width, height))?;
@@ -175,5 +228,31 @@ impl LiveRenderer {
         Ok(unsafe {
             dispatch.submit_to_atlases(uniforms.bytes(), target, atlas, Some((depth, 1.0)))?
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_and_plain_quads_share_position_column_before_relative_rules() {
+        let points = [[[1.0f32; 3]; 4], [[2.0; 3]; 4]];
+        let mut attributes = vec![0; 19];
+        attributes[..3].copy_from_slice(&[2, 1 << 26, 0x00ffffff]);
+        attributes[3] = 1; // 第一个矩形使用规则表中偏移为 1 的规则。
+        attributes.extend([6, 7]);
+        let packed = Renderer::RealtimePt
+            .quad_attributes(&points, attributes.clone())
+            .unwrap();
+        assert_eq!(&packed[..19], &attributes[..19]);
+        assert_eq!(&packed[19..43], bytemuck::cast_slice::<_, u32>(&points));
+        assert_eq!(&packed[43..], &[6, 7]);
+        assert_eq!(
+            Renderer::VanillaRt
+                .quad_attributes(&points, attributes.clone())
+                .unwrap(),
+            attributes
+        );
     }
 }

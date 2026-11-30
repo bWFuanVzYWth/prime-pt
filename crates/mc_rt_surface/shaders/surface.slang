@@ -17,6 +17,13 @@ struct Skin {
 [[vk::binding(7, 0)]] Texture2D<float4> particleAtlas;
 [[vk::binding(8, 0)]] Texture2D<float4> itemAtlas;
 
+// OMM 单面 BLAS 在实例上开启绕序剔除，其余实例显式禁用硬件裁背。
+#ifdef OPACITY_MICROMAP
+static const uint SURFACE_RAY_FLAGS = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+#else
+static const uint SURFACE_RAY_FLAGS = RAY_FLAG_NONE;
+#endif
+
 static const uint CUTOUT = 1u << 24;
 static const uint SINGLE_SIDED = 1u << 25;
 static const uint TILED = 1u << 26;
@@ -24,44 +31,34 @@ static const uint OVERLAY = 1u << 27;
 static const uint TRANSLUCENT = 1u << 28;
 static const float CUTOUT_ALPHA = 0.5;
 
-struct Hit {
-    uint instance, primitive;
-    float2 bary;
-    float t;
-};
-static const uint MISS = 0xffffffffu;
+// UV 与规则表之间可附加每个 quad 的顶点属性列。
+#ifndef POSITION_WORDS_PER_QUAD
+#define POSITION_WORDS_PER_QUAD 0
+#endif
 
-[shader("miss")] func miss_main(inout hit : Hit) { hit.primitive = MISS; }
-
-    [shader("closesthit")] func
-    closest_hit_main(inout hit : Hit, attr : BuiltInTriangleIntersectionAttributes) {
-    hit.instance = InstanceID();
-    hit.primitive = PrimitiveIndex();
-    hit.bary = attr.barycentrics;
-    hit.t = RayTCurrent();
+// 默认保留图集编码值；需要线性材质的渲染器提供 RGB 解码函数。
+#ifndef DECODE_RGB
+#define DECODE_RGB(value) (value)
+#endif
+func decode_texel(value : float4) -> float4 {
+    return float4(DECODE_RGB(value.rgb), value.a);
 }
-
-func trace_camera(ray : RayDesc) -> Hit {
-    var hit : Hit = {};
-    TraceRay(scene, RAY_FLAG_NONE, 0xff, 0, 0, 0, ray, hit);
-    return hit;
-}
-
 func sample_atlas(atlas : Texture2D<float4>, uv : float2) -> float4 {
     uint w, h;
     atlas.GetDimensions(w, h);
     let pixel = clamp(int2(uv * float2(w, h)), 0, int2(w, h) - 1);
-    return atlas.Load(int3(pixel, 0));
+    return decode_texel(atlas.Load(int3(pixel, 0)));
 }
 
 func tint_rgb(packed : uint) -> float3 {
-    return float3((packed >> 16) & 255, (packed >> 8) & 255, packed & 255) / 255.;
+    let rgb = float3((packed >> 16) & 255, (packed >> 8) & 255, packed & 255) / 255.;
+    return DECODE_RGB(rgb);
 }
 func tint_argb(packed : uint) -> float4 {
     return float4(tint_rgb(packed), (packed >> 24) / 255.);
 }
 
-// 普通面使用四对 UV，合并面在同一列存放矩形描述。规则表紧随该列。
+// 普通面使用四对 UV，合并面在同一列存放矩形描述。规则表内的偏移相对于表首。
 struct Face {
     uint *words;
     uint quad;
@@ -81,11 +78,11 @@ func sample_tile(face : Face, rect : uint *, rules : uint *, primitive : uint, b
         let pixel = tile_texel(rule + 2, rect, tile);
         let top = blockAtlas.Load(int3(pixel, 0));
         if (top.a >= CUTOUT_ALPHA)
-            return top * float4(tint_rgb(rule[1]), 1);
+            return decode_texel(top) * float4(tint_rgb(rule[1]), 1);
         rule = rule + rule[0];
     }
     let pixel = tile_texel(rule, rect, tile);
-    return blockAtlas.Load(int3(pixel, 0)) * float4(tint_rgb(face.flags), 1);
+    return decode_texel(blockAtlas.Load(int3(pixel, 0))) * float4(tint_rgb(face.flags), 1);
 }
 
 func quad_uv(uv : uint *, primitive : uint, bary : float2) -> float2 {
@@ -120,7 +117,7 @@ func bone_texel(index : uint, ranges : uint3, coord : float2, tint : float4) -> 
     let pixel = min(uint2(frac(coord) * float2(size)), size - 1);
     let rgba = skin.pixels[2 + pixel.y * size.x + pixel.x];
     let texel = float4(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, rgba >> 24) / 255.;
-    return texel * tint_argb(frameData.Load(colors + 4 * index)) * tint;
+    return decode_texel(texel) * tint_argb(frameData.Load(colors + 4 * index)) * tint;
 }
 
 func surface(face : Face, instance : uint, primitive : uint, bary : float2) -> float4 {
@@ -128,7 +125,8 @@ func surface(face : Face, instance : uint, primitive : uint, bary : float2) -> f
     let records = face.words + 1 + count;
     let uv = records + 8 * face.quad;
     if ((face.flags & TILED) != 0)
-        return sample_tile(face, uv, records + 8 * count, primitive, bary);
+        return sample_tile(face, uv, records + (8 + POSITION_WORDS_PER_QUAD) * count, primitive,
+                           bary);
 
     let coord = quad_uv(uv, primitive, bary);
     let tint = float4(tint_rgb(face.flags), 1);
@@ -141,14 +139,32 @@ func surface(face : Face, instance : uint, primitive : uint, bary : float2) -> f
     return sample_atlas(blockAtlas, coord) * tint;
 }
 
+// 已证明覆盖率的面在上传时清除 CUTOUT。单面模型仍需按绕序裁背。
+enum Candidate {
+    Reject,
+    Accept,
+    SampleAlpha
+};
+func classify_candidate(flags : uint, alpha_layers : uint) -> Candidate {
+    let back = (flags & SINGLE_SIDED) != 0 && HitKind() != HIT_KIND_TRIANGLE_FRONT_FACE;
+#ifdef OPACITY_MICROMAP
+    // 已知微三角由硬件接收或剔除。仅需裁背的候选可直接结束。
+    [branch] if ((flags & alpha_layers) == 0) return back ? Candidate.Reject : Candidate.Accept;
+    return back ? Candidate.Reject : Candidate.SampleAlpha;
+#else
+    if (back)
+        return Candidate.Reject;
+    return (flags & alpha_layers) == 0 ? Candidate.Accept : Candidate.SampleAlpha;
+#endif
+}
+
 func covered(attr : BuiltInTriangleIntersectionAttributes, alpha_layers : uint) -> bool {
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
     let face = load_face(instance, primitive);
-    if ((face.flags & SINGLE_SIDED) != 0 && HitKind() != HIT_KIND_TRIANGLE_FRONT_FACE)
-        return false;
-    if ((face.flags & alpha_layers) == 0)
-        return true;
+    let candidate = classify_candidate(face.flags, alpha_layers);
+    if (candidate != Candidate.SampleAlpha)
+        return candidate == Candidate.Accept;
     let alpha = surface(face, instance, primitive, attr.barycentrics).a;
     return (face.flags & CUTOUT) != 0 ? alpha >= CUTOUT_ALPHA : alpha > 0;
 }

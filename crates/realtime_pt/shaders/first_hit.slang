@@ -4,6 +4,7 @@ struct Params {
 };
 #define FILM_FORMAT "rgba32f"
 #include "surface.slang"
+#include "trace_first_hit.slang"
 
 [shader("anyhit")] func any_hit_main(inout hit : Hit,
                                      attr : BuiltInTriangleIntersectionAttributes) {

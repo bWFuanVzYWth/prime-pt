@@ -1,4 +1,6 @@
 accessWidener v2 official
+accessible field net/minecraft/client/renderer/texture/TextureAtlas sprites Ljava/util/List;
+accessible field net/minecraft/client/renderer/texture/SpriteContents byMipLevel [Lcom/mojang/blaze3d/platform/NativeImage;
 accessible field net/minecraft/client/renderer/block/dispatch/SingleVariant model Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;
 accessible field net/minecraft/client/renderer/block/dispatch/WeightedVariants list Lnet/minecraft/util/random/WeightedList;
 accessible field net/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel shared Lnet/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel$SharedBakedState;

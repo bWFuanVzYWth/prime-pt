@@ -15,17 +15,22 @@ impl App {
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::bind_host 的契约并存活到 App 销毁。
-    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Self {
+    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Result<Self> {
         let mut renderer = LiveRenderer::new(mode);
         unsafe {
-            renderer.bind_host(host);
+            renderer.bind_host(host)?;
         }
-        Self {
+        Ok(Self {
             instances: Default::default(),
             world: World::new(renderer),
-        }
+        })
     }
 
+    /// 在资源目录发布前交接同代图集所有动画帧的覆盖范围。
+    pub fn opacity(&mut self, extent: [u32; 2], bytes: &[u8]) -> Result<()> {
+        self.world
+            .stage_opacity(mc_opacity::Catalog::from_packet(extent, bytes)?)
+    }
     /// 转发来自 Minecraft 的 section 或整列更新。列卸载撤销就绪证明，完整列到达可唤醒等待者。
     pub fn invalidate(&mut self, pos: [i32; 3], column: bool, available: bool) {
         self.world.invalidate(pos, column, available);

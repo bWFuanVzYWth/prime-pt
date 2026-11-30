@@ -8,6 +8,12 @@ enum Renderer {
     VanillaRt,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Omm {
+    Auto,
+    Off,
+}
+
 #[derive(Parser)]
 struct Args {
     /// Directory containing complete, frame.bin and resources-N.bin
@@ -20,6 +26,8 @@ struct Args {
     width: u32,
     #[arg(long)]
     validate: bool,
+    #[arg(long, value_enum, default_value_t=Omm::Auto)]
+    omm: Omm,
 }
 
 fn main() -> Result<()> {
@@ -33,5 +41,6 @@ fn main() -> Result<()> {
         args.width,
         args.validate,
         &args.output,
+        matches!(args.omm, Omm::Auto),
     )
 }

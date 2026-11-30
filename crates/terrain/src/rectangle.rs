@@ -54,10 +54,41 @@ impl Face {
 #[derive(Default)]
 pub(super) struct Rules {
     pub(super) atlas_size: [u32; 2],
+    tile_maps: Vec<Option<SquareMaps>>,
     keys: BTreeMap<Vec<u32>, u32>,
     words: Vec<Vec<u32>>,
 }
+type SquareMaps = [mc_opacity::Coverage; mc_opacity::MAX_REPEAT.ilog2() as usize + 1];
+
 impl Rules {
+    pub(super) fn has_flat_tile(&self, rule: u32) -> bool {
+        let words = &self.words[rule as usize];
+        words[0] == 0 && words[1] & 2 != 0
+    }
+
+    pub(super) fn prepare_tile(
+        &mut self,
+        rule: u32,
+        face: Face,
+        catalog: &mut mc_opacity::Catalog,
+        limits: [u32; 2],
+    ) {
+        if !self.has_flat_tile(rule) {
+            return;
+        }
+        self.tile_maps
+            .resize_with(self.words.len(), Default::default);
+        let entry = &mut self.tile_maps[rule as usize];
+        if entry.is_none() {
+            let uv = std::array::from_fn(|i| {
+                std::array::from_fn(|a| f32::from_bits(face.uv[1 + 2 * i + a]))
+            });
+            *entry = Some(std::array::from_fn(|level| {
+                catalog.prepare(uv, 1 << level, false, limits)
+            }));
+        }
+    }
+
     fn intern(&mut self, words: Vec<u32>) -> u32 {
         if let Some(id) = self.keys.get(&words) {
             return *id;
@@ -347,6 +378,29 @@ impl RectanglePacker {
                     extra.extend_from_slice(&rules.words[cell.rule as usize]);
                 }
             }
+            if cell.rgb_flags & (1 << 24) != 0
+                && cell.detail.is_none()
+                && let Some(maps) = rules
+                    .tile_maps
+                    .get(cell.rule as usize)
+                    .and_then(Option::as_ref)
+                && maps
+                    .iter()
+                    .any(|m| m.indices != [mc_opacity::UNKNOWN; 2] || m.exact)
+            {
+                cover_squares(group, |x, y, side| {
+                    let mut face = cell;
+                    let map = maps[side.ilog2() as usize];
+                    let (flags, indices) =
+                        super::opacity::surface_coverage(face.rgb_flags >> 24, Some(map));
+                    face.rgb_flags = (face.rgb_flags & 0xffffff) | flags << 24;
+                    if indices != [super::opacity::plain_index(flags); 2] {
+                        out.opacity.push((out.positions.len(), indices));
+                    }
+                    emit_rectangle(out, face, world, address, [x, x + side], [y, y + side]);
+                });
+                continue;
+            }
             if group.len() == 1 {
                 let [x, y] = cell.xy;
                 emit_rectangle(out, cell, world, address, [x, x + 1], [y, y + 1]);
@@ -380,6 +434,34 @@ impl RectanglePacker {
             }
         }
         extra
+    }
+}
+
+// 每次取当前第一格能容纳的最大模板。64 行位集同时处理空洞和重复的候选面。
+fn cover_squares(group: &[Cell], mut emit: impl FnMut(u8, u8, u8)) {
+    let mut rows = [0u64; 64];
+    for cell in group {
+        let [x, y] = cell.xy;
+        rows[y as usize] |= 1u64 << x;
+    }
+    for y in 0..64 {
+        while rows[y] != 0 {
+            let x = rows[y].trailing_zeros();
+            let mut side = mc_opacity::MAX_REPEAT as usize;
+            loop {
+                if y + side <= 64 && x as usize + side <= 64 {
+                    let mask = ((1u64 << side) - 1) << x;
+                    if rows[y..y + side].iter().all(|r| r & mask == mask) {
+                        for row in &mut rows[y..y + side] {
+                            *row &= !mask;
+                        }
+                        break;
+                    }
+                }
+                side /= 2;
+            }
+            emit(x as u8, y as u8, side as u8);
+        }
     }
 }
 
@@ -502,6 +584,61 @@ mod tests {
     }
 
     #[test]
+    fn cutout_square_templates_cover_the_same_cells_and_keep_their_world_origin() {
+        let face = quad(0.1, 0, 0).tile.unwrap();
+        let maps = std::array::from_fn(|level| mc_opacity::Coverage {
+            indices: [2 * level as u32, 2 * level as u32 + 1],
+            exact: true,
+        });
+        let mut rules = Rules {
+            atlas_size: [16, 16],
+            ..Default::default()
+        };
+        let rule = rules.fixed(face);
+        rules.tile_maps.push(Some(maps));
+        let mut mesh = Mesh::default();
+        let color = 0x01ffffff;
+        let mut expected = [[false; 7]; 5];
+        for (y, row) in expected.iter_mut().enumerate() {
+            for (x, present) in row.iter_mut().enumerate() {
+                if x == 5 && y == 2 {
+                    continue;
+                }
+                *present = true;
+                mesh.cells.push(
+                    face.cell([x as f32, y as f32, 0.], rule, [0; 2], color, [0; 3])
+                        .unwrap(),
+                );
+            }
+        }
+        let mut out = Mesh::default();
+        RectanglePacker::default().merge(std::iter::once(&mesh), &rules, [-31, 15, 0], &mut out);
+        let mut seen = [[false; 7]; 5];
+        let mut sizes = 0;
+        assert_eq!(out.opacity.len(), out.positions.len());
+        for (i, &(index, pair)) in out.opacity.iter().enumerate() {
+            let [_, w, h, _, _, sx, sy, _]: [u32; 8] = bytemuck::cast(out.uv[i]);
+            let x = out.positions[i][0][0] as usize;
+            let y = out.positions[i][0][1] as usize;
+            assert_eq!(w, h);
+            assert!(w.is_power_of_two() && w <= mc_opacity::MAX_REPEAT);
+            assert_eq!(index, i);
+            assert_eq!(pair, maps[w.ilog2() as usize].indices);
+            assert_eq!(out.colors[i] & (1 << 24), 0);
+            assert_eq!([sx as i32, sy as i32], [-31 + x as i32, 15 + y as i32]);
+            sizes |= w;
+            for row in &mut seen[y..y + h as usize] {
+                for cell in &mut row[x..x + w as usize] {
+                    assert!(!*cell);
+                    *cell = true
+                }
+            }
+        }
+        assert_eq!(sizes, 7);
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
     fn projected_uv_keeps_swapped_axes_and_subpixel_corners() {
         let rules = Rules {
             atlas_size: [64, 32],
@@ -538,6 +675,30 @@ mod tests {
         points[0][0] = 0.;
         points[0][2] = 0.001;
         assert!(Face::read(&points).is_none());
+    }
+
+    #[test]
+    fn matching_raw_sheets_share_coverage_only_when_triangle_interpolation_agrees() {
+        let sheet = || {
+            let mut q = quad(0.1, 0, 0);
+            q.tile = None; // 非方块整面的裸片。
+            q
+        };
+        let front = sheet();
+        let mut back = sheet();
+        back.points.reverse();
+        let shared = Part::new(vec![front, back]);
+        assert_eq!(shared.quads.len(), 1);
+        assert_eq!(shared.quads[0].flags, 1);
+
+        let mut front = sheet();
+        front.points[2][3] = 0.75;
+        let mut back = sheet();
+        back.points = front.points;
+        back.points.reverse();
+        let separate = Part::new(vec![front, back]);
+        assert_eq!(separate.quads.len(), 2);
+        assert!(separate.quads.iter().all(|q| q.flags == 3));
     }
 
     #[test]

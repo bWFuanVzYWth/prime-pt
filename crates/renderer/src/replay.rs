@@ -12,6 +12,7 @@ pub struct ReplayRegion {
 
 /// 捕获文件解码后的静态场景。图集像素按 RGBA8 紧密排列。
 pub struct ReplayScene {
+    pub sun: [f32; 3],
     pub camera: [[f32; 4]; 4],
     pub extent: [u32; 2],
     pub atlas_size: [u32; 2],
@@ -26,6 +27,7 @@ pub fn replay(
     width: u32,
     validate: bool,
     output: &Path,
+    auto_omm: bool,
 ) -> Result<()> {
     if width == 0 || capture.extent.contains(&0) {
         return Err("empty replay extent".into());
@@ -33,8 +35,8 @@ pub fn replay(
     let height = u32::try_from(
         u64::from(width) * u64::from(capture.extent[1]) / u64::from(capture.extent[0]),
     )?;
-    let (program, any_hit) = mode.program();
-    let mut dispatch = RayDispatch::new_instanced(
+    let (program, any_hit) = mode.program(false);
+    let mut dispatch = RayDispatch::new_instanced_with_micromap(
         None,
         PhysicalSize::new(width, height),
         validate,
@@ -43,32 +45,80 @@ pub fn replay(
         program,
         Some(any_hit),
         mode.uniform_bytes(),
-        mode.output(),
+        laser_engine::vulkan::RayOutput::Rgba8,
+        auto_omm.then(|| mode.program(true)),
     )?;
     let [w, h] = capture.atlas_size;
     dispatch.set_shared_atlas(w, h, &capture.atlas)?;
     let mut geometries = Vec::with_capacity(capture.regions.len());
     let mut placements = Vec::with_capacity(capture.regions.len());
-    for region in capture.regions {
-        let count = region.positions.len();
-        if count == 0
-            || region.attributes.first().copied() != Some(u32::try_from(count)?)
-            || region.attributes.len() < 1 + 9 * count
-        {
-            return Err("invalid quad attribute buffer".into());
+    let mut regions = capture.regions;
+    let mut region_indices = vec![Vec::new(); regions.len()];
+    if let Some(limits) = dispatch.micromap_limits() {
+        let mut catalog = mc_opacity::Catalog::from_rgba([w, h], &capture.atlas)?;
+        for (region, indices) in regions.iter_mut().zip(&mut region_indices) {
+            let n = region.positions.len();
+            if region.attributes.first() != Some(&u32::try_from(n)?)
+                || region.attributes.len() != 1 + 9 * n
+            {
+                return Err("invalid replay quad layout".into());
+            }
+            let (flags, uvs) = region.attributes[1..].split_at_mut(n);
+            if !flags.iter().any(|&flags| flags & (1 << 24) != 0) {
+                continue;
+            }
+            for (flags, words) in flags.iter_mut().zip(uvs.chunks_exact(8)) {
+                let cutout = *flags & (1 << 24) != 0;
+                let sided = *flags & (1 << 25) != 0;
+                let translucent = *flags & (1 << 28) != 0;
+                if cutout && !translucent {
+                    let uv = std::array::from_fn(|i| {
+                        [
+                            f32::from_bits(words[2 * i]),
+                            f32::from_bits(words[2 * i + 1]),
+                        ]
+                    });
+                    let coverage = catalog.prepare(uv, 1, false, limits);
+                    if coverage.exact {
+                        *flags &= !(1 << 24);
+                    }
+                    indices.extend(coverage.indices);
+                } else {
+                    indices.extend(
+                        [if sided || translucent {
+                            mc_opacity::UNKNOWN
+                        } else {
+                            mc_opacity::OPAQUE
+                        }; 2],
+                    );
+                }
+            }
         }
-        placements.push(Translation {
-            template: geometries.len().try_into()?,
-            offset: region.offset,
-        });
-        geometries.push(dispatch.build_quads_with_opacity(
-            &region.positions,
-            bytemuck::cast_slice(&region.attributes),
-            mode.opaque_quads(&region.attributes[1..=region.positions.len()]),
-        )?);
+        super::upload_opacity(&mut dispatch, catalog.maps())?;
+    }
+    for (region, indices) in regions.into_iter().zip(region_indices) {
+        let groups = super::build_static_quads(
+            mode,
+            &mut dispatch,
+            region.positions,
+            region.attributes,
+            indices,
+        )?;
+        for geometry in groups.into_iter().flatten() {
+            placements.push(Translation {
+                template: geometries.len().try_into()?,
+                offset: region.offset,
+            });
+            geometries.push(geometry);
+        }
     }
     dispatch.replace_translations(&geometries.iter().collect::<Vec<_>>(), &placements)?;
-    let uniforms = mode.uniforms(capture.camera, [0.5, 1., 0.8, 0.8, 0.6, 0.6]);
+    let uniforms = mode.uniforms(
+        capture.camera,
+        [0.5, 1., 0.8, 0.8, 0.6, 0.6],
+        capture.sun,
+        0,
+    );
     dispatch.submit(uniforms.bytes())?;
     let pixels = dispatch.read_display()?;
     dispatch.close()?;
@@ -80,7 +130,10 @@ pub fn replay(
         .collect::<Vec<_>>();
     fs::create_dir_all(output)?;
     laser_engine::capture::write_png(
-        &output.join("first-hit.png"),
+        &output.join(match mode {
+            Renderer::RealtimePt => "path-trace.png",
+            Renderer::VanillaRt => "first-hit.png",
+        }),
         width as usize,
         height as usize,
         &png,

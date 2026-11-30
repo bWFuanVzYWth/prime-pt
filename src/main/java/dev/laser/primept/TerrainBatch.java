@@ -101,8 +101,14 @@ final class TerrainBatch {
         snapshot.newStates.clear();
         snapshot.newParts.clear();
         snapshot.newFaces.clear();
-        if (reload)
+        if (reload) {
             snapshot.prepareCatalog();
+            if (gpu.omm) {
+                var sprites = new TerrainPacket(true);
+                OpacitySprites.capture(mc, sprites);
+                gpu.opacity(texture.getWidth(0), texture.getHeight(0), sprites.bytes());
+            }
+        }
         var jobs = new ArrayList<Callable<Void>>();
         int min = mc.level.getMinSectionY(), max = mc.level.getMaxSectionY();
         var biomes = mc.level.getBiomeManager();

@@ -5,6 +5,7 @@ struct Params {
 };
 #define FILM_FORMAT "rgba8"
 #include "surface.slang"
+#include "trace_first_hit.slang"
 
 static const uint MAX_LAYERS = 16;
 static const float MIN_TRANSMITTANCE = 1. / 255.;

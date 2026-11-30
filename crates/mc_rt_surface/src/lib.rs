@@ -6,10 +6,14 @@ pub type Camera = [[f32; 4]; 4];
 #[macro_export]
 macro_rules! ray_programs {
     () => {
-        /// 创建首命中管线的 raygen、miss 和 closest-hit 程序描述。
-        pub fn program() -> laser_engine::vulkan::RayProgram<'static> {
+        /// 创建光追管线的 raygen、miss 和 closest-hit 程序描述。
+        pub fn program(omm: bool) -> laser_engine::vulkan::RayProgram<'static> {
             laser_engine::vulkan::RayProgram {
-                raygen: include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main.spv")),
+                raygen: if omm {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm.spv"))
+                } else {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main.spv"))
+                },
                 miss: include_bytes!(concat!(env!("OUT_DIR"), "/miss_main.spv")),
                 closest_hit: include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main.spv")),
                 specialization: &[],
@@ -18,6 +22,9 @@ macro_rules! ray_programs {
         }
 
         /// 裁切材质的 any-hit 程序。
+        pub const ANY_HIT_OMM: &[u8] =
+            include_bytes!(concat!(env!("OUT_DIR"), "/any_hit_main_omm.spv"));
+        /// 普通管线的裁切程序。
         pub const ANY_HIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/any_hit_main.spv"));
     };
 }
@@ -25,4 +32,4 @@ macro_rules! ray_programs {
 #[cfg(feature = "build")]
 mod compiler;
 #[cfg(feature = "build")]
-pub use compiler::{SHADER_DIR, compile};
+pub use compiler::{SHADER_DIR, compile, compile_program};

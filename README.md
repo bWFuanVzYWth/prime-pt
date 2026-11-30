@@ -1,8 +1,8 @@
-# Prime PT 首命中回放
+# Prime PT
 
 将 laser-engine 与 prime_pt 放在同一父目录。Cargo 从 `../laser-engine` 加载本地引擎依赖。
 
-Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子和生物部件的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时显示后处理，`crates/realtime_pt` 是首命中基线，名称为将来的实时路径追踪预留。`crates/vanilla_rt` 在此基础上合成透明层并按方块面朝向着色。两者通过 `crates/mc_rt_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
+Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子和生物部件的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，`crates/realtime_pt` 实现每帧 1 spp 的漫反射路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 `crates/mc_rt_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
 
 从 Prime PT 项目根目录运行以下命令，将路径替换为已有的 Prime PT 捕获目录。需要支持 Vulkan ray tracing pipeline 的设备和 Slang 编译器。
 
@@ -12,7 +12,7 @@ cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
 
 默认按捕获相机的宽高比输出到 `target/prime-pt`，宽度为 320 像素。可用 `--width` 和 `--output` 覆盖。每个非空 region 作为一个静态平移实例，使用与游戏相同的四顶点 quad、012/023 索引和实例属性地址表。捕获文件只有一张 RGBA8 图集，回放将其绑定到三个图集槽。旧格式缺少方块状态和烘焙模型规则，所以用已捕获的顶点 UV、几何法线及 sprite 的 alpha 还原普通模型面。
 
-回放默认选择 `realtime-pt`。两种模式均加载各自在游戏中使用的同一份 SPIR-V，输出最终颜色 `first-hit.png`。Realtime PT 运行浮点首命中和显示转换，Vanilla RT 直接写 RGBA8。PNG 按从上到下的行序保存。
+回放默认选择 `realtime-pt`。两种模式均加载各自在游戏中使用的同一份 SPIR-V。Realtime PT 输出 `path-trace.png`，Vanilla RT 输出 `first-hit.png`。PNG 按从上到下的行序保存。
 
 ## Fabric 发布包和游戏内测试
 
@@ -31,15 +31,27 @@ cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
 .\gradlew.bat runClient "-Pworld=Shader Test"
 ```
 
-视频设置中的 **Prime Renderer** 可以切换 **Off**（原版光栅，默认）、**Realtime PT**（首命中）和 **Vanilla RT**。选择保存在 `config/prime-pt-first-hit.txt`，旧值 `true` 对应 Realtime PT。开启后以玩家的三维位置规划多个 4×4×4 section 批次。三个轴都按世界网格对齐，垂直范围裁剪到当前维度。当前实时几何使用 LOD0。关闭后恢复原版画面。
+视频设置中的 **Prime Renderer** 可以切换 **Off**（原版光栅，默认）、**Realtime PT**（1 spp 路径追踪）和 **Vanilla RT**。选择保存在 `config/prime-pt-first-hit.txt`，旧值 `true` 对应 Realtime PT。开启后以玩家的三维位置规划多个 4×4×4 section 批次。三个轴都按世界网格对齐，垂直范围裁剪到当前维度。当前实时几何使用 LOD0。关闭后恢复原版画面。
+
+Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕获的太阳方向。主世界使用白色平行日光和均匀的上半球天光，天光辐亮度最高为 0.12，太阳低于地平线或维度没有日照时光源关闭。表面采用 Lambert 漫反射，日光显式采样，天光和间接光通过余弦加权方向采样。半透明面按 alpha 随机接受交点，当前材质模型仅包含漫反射与透明覆盖。地形、实体和粒子的纹理及乘色分别按 sRGB 解码，光传输在线性 Rec.2020 中进行，最终转为 sRGB 并写入 RGBA8，超出显示范围的值在写入时裁剪。
+
+每像素每帧发出一条带抖动的相机射线，直接显示该样本。采样使用引擎的 Cycles Pure Sobol，每帧单独扰乱像素序列。路径从第 5 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 多保存 48 B 顶点，用于按实例变换重建交点和计算二次射线的安全偏移。原首命中着色器保留在 `crates/realtime_pt/shaders/first_hit.slang`。
 
 Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹理颜色。主世界顶面、南北面、东西面和底面的亮度系数分别为 1.0、0.8、0.6 和 0.5。方块优先采用模型指定的着色方向。每面沿用原有属性字中的三位，建网时无需邻域亮度采样。水和半透明材质按图集 alpha 从前向后合成，每条相机射线最多处理 16 层可见表面，剩余透射率降至 1/255 时提前结束。粒子和生物保持首命中裁切。
+
+## Opacity micromap
+
+视频设置里的 **Prime OMM** 默认为 **Auto**。宿主在创建 Vulkan 设备时协商 `VK_EXT_opacity_micromap` 及其 `micromap` 特性；支持时 Realtime PT 和 Vanilla RT 可以使用 OMM，选择 **Off** 则使用软件 alpha 判定。离线回放使用相同选择，命令行参数为 `--omm auto` 和 `--omm off`。
+
+发布构建预编译两种渲染器各自的普通和 OMM raygen、any-hit，复用相同的 miss 和 closest-hit。进入世界或切换选项时，模组只创建当前选中的光追管线和实例展开计算管线，并烘焙本资源代的纹理覆盖模板与模型 BLAS。新加载或被编辑的区块沿用现有的分帧建网和 BLAS 发布流程。
+
+像素对齐的静态镂空使用二值 OMM。单面草叶放在启用硬件裁背的实例，两侧各自保留模型提供的 UV。同一区块批次最多使用两个静态实例。可重复的合并叶面按当前纹理方向覆盖为边长 1、2、4 方块的正方形，共享两三角形模板。动画纹理按所有有效帧的 alpha 阈值结果烘焙四态 OMM，亚像素 UV 则按微三角可能触及的纹素范围烘焙。只有不能由模板确定覆盖的区域需要在命中时读取纹理 alpha。透明混合、动态粒子、实体皮肤及复合贴层沿用各渲染器的材质判定。
 
 ## 实时捕获边界
 
 - Java 转发区块和设置变化，按 Rust 请求的 section 捕获一格邻域、方块状态、烘焙模型分支与权重、遮挡形状、流体属性和未混合的生物群系颜色。模型模板与遮挡规则按资源版本分配标识并复用。当前支持原版静态地形规则。
 - 区块管理器持有每批的 section 网格、着色属性和 BLAS。局部修改只捕获受影响的 section，重建所属批次的 BLAS。发布时从待生效的覆盖集合构建 TLAS，复用其余 BLAS。内部及一圈邻域共 6×6×6 个 section 必须同时就绪。MC 26.3 的 FULL 列提供维度高度内的全部 section，因此捕获前检查 36 列；缺列时挂起请求，直到加载通知补齐再捕获。已知空气和高度范围外按空处理。
 - 同帧的多轮规划共用地形更新的软截止时间。Java 每轮将剩余纳秒数传给 Rust，截止时间控制后续捕获轮次。区块管理器一次处理当前可执行的卸载与覆盖变化，瞬移时允许单轮超时。捕获、建网与 GPU 发布另计。每个 quad 上传 4 个 float3 顶点、UV 和一个 RGB8/cutout 字，按 012、023 共享索引；每次最多发起 1 个批次构建，所有就绪覆盖变化合批发布，涉及可见几何时整批更新一次静态 TLAS。客户端线程取得 FULL 邻域，同步并行捕获独立 section，Rust 再并行建网。两个阶段分别使用会话持有的线程池，并行度取自运行时可用处理器数。每帧按其他工作耗时和最近一轮捕获、建网耗时调整任务数，整批齐备后建立 BLAS 并发布。期间再次变化的槽位回到待捕获集合。
-- 资源换代时捕获整个方块状态目录，预计算确定性模型分支。地形更新时将所有静态方块和流体的可见面烘焙进所在 4×4×4 section 批次的 BLAS，同时写入 UV、裁切标志和生物群系乘色。每个有可见面的批次占用一个静态 TLAS 实例。所有可独立放置的无染色烘焙部件都在资源初始化时构建模板，支持下落实体。
+- 资源换代时捕获整个方块状态目录，预计算确定性模型分支。地形更新时将所有静态方块和流体的可见面烘焙进所在 4×4×4 section 批次的 BLAS，同时写入 UV、裁切标志和生物群系乘色。普通管线每个有可见面的批次占用一个静态 TLAS 实例，OMM 按单面与双面拆分。所有可独立放置的无染色烘焙部件都在资源初始化时构建模板，支持下落实体。
 - 生物基础模型复用原版姿态、皮肤和刚性部件，启用或资源换代时枚举基础部件、成年和幼年模型，预建整代模板 BLAS 并上传资源包 textures/entity 下的皮肤。Vulkan 渲染器独占模板和设备地址表。帧内按固定槽号借用，撤下旧 TLAS 并等待在途工作结束后才能释放旧代。下落方块复用完整未染色方块模板，单四边形粒子共享单位平面。当前覆盖基础外观，装备层、运行时下载皮肤和自定义粒子绘制尚待接入。粒子采用首命中 alpha 裁切。
-- 静态覆盖的 Vulkan 实例和命中属性地址表常驻 GPU。动态帧只上传当前姿态和着色参数，GPU 复制静态记录、生成动态实例并构建 TLAS。纯静态覆盖未变时只更新相机。光追着色器直接采样 Minecraft 的方块、粒子和物品图集。Vanilla RT 在 raygen 写入最终颜色，Realtime PT 经过显示转换。两者都通过同一图形队列复制到游戏主颜色附件。宿主拥有 Vulkan 设备、队列、图集及颜色附件。实时路径没有像素回读，复用提交资源仍需等待 fence。离线诊断命令回读数据以生成文件。
+- 静态覆盖的 Vulkan 实例和命中属性地址表常驻 GPU。动态帧只上传当前姿态和着色参数，GPU 复制静态记录、生成动态实例并构建 TLAS。纯静态覆盖未变时只更新帧参数。光追着色器直接采样 Minecraft 的方块、粒子和物品图集。两条管线都在 raygen 写入最终 RGBA8。两者都通过同一图形队列复制到游戏主颜色附件。宿主拥有 Vulkan 设备、队列、图集及颜色附件。实时路径没有像素回读，复用提交资源仍需等待 fence。离线诊断命令回读数据以生成文件。

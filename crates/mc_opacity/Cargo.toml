@@ -1,0 +1,4 @@
+[package]
+name = "mc_opacity"
+edition.workspace = true
+version.workspace = true

@@ -971,6 +971,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mc_opacity"
+version = "0.1.0"
+
+[[package]]
 name = "mc_rt_surface"
 version = "0.1.0"
 dependencies = [
@@ -1564,6 +1568,7 @@ dependencies = [
  "bytemuck",
  "instances",
  "laser_engine",
+ "mc_opacity",
  "prime_renderer",
  "terrain",
 ]
@@ -1575,6 +1580,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "laser_engine",
+ "mc_opacity",
  "mc_rt_surface",
  "realtime_pt",
  "vanilla_rt",
@@ -1684,6 +1690,7 @@ dependencies = [
 name = "realtime_pt"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "laser_engine",
  "mc_rt_surface",
 ]
@@ -2030,6 +2037,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "laser_engine",
+ "mc_opacity",
  "rayon",
 ]
 

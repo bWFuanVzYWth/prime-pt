@@ -33,7 +33,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     let generation = frame.pod::<u64>()?;
     let anchor: [f64; 3] = frame.pod()?;
     let camera = frame.pod()?;
-    frame.take(12)?; // 旧太阳方向
+    let sun = frame.pod()?;
     frame.take(8 + 16 + 8)?; // exposure、海平面、介质与光照增益
     let extent: [u32; 2] = frame.pod()?;
     if extent.contains(&0) {
@@ -122,6 +122,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
         return Err("unexpected frame trailer".into());
     }
     Ok(ReplayScene {
+        sun,
         camera,
         extent,
         atlas_size: [width, height],

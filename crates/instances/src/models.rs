@@ -10,17 +10,20 @@ impl Instances {
         if u32::from_le_bytes(take(&mut bytes)?) != 0 {
             return Err("missing model catalog header".into());
         }
+        let mode = renderer.mode();
         let mut builder = renderer.dispatch()?.begin_templates();
         let one = 1f32.to_bits();
-        builder.build_template(
-            &[[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]],
-            bytemuck::cast_slice(&[1, 0x1ffffff, one, one, one, 0, 0, 0, 0, one]),
+        let billboard = [[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]];
+        let attributes = mode.quad_attributes(
+            &billboard,
+            vec![1, 0x1ffffff, one, one, one, 0, 0, 0, 0, one],
         )?;
+        builder.build_template(&billboard, bytemuck::cast_slice(&attributes))?;
 
         let mut next = Instances::default();
         for id in catalog.untinted_part_ids() {
             next.blocks.resize(id as usize + 1, u32::MAX);
-            next.blocks[id as usize] = block_template(&mut builder, catalog, id)?;
+            next.blocks[id as usize] = block_template(&mut builder, mode, catalog, id)?;
         }
         next.bone_base = builder.next_slot()?;
         let mut bone_count = 0usize;
@@ -43,6 +46,7 @@ impl Instances {
                             attributes.extend([v[3].to_bits(), v[4].to_bits()]);
                         }
                     }
+                    let attributes = mode.quad_attributes(&positions, attributes)?;
                     builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
                     bone_count += 1;
                 }
@@ -72,6 +76,7 @@ impl Instances {
 
 fn block_template(
     dispatch: &mut laser_engine::vulkan::TemplateBuilder,
+    mode: prime_renderer::Renderer,
     catalog: &Terrain,
     id: u32,
 ) -> Result<u32> {
@@ -81,12 +86,25 @@ fn block_template(
     let mut attr = vec![0; 1 + count];
     attr[0] = count.try_into()?;
     attr.reserve(8 * count);
-    for (i, (points, flags)) in quads.enumerate() {
+    let mut indices = Vec::new();
+    if catalog.uses_opacity() {
+        indices.reserve_exact(2 * count);
+    }
+    for (i, (points, flags, maps)) in quads.enumerate() {
+        if catalog.uses_opacity() {
+            indices.extend(maps);
+        }
         positions.push(points.map(|v| [v[0], v[1], v[2]]));
         attr[1 + i] = 0xffffff | (flags << 24);
         for v in points {
             attr.extend([v[3].to_bits(), v[4].to_bits()]);
         }
     }
-    Ok(dispatch.build_template(&positions, bytemuck::cast_slice(&attr))?)
+    let attr = mode.quad_attributes(&positions, attr)?;
+    let bytes = bytemuck::cast_slice(&attr);
+    Ok(if indices.is_empty() {
+        dispatch.build_template(&positions, bytes)?
+    } else {
+        dispatch.build_template_with_micromap(&positions, bytes, &indices)?
+    })
 }

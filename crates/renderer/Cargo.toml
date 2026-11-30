@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mc_opacity = { path = "../mc_opacity" }
 mc_rt_surface = { path = "../mc_rt_surface" }
 realtime_pt = { path = "../realtime_pt" }
 vanilla_rt = { path = "../vanilla_rt" }
@@ -11,6 +12,3 @@ laser_engine = { workspace = true, features = ["vulkan", "capture"] }
 bytemuck.workspace = true
 glam = "0.30"
 winit = "0.30.13"
-
-[build-dependencies]
-laser_engine = { workspace = true, features = ["shader-build"] }

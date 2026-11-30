@@ -15,10 +15,12 @@ final class LiveNative implements AutoCloseable {
     final ByteBuffer camera;
     final ByteBuffer origin;
 
-    private final MethodHandle models, scene, frame, reset, dirty, plan;
+    private final MethodHandle models, scene, frame, reset, dirty, plan, opacity;
+    final boolean omm;
 
-    LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt)
-        throws Throwable {
+    LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
+               boolean omm) throws Throwable {
+        this.omm = omm;
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
         dll = Files.createTempFile("prime-pt-live-", ".dll");
         try {
@@ -29,7 +31,10 @@ final class LiveNative implements AutoCloseable {
             var bind = linker.downcallHandle(library.findOrThrow("prime_device"),
                                              FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
                                                                    JAVA_LONG, JAVA_LONG, JAVA_INT,
-                                                                   JAVA_INT));
+                                                                   JAVA_INT, JAVA_INT));
+            opacity = linker.downcallHandle(
+                library.findOrThrow("prime_opacity"),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
             dirty = linker.downcallHandle(
                 library.findOrThrow("prime_dirty"),
                 FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
@@ -49,13 +54,15 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(24 + 2 * 64 + 6 * 4);
+            camera = buffer(24 + 2 * 64 + 9 * 4);
             origin = buffer(24);
             app = (MemorySegment)bind.invokeExact(
                 device.instance().vkInstance().address(),
                 device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
                 device.graphicsQueue().vkQueue().address(),
-                device.graphicsQueue().queueFamilyIndex(), vanillaRt ? 1 : 0);
+                device.graphicsQueue().queueFamilyIndex(), vanillaRt ? 1 : 0, omm ? 1 : 0);
+            if (app.address() == 0)
+                throw new IllegalStateException("Cannot create ray tracing pipeline");
 
         } catch (Throwable e) {
             arena.close();
@@ -93,6 +100,12 @@ final class LiveNative implements AutoCloseable {
             (int)scene.invokeExact(app, MemorySegment.ofBuffer(packet), packet.remaining());
         if (status != 0)
             throw new IllegalStateException("Section publish failed");
+    }
+    void opacity(int width, int height, ByteBuffer packet) throws Throwable {
+        int status = (int)opacity.invokeExact(app, width, height, MemorySegment.ofBuffer(packet),
+                                              packet.remaining());
+        if (status != 0)
+            throw new IllegalStateException("Cannot stage opacity sprites");
     }
     void models(ByteBuffer packet) throws Throwable {
         transfer(models, packet);

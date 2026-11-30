@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/minecraft", "crates/instances", "crates/prime_pt", "crates/terrain", "crates/renderer", "crates/realtime_pt", "crates/vanilla_rt", "crates/mc_rt_surface"]
+members = ["crates/minecraft", "crates/instances", "crates/prime_pt", "crates/terrain", "crates/renderer", "crates/realtime_pt", "crates/vanilla_rt", "crates/mc_rt_surface", "crates/mc_opacity"]
 
 [workspace.package]
 version = "0.1.0"

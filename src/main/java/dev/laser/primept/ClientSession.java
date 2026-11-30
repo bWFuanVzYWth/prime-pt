@@ -9,7 +9,10 @@ import java.util.List;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
-import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.level.dimension.DimensionType;
 
 public final class ClientSession {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("prime_pt");
@@ -30,8 +33,32 @@ public final class ClientSession {
     public static final OptionInstance<Mode> OPTION = new OptionInstance<>(
         "Prime Renderer", OptionInstance.noTooltip(),
         (caption, mode)
-            -> net.minecraft.network.chat.Component.literal("Prime Renderer: " + mode.label),
+            -> Component.literal(mode.label),
         new OptionInstance.Enum<>(List.of(Mode.values()), CODEC), load(), ClientSession::set);
+    private static final Path OMM_CONFIG =
+        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-omm.txt");
+    private static boolean loadOmm() {
+        try {
+            return !Files.isRegularFile(OMM_CONFIG) ||
+                !Files.readString(OMM_CONFIG).trim().equalsIgnoreCase("off");
+        } catch (IOException error) {
+            LOG.warn("Cannot read OMM setting", error);
+            return true;
+        }
+    }
+    public static final OptionInstance<Boolean> OMM = new OptionInstance<>(
+        "Prime OMM", OptionInstance.noTooltip(),
+        (caption, enabled)
+            -> Component.literal(enabled ? "Auto" : "Off"),
+        new OptionInstance.Enum<>(List.of(true, false), com.mojang.serialization.Codec.BOOL),
+        loadOmm(), enabled -> {
+            reset();
+            try {
+                Files.writeString(OMM_CONFIG, enabled ? "auto" : "off");
+            } catch (IOException error) {
+                LOG.warn("Cannot save OMM setting", error);
+            }
+        });
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
@@ -50,7 +77,7 @@ public final class ClientSession {
 
     private static boolean failed;
 
-    /** 在暂停原版前检查宿主能力并打开会话。地形和光追资源在首次发布时创建。 */
+    /** 在交接世界绘制前完成选中管线、纹理目录与模型模板的创建。 */
     public static synchronized boolean prepare() {
         if (OPTION.get() == Mode.OFF || failed)
             return false;
@@ -67,7 +94,9 @@ public final class ClientSession {
                       com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
                     !HostTracing.enabled(device))
                     throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
-                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT);
+                boolean omm =
+                    OMM.get() && device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
+                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm);
                 batch = new TerrainBatch();
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
@@ -76,6 +105,8 @@ public final class ClientSession {
             var next = new DynamicCapture(mc, resources);
             gpu.models(resources.bytes());
             dynamic = next;
+            LOG.info("Prepared {} scene (opacity micromaps {})", OPTION.get(),
+                     gpu.omm ? "on" : "off");
             return true;
         } catch (Throwable error) {
             fail(error);
@@ -150,7 +181,8 @@ public final class ClientSession {
             .vkImageView();
     }
     /** 转发当前相机和宿主附件，在世界绘制入口交接队列。 */
-    public static synchronized void forwardFrame(CameraRenderState state, RenderTarget target) {
+    public static synchronized void forwardFrame(LevelRenderState levelState, RenderTarget target) {
+        var state = levelState.cameraRenderState;
         if (gpu == null || !state.initialized || target.width <= 0 || target.height <= 0)
             return;
         var mc = Minecraft.getInstance();
@@ -174,6 +206,18 @@ public final class ClientSession {
                 .putFloat(light.south())
                 .putFloat(light.west())
                 .putFloat(light.east());
+            // SkyRenderer 把正 Y 先绕 X 转太阳角，再绕 Y 转 -90°。
+            if (OPTION.get() == Mode.REALTIME_PT &&
+                mc.level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD) {
+                float degrees = mc.gameRenderer.mainCamera().attributeProbe().getValue(
+                    EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks);
+                double angle = Math.toRadians(degrees);
+                camera.putFloat((float)-Math.sin(angle))
+                    .putFloat((float)Math.cos(angle))
+                    .putFloat(0);
+            } else {
+                camera.putFloat(0).putFloat(0).putFloat(0);
+            }
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(
