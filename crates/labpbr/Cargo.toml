@@ -1,0 +1,12 @@
+[package]
+name = "labpbr"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-only"
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "decode"
+harness = false
