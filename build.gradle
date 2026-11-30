@@ -15,16 +15,32 @@ java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
 
 def cargoTarget = providers.environmentVariable('CARGO_TARGET_DIR')
         .map { file(it) }.getOrElse(file('target'))
-def nativeDll = new File(cargoTarget, 'release/prime_host_probe.dll')
+def nativeProfile = providers.gradleProperty('nativeProfile').getOrElse('release')
+if (!(nativeProfile in ['release', 'nsight', 'release-lto'])) {
+    throw new GradleException("Unknown nativeProfile: ${nativeProfile}")
+}
+def nativeLibrary = providers.gradleProperty('nativeLibrary')
+if (nativeLibrary.isPresent()) {
+    // 抓帧启动使用独立的构建目录，避免覆盖运行中的开发客户端 JAR。
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/nsight/${nativeProfile}"))
+}
+def nativeDll = nativeLibrary.map { file(it) }.getOrElse(
+        new File(cargoTarget, "${nativeProfile}/prime_host_probe.dll"))
+if (nativeLibrary.isPresent() && !nativeDll.isFile()) {
+    throw new GradleException("Missing native library: ${nativeDll}")
+}
 def buildNative = tasks.register('buildNative', Exec) {
     workingDir rootDir
     environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath
-    commandLine 'cargo', 'build', '--locked', '--release', '--lib', '-p', 'minecraft'
+    commandLine 'cargo', 'build', '--locked', '--profile', nativeProfile, '--lib', '-p', 'minecraft'
 }
 
 tasks.named('processResources') {
-    dependsOn buildNative
-    from(nativeDll) { into 'native/windows-x86_64' }
+    if (!nativeLibrary.isPresent()) dependsOn buildNative
+    from(nativeDll) {
+        into 'native/windows-x86_64'
+        rename { 'prime_host_probe.dll' }
+    }
     inputs.property('modVersion', project.version)
     filesMatching('fabric.mod.json') { expand(modVersion: project.version) }
 }

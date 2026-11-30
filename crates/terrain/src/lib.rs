@@ -67,6 +67,14 @@ struct ModelQuad {
     flags: u32,
     points: [[f32; 5]; 4],
 }
+impl ModelQuad {
+    fn is_overlay(&self, block: &state::Block) -> bool {
+        block.wire && self.tint == u32::MAX
+            || block.grass_overlay
+                && self.tint != u32::MAX
+                && self.points.iter().any(|p| p[1] != self.points[0][1])
+    }
+}
 /// 与 BLAS 图元顺序一致的三列。每个 quad 的四个 xyz 共 48 B，属性保留原始 UV 与 RGB8。
 #[derive(Default)]
 struct Mesh {
@@ -502,11 +510,7 @@ impl Terrain {
                                 q.sprite,
                                 color & 0xffffff
                                     | flags << 24
-                                    | if block.wire && q.tint == u32::MAX
-                                        || block.grass_overlay
-                                            && q.tint != u32::MAX
-                                            && q.points.iter().any(|p| p[1] != q.points[0][1])
-                                    {
+                                    | if q.is_overlay(block) {
                                         rectangle::OVERLAY
                                     } else {
                                         0

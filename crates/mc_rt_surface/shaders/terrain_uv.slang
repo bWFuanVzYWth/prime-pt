@@ -1,11 +1,12 @@
-#include "legacy_random.slang"
+module terrain_uv;
+import legacy_random;
 
 // 右/上边界归入最后一格，格内坐标可以恰好为 1。底图和贴层共用这次定位。
-struct Tile {
-    uint2 cell;
-    float2 uv;
+public struct Tile {
+    public uint2 cell;
+    public float2 uv;
 };
-func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
+public func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
     let extent = uint2(rect[1], rect[2]);
     let p = saturate((primitive & 1) == 0 ? float2(bary.x + bary.y, bary.y)
                                           : float2(bary.x, bary.x + bary.y)) *
@@ -16,16 +17,23 @@ func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile {
 
 // 规则由 terrain::rectangle 按先序编码，multipart 的每个子模型从同一个 nextLong 开始。
 static const uint FIXED_UV = 0, MULTIPART = 2;
-func select_uv(rule : uint *, rect : uint *, cell : uint2) -> uint * {
+public struct UvRules {
+    public bool weighted;
+    public bool multipart;
+    public bool rectangle;
+    public bool quad;
+};
+public static const UvRules ALL_UV_RULES = {true, true, true, true};
+func select_uv(rule : uint *, rect : uint *, cell : uint2, supported : UvRules) -> uint * {
     var node = rule;
-    if (node[0] == FIXED_UV)
+    if ((!supported.weighted && !supported.multipart) || node[0] == FIXED_UV)
         return node;
     var pos = int3(rect[5], rect[6], rect[7]);
     pos[rect[3]] += int(cell.x);
     pos[rect[4]] += int(cell.y);
     var state = position_seed(pos);
     while (node[0] != FIXED_UV) {
-        if (node[0] == MULTIPART) {
+        if (supported.multipart && (!supported.weighted || node[0] == MULTIPART)) {
             let hi = next_word(state);
             let lo = next_word(state);
             state = uint2(lo, hi - (lo >> 31)) ^ LCG_MULTIPLIER;
@@ -54,10 +62,10 @@ func rectangle_texel(mapping : uint, first : uint, last : uint, uv : float2) -> 
 }
 
 // 非矩形或亚像素 UV 保留四个局部纹素坐标与采样边界。
-func tile_texel(rule : uint *, rect : uint *, tile : Tile) -> int2 {
-    let node = select_uv(rule, rect, tile.cell);
+public func tile_texel(rule : uint *, rect : uint *, tile : Tile, supported : UvRules) -> int2 {
+    let node = select_uv(rule, rect, tile.cell, supported);
     let mapping = node[1];
-    if ((mapping & 2) != 0)
+    if (!supported.quad || (supported.rectangle && (mapping & 2) != 0))
         return rectangle_texel(mapping, node[2], node[3], tile.uv);
     let origin = int2(node[2], node[3]);
     let last = int2(node[4], node[5]);

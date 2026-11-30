@@ -9,7 +9,7 @@ enum Section {
     Geometry(Box<Mesh>),
 }
 
-/// 保留组成批次的各 section 网格。所有静态可见面合成一个 BLAS，空批次无需 TLAS 槽。
+/// 保留组成批次的各 section 网格。静态可见面合批打包，渲染器按材质键分组构建 BLAS。空批次无需 TLAS 槽。
 pub struct VirtualSection {
     sections: [Section; 64],
 }

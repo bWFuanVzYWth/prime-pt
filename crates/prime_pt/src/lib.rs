@@ -14,12 +14,9 @@ pub struct App {
 impl App {
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
-    /// 设备和图形队列必须满足 LiveRenderer::bind_host 的契约并存活到 App 销毁。
+    /// 设备和图形队列必须满足 LiveRenderer::new 的契约并存活到 App 销毁。
     pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Result<Self> {
-        let mut renderer = LiveRenderer::new(mode);
-        unsafe {
-            renderer.bind_host(host)?;
-        }
+        let renderer = unsafe { LiveRenderer::new(host, mode) };
         Ok(Self {
             instances: Default::default(),
             world: World::new(renderer),

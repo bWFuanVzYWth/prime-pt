@@ -1,9 +1,10 @@
 //! 组装 Minecraft 光追管线与回放输出。
 mod geometry;
 mod replay;
-pub use geometry::build_static_quads;
+pub use geometry::{build_static_quads, static_decode_keys};
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
+pub use mc_rt_surface::DecodeKey;
 pub use replay::{ReplayRegion, ReplayScene, replay};
 use winit::dpi::PhysicalSize;
 pub type Result<T> = laser_engine::capture::Result<T>;
@@ -152,19 +153,24 @@ pub fn upload_opacity(dispatch: &mut RayDispatch, maps: &[mc_opacity::Map]) -> R
     Ok(())
 }
 
-/// 用于实时显示的光追管线，在会话绑定时创建选中的管线。
+/// 实时渲染会话独占宿主借用和本代材质键对应的管线。
 #[derive(Default)]
 pub struct LiveRenderer {
     mode: Renderer,
     frame: u32,
+    host: Option<BorrowedDevice>,
     dispatch: Option<RayDispatch>,
+    hit_keys: Vec<DecodeKey>,
 }
 
 impl LiveRenderer {
-    /// 创建指定模式的实时会话，管线随宿主设备一起绑定。
-    pub fn new(mode: Renderer) -> Self {
+    /// 借用宿主设备，首次收到材质目录时创建管线。
+    /// # Safety
+    /// 宿主必须满足 RayDispatch::new_borrowed 的设备与队列约束，且在会话销毁前保持有效。
+    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Self {
         Self {
             mode,
+            host: Some(host),
             ..Default::default()
         }
     }
@@ -173,10 +179,17 @@ impl LiveRenderer {
         self.mode
     }
 
-    /// 绑定宿主设备；其队列和设备须在会话销毁前保持有效。
-    /// # Safety
-    /// 调用方保证宿主满足 RayDispatch::new_borrowed 的所有设备与队列约束。
-    pub unsafe fn bind_host(&mut self, host: BorrowedDevice) -> Result<()> {
+    /// 在旧地形撤下后安装本代材质键。相同的键表复用现有管线和 SBT。
+    pub fn prepare_materials(&mut self, mut keys: Vec<DecodeKey>) -> Result<()> {
+        keys.extend([DecodeKey::BLOCK, DecodeKey::PARTICLE, DecodeKey::BONE]);
+        keys.sort_unstable();
+        keys.dedup();
+        if keys == self.hit_keys {
+            return Ok(());
+        }
+        let host = self.host.ok_or("missing host device")?;
+        let start = std::time::Instant::now();
+        let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
         let (program, any_hit) = self.mode.program(host.opacity_micromap);
         let mut dispatch = unsafe {
             RayDispatch::new_borrowed(
@@ -184,7 +197,7 @@ impl LiveRenderer {
                 PhysicalSize::new(1, 1),
                 empty_scene(),
                 &[],
-                program,
+                program.with_hit_constants(&constants),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
                 laser_engine::vulkan::RayOutput::Rgba8,
@@ -192,13 +205,53 @@ impl LiveRenderer {
         };
         dispatch.prepare_instance_pipeline()?;
         self.dispatch = Some(dispatch);
+        eprintln!(
+            "Prepared {} closest-hit variants in {:.1} ms",
+            keys.len(),
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        self.hit_keys = keys;
         Ok(())
     }
+    /// 返回本代材质键的 SBT 记录编号，供动态模板在资源安装时绑定。
+    pub fn hit_record(&self, key: DecodeKey) -> Result<u32> {
+        Ok(self
+            .hit_keys
+            .binary_search(&key)
+            .map_err(|_| "unknown surface key")?
+            .try_into()?)
+    }
+
+    /// 世界或配置重置时撤下旧覆盖。首次接收资源目录前没有 GPU 几何。
+    pub fn clear_geometry(&mut self) -> Result<()> {
+        if let Some(gpu) = &mut self.dispatch {
+            gpu.clear_geometry()?;
+        }
+        Ok(())
+    }
+
+    /// 以本代 SBT 的记录顺序构建一个区块批次的几何。
+    pub fn build_static_quads(
+        &mut self,
+        positions: Vec<[[f32; 3]; 4]>,
+        attributes: Vec<u32>,
+        indices: Vec<u32>,
+    ) -> Result<Vec<RayGeometry>> {
+        build_static_quads(
+            self.mode,
+            self.dispatch.as_mut().ok_or("missing material catalog")?,
+            &self.hit_keys,
+            positions,
+            attributes,
+            indices,
+        )
+    }
+
     /// 借用本会话初始化时选中的光追管线。
     pub fn dispatch(&mut self) -> Result<&mut RayDispatch> {
         self.dispatch
             .as_mut()
-            .ok_or_else(|| "missing host device".into())
+            .ok_or_else(|| "missing material catalog".into())
     }
 
     /// 通过 GPU 复制将显示结果写入宿主颜色附件。

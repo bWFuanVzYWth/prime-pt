@@ -1,4 +1,6 @@
 //! Minecraft RT 共用的相机基向量、表面采样与着色器构建入口。
+mod material_key;
+pub use material_key::{DecodeKey, UvRule};
 /// 顺序为原点、前、右、上；后两项包含投影缩放。
 pub type Camera = [[f32; 4]; 4];
 

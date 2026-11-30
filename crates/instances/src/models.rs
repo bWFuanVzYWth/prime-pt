@@ -11,6 +11,9 @@ impl Instances {
             return Err("missing model catalog header".into());
         }
         let mode = renderer.mode();
+        let block = renderer.hit_record(prime_renderer::DecodeKey::BLOCK)?;
+        let particle = renderer.hit_record(prime_renderer::DecodeKey::PARTICLE)?;
+        let bone = renderer.hit_record(prime_renderer::DecodeKey::BONE)?;
         let mut builder = renderer.dispatch()?.begin_templates();
         let one = 1f32.to_bits();
         let billboard = [[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]];
@@ -18,12 +21,15 @@ impl Instances {
             &billboard,
             vec![1, 0x1ffffff, one, one, one, 0, 0, 0, 0, one],
         )?;
-        builder.build_template(&billboard, bytemuck::cast_slice(&attributes))?;
+        let slot = builder.build_template(&billboard, bytemuck::cast_slice(&attributes))?;
+        builder.set_hit_record(slot, particle)?;
 
         let mut next = Instances::default();
         for id in catalog.untinted_part_ids() {
             next.blocks.resize(id as usize + 1, u32::MAX);
-            next.blocks[id as usize] = block_template(&mut builder, mode, catalog, id)?;
+            let slot = block_template(&mut builder, mode, catalog, id)?;
+            builder.set_hit_record(slot, block)?;
+            next.blocks[id as usize] = slot;
         }
         next.bone_base = builder.next_slot()?;
         let mut bone_count = 0usize;
@@ -47,7 +53,9 @@ impl Instances {
                         }
                     }
                     let attributes = mode.quad_attributes(&positions, attributes)?;
-                    builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
+                    let slot =
+                        builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
+                    builder.set_hit_record(slot, bone)?;
                     bone_count += 1;
                 }
                 2 => {

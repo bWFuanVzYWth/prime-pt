@@ -10,6 +10,9 @@ edition = "2024"
 laser_engine = { path = "../laser-engine" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 
+[profile.nsight]
+inherits = "release"
+
 [profile.release-lto]
 inherits = "release"
 lto = "fat"

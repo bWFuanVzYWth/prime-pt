@@ -35,6 +35,23 @@ pub fn replay(
     let height = u32::try_from(
         u64::from(width) * u64::from(capture.extent[1]) / u64::from(capture.extent[0]),
     )?;
+    let mut keys = Vec::new();
+    for region in &capture.regions {
+        keys.extend(super::static_decode_keys(
+            region.positions.len(),
+            &region.attributes,
+        )?);
+    }
+    if keys.is_empty() {
+        keys.push(super::DecodeKey::BLOCK);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let constants: Vec<_> = keys
+        .iter()
+        .copied()
+        .map(super::DecodeKey::constants)
+        .collect();
     let (program, any_hit) = mode.program(false);
     let mut dispatch = RayDispatch::new_instanced_with_micromap(
         None,
@@ -42,11 +59,14 @@ pub fn replay(
         validate,
         empty_scene(),
         &[],
-        program,
+        program.with_hit_constants(&constants),
         Some(any_hit),
         mode.uniform_bytes(),
         laser_engine::vulkan::RayOutput::Rgba8,
-        auto_omm.then(|| mode.program(true)),
+        auto_omm.then(|| {
+            let (program, any_hit) = mode.program(true);
+            (program.with_hit_constants(&constants), any_hit)
+        }),
     )?;
     let [w, h] = capture.atlas_size;
     dispatch.set_shared_atlas(w, h, &capture.atlas)?;
@@ -58,12 +78,7 @@ pub fn replay(
         let mut catalog = mc_opacity::Catalog::from_rgba([w, h], &capture.atlas)?;
         for (region, indices) in regions.iter_mut().zip(&mut region_indices) {
             let n = region.positions.len();
-            if region.attributes.first() != Some(&u32::try_from(n)?)
-                || region.attributes.len() != 1 + 9 * n
-            {
-                return Err("invalid replay quad layout".into());
-            }
-            let (flags, uvs) = region.attributes[1..].split_at_mut(n);
+            let (flags, uvs) = region.attributes[1..1 + 9 * n].split_at_mut(n);
             if !flags.iter().any(|&flags| flags & (1 << 24) != 0) {
                 continue;
             }
@@ -71,7 +86,8 @@ pub fn replay(
                 let cutout = *flags & (1 << 24) != 0;
                 let sided = *flags & (1 << 25) != 0;
                 let translucent = *flags & (1 << 28) != 0;
-                if cutout && !translucent {
+                let tiled = *flags & (1 << 26) != 0;
+                if cutout && !translucent && !tiled {
                     let uv = std::array::from_fn(|i| {
                         [
                             f32::from_bits(words[2 * i]),
@@ -85,7 +101,7 @@ pub fn replay(
                     indices.extend(coverage.indices);
                 } else {
                     indices.extend(
-                        [if sided || translucent {
+                        [if cutout || sided || translucent {
                             mc_opacity::UNKNOWN
                         } else {
                             mc_opacity::OPAQUE
@@ -100,11 +116,12 @@ pub fn replay(
         let groups = super::build_static_quads(
             mode,
             &mut dispatch,
+            &keys,
             region.positions,
             region.attributes,
             indices,
         )?;
-        for geometry in groups.into_iter().flatten() {
+        for geometry in groups {
             placements.push(Translation {
                 template: geometries.len().try_into()?,
                 offset: region.offset,

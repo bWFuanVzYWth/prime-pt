@@ -2038,6 +2038,7 @@ dependencies = [
  "bytemuck",
  "laser_engine",
  "mc_opacity",
+ "mc_rt_surface",
  "rayon",
 ]
 

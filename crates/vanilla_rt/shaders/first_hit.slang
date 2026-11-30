@@ -1,18 +1,42 @@
-#include "camera.slang"
+module first_hit;
+import camera;
+import surface;
+
 struct Params {
     Camera camera;
     float4 faceLight[2];
 };
-#define FILM_FORMAT "rgba8"
-#include "surface.slang"
-#include "trace_first_hit.slang"
+[[vk::binding(1, 0)]] [[vk::image_format("rgba8")]]
+RWTexture2D<float4> film;
+[[vk::binding(5, 0)]]
+ConstantBuffer<Params> params;
 
 static const uint MAX_LAYERS = 16;
 static const float MIN_TRANSMITTANCE = 1. / 255.;
 
+static const uint POSITION_WORDS = 0;
+
+struct Hit {
+    float4 texel;
+    uint flags;
+    float t;
+};
+
+[shader("miss")] func miss_main(inout hit : Hit) { hit.t = -1.; }
+
+    [shader("closesthit")] func
+    closest_hit_main(inout hit : Hit, attr : BuiltInTriangleIntersectionAttributes) {
+    let instance = InstanceID();
+    let primitive = PrimitiveIndex();
+    let face = load_face(instance, primitive);
+    hit.texel = Surface<false, POSITION_WORDS>.decode(face, instance, primitive, attr.barycentrics);
+    hit.flags = face.flags;
+    hit.t = RayTCurrent();
+}
+
 [shader("anyhit")] func any_hit_main(inout hit : Hit,
                                      attr : BuiltInTriangleIntersectionAttributes) {
-    if (!covered(attr, CUTOUT | TRANSLUCENT))
+    if (!covered<POSITION_WORDS>(attr, CUTOUT | TRANSLUCENT))
         IgnoreHit();
 }
 
@@ -21,15 +45,14 @@ static const float MIN_TRANSMITTANCE = 1. / 255.;
     float3 color = 0;
     float remaining = 1;
     for (uint layer = 0; layer < MAX_LAYERS; ++layer) {
-        let hit = trace_camera(ray);
-        if (hit.primitive == MISS)
+        var hit : Hit = {};
+        TraceRay(scene, SURFACE_RAY_FLAGS, 0xff, 0, 0, 0, ray, hit);
+        if (hit.t < 0.)
             break;
-        let face = load_face(hit.instance, hit.primitive);
-        let texel = surface(face, hit.instance, hit.primitive, hit.bary);
-        let opacity = (face.flags & TRANSLUCENT) != 0 ? texel.a : 1;
-        let direction = face.flags >> 29;
+        let opacity = (hit.flags & TRANSLUCENT) != 0 ? hit.texel.a : 1;
+        let direction = hit.flags >> 29;
         let light = params.faceLight[direction >> 2][direction & 3];
-        color += remaining * opacity * texel.rgb * light;
+        color += remaining * opacity * hit.texel.rgb * light;
         remaining *= 1 - opacity;
         if (remaining <= MIN_TRANSMITTANCE)
             break;

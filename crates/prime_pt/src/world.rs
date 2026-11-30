@@ -8,7 +8,7 @@ use terrain::{Terrain, VirtualSection};
 
 struct Region {
     batch: VirtualSection,
-    geometry: [Option<RayGeometry>; 2],
+    geometry: Vec<RayGeometry>,
     dirty: u64,
 }
 
@@ -168,7 +168,7 @@ impl World {
                 [i32::MIN.into(), low, i32::MIN.into()],
                 [i32::MAX.into(), high, i32::MAX.into()],
             )?;
-            self.renderer.dispatch()?.clear_geometry()?;
+            self.renderer.clear_geometry()?;
             self.static_count = 0;
             self.static_generation = self.static_generation.wrapping_add(1);
             self.regions = State::try_new(
@@ -221,7 +221,7 @@ impl World {
             return Err(error);
         }
         while let Some(region) = self.regions.take_retired(0) {
-            for id in region.geometry.into_iter().flatten() {
+            for id in region.geometry {
                 self.renderer.dispatch()?.release_geometry(id)?;
             }
         }
@@ -261,7 +261,7 @@ impl World {
                     VisibleChange::Upsert {
                         handle, resource, ..
                     } => {
-                        rebuild |= resource.geometry.iter().any(Option::is_some);
+                        rebuild |= !resource.geometry.is_empty();
                         handle
                     }
                     VisibleChange::Remove { handle, .. } => handle,
@@ -270,7 +270,7 @@ impl World {
                     && self
                         .regions
                         .resource(handle)
-                        .is_some_and(|region| region.geometry.iter().any(Option::is_some));
+                        .is_some_and(|region| !region.geometry.is_empty());
             }
         }
         let publication = self
@@ -280,7 +280,7 @@ impl World {
             let mut geometries = Vec::new();
             let mut instances = Vec::new();
             for (_, chunk, region) in publication.prepared_visible() {
-                for geometry in region.geometry.iter().flatten() {
+                for geometry in &region.geometry {
                     instances.push(laser_engine::vulkan::Translation {
                         template: u32::try_from(geometries.len())?,
                         offset: std::array::from_fn(|i| ((chunk.coord[i] - center[i]) * 64) as f32),
@@ -321,6 +321,8 @@ impl World {
             Capture::Catalog if missing == 0 && remaining == 0 => {
                 self.catalog
                     .apply(packet, &mut VirtualSection::default(), 0)?;
+                self.renderer
+                    .prepare_materials(self.catalog.decode_keys()?)?;
                 if let Some(mut opacity) = self.pending_opacity.take() {
                     let gpu = self.renderer.dispatch()?;
                     let limits = gpu
@@ -370,15 +372,10 @@ impl World {
         let (vertices, attributes, indices) =
             batch.pack_over(previous, &self.catalog, &mut self.packer);
         let geometry = if vertices.is_empty() {
-            [None, None]
+            Vec::new()
         } else {
-            prime_renderer::build_static_quads(
-                self.renderer.mode(),
-                self.renderer.dispatch()?,
-                vertices,
-                attributes,
-                indices,
-            )?
+            self.renderer
+                .build_static_quads(vertices, attributes, indices)?
         };
         let region = Region {
             batch,
@@ -386,7 +383,7 @@ impl World {
             dirty: 0,
         };
         if let Err(rejected) = self.regions.complete(build.ticket, region) {
-            for id in rejected.resource.geometry.into_iter().flatten() {
+            for id in rejected.resource.geometry {
                 self.renderer.dispatch()?.release_geometry(id)?;
             }
             return Err(rejected.error.into());

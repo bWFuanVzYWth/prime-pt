@@ -1,6 +1,10 @@
 use super::{Mesh, ModelQuad, Part, model::Model};
 use laser_engine::rectangle_decomposition::optimal::{QuadLeaf64, SparseOptimalScratch64};
-use std::{collections::BTreeMap, num::NonZeroU16};
+use mc_rt_surface::{DecodeKey, UvRule};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+};
 
 /// 正向面沿循环轴 (u,v) 展开，反向面交换两轴，以保留原三角形绕序。
 fn axes(dir: u8) -> [usize; 3] {
@@ -59,6 +63,73 @@ pub(super) struct Rules {
     words: Vec<Vec<u32>>,
 }
 type SquareMaps = [mc_opacity::Coverage; mc_opacity::MAX_REPEAT.ilog2() as usize + 1];
+
+impl super::Terrain {
+    /// 资源目录加载完毕后，收集模型和流体可用的 closest-hit 解码键，按数值排序去重。
+    /// 包含镂空模板启用 OMM 时使用的固定旋转，因而可以在选择 GPU 之前调用。
+    pub fn decode_keys(&self) -> super::Result<Vec<DecodeKey>> {
+        let rules = self
+            .rules
+            .words
+            .iter()
+            .map(|words| {
+                UvRule::read(words)
+                    .map(|(shape, _)| shape)
+                    .ok_or("invalid catalog UV rule")
+            })
+            .collect::<super::Result<Vec<_>>>()?;
+        let mut keys = BTreeSet::from([DecodeKey::BLOCK]);
+        let mut ids = Vec::new();
+        let mut layers = Vec::new();
+        for block in self.states.values() {
+            if block.fluid.kind != 0 {
+                // 水平面可用像素对齐的静止纹理，也可随流向旋转或使用亚像素 sprite。
+                keys.insert(DecodeKey::tiled(UvRule::RECTANGLE, None));
+                keys.insert(DecodeKey::tiled(UvRule::QUAD, None));
+            }
+            layers.clear();
+            ids.clear();
+            block.model.all_parts(&mut ids);
+            ids.sort_unstable();
+            ids.dedup();
+            for &id in &ids {
+                let part = self.parts.get(id as usize).ok_or("unknown model part")?;
+                let selected = block.rules.get(&id);
+                for (i, q) in part.quads.iter().enumerate() {
+                    let Some(face) = q.tile else { continue };
+                    let shape = rules[selected.map_or(q.rule, |r| r[i]) as usize];
+                    keys.insert(DecodeKey::tiled(shape, None));
+                    if block.wire || block.grass_overlay {
+                        layers.push((id, face, shape, q.is_overlay(block)));
+                    } else if (block.force_cutout || q.flags & 1 != 0)
+                        && self.rules.has_flat_tile(q.rule)
+                    {
+                        keys.insert(DecodeKey::tiled(UvRule::RECTANGLE, None));
+                    }
+                }
+            }
+            // 遮挡和模型抽签在建网时决定。只配对同一状态、方向及可重合平面的候选层。
+            // 合层时未配对的贴层可作为后续贴层的底面。
+            for (i, &(top_part, top, detail, overlay)) in layers.iter().enumerate() {
+                if !overlay {
+                    continue;
+                }
+                for (j, &(base_part, base, shape, _)) in layers.iter().enumerate() {
+                    let key = DecodeKey::tiled(shape, Some(detail));
+                    if top.dir == base.dir
+                        && (top.depth - base.depth).abs() <= (64.0 + top.depth.abs()) * f32::EPSILON
+                        && !keys.contains(&key)
+                        && (top_part == base_part && i != j
+                            || block.model.can_select_pair(top_part, base_part))
+                    {
+                        keys.insert(key);
+                    }
+                }
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+}
 
 impl Rules {
     pub(super) fn has_flat_tile(&self, rule: u32) -> bool {

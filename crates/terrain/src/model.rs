@@ -59,6 +59,42 @@ impl Model {
             Self::Multipart(children) => children.iter().any(Self::needs_seed),
         }
     }
+    /// 排除只能位于同一次加权选择的互斥分支中的部件。相同编号要求两个出现位置。
+    /// multipart 的子树共享随机种子，此处保守保留跨子树的配对。
+    pub(super) fn can_select_pair(&self, a: u32, b: u32) -> bool {
+        fn visit(node: &Model, a: u32, b: u32) -> (u8, bool) {
+            match node {
+                Model::Empty => (0, false),
+                Model::Part(id) => (u8::from(*id == a) | u8::from(*id == b) << 1, false),
+                Model::Weighted { entries, .. } => {
+                    let mut present = 0;
+                    for (_, child) in entries {
+                        let (mask, both) = visit(child, a, b);
+                        if both {
+                            return (3, true);
+                        }
+                        present |= mask;
+                    }
+                    (present, false)
+                }
+                Model::Multipart(children) => {
+                    let mut present = 0;
+                    for child in children {
+                        let (mask, both) = visit(child, a, b);
+                        if both
+                            || present & 1 != 0 && mask & 2 != 0
+                            || present & 2 != 0 && mask & 1 != 0
+                        {
+                            return (3, true);
+                        }
+                        present |= mask;
+                    }
+                    (present, false)
+                }
+            }
+        }
+        visit(self, a, b).1
+    }
     pub(super) fn collect(&self, rng: &mut LegacyRandom, parts: &mut Vec<u32>) {
         match self {
             Self::Empty => (),
@@ -140,6 +176,8 @@ mod tests {
             entries: vec![(1, Model::Part(2)), (3, Model::Part(4))],
         };
         let model = Model::Multipart(vec![weighted(), weighted()]);
+        assert!(!weighted().can_select_pair(2, 4));
+        assert!(model.can_select_pair(2, 2));
         for seed in -16..16 {
             let mut parts = Vec::new();
             model.collect(&mut LegacyRandom::new(seed), &mut parts);
