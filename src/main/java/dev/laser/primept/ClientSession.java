@@ -21,6 +21,7 @@ public final class ClientSession {
     public enum Mode {
         OFF("Off"),
         REALTIME_PT("Realtime PT"),
+        REALTIME_RR("Realtime PT + DLSS RR"),
         VANILLA_RT("Vanilla RT");
 
         final String label;
@@ -35,6 +36,43 @@ public final class ClientSession {
         (caption, mode)
             -> Component.literal(mode.label),
         new OptionInstance.Enum<>(List.of(Mode.values()), CODEC), load(), ClientSession::set);
+    public enum DlssQuality {
+        DLAA("DLAA", 0),
+        QUALITY("Quality", 1),
+        BALANCED("Balanced", 2),
+        PERFORMANCE("Performance", 3),
+        ULTRA_PERFORMANCE("Ultra Performance", 4);
+        final String label;
+        final int sdkValue;
+        DlssQuality(String label, int sdkValue) {
+            this.label = label;
+            this.sdkValue = sdkValue;
+        }
+    }
+    private static final Path DLSS_CONFIG = CONFIG.resolveSibling("prime-pt-dlss-quality.txt");
+    private static DlssQuality loadDlssQuality() {
+        try {
+            if (Files.isRegularFile(DLSS_CONFIG))
+                return DlssQuality.valueOf(Files.readString(DLSS_CONFIG).trim());
+        } catch (IOException | IllegalArgumentException error) {
+            LOG.warn("Cannot read DLSS quality", error);
+        }
+        return DlssQuality.PERFORMANCE;
+    }
+    public static final OptionInstance<DlssQuality> DLSS_QUALITY = new OptionInstance<>(
+        "Prime DLSS Quality", OptionInstance.noTooltip(),
+        (caption, value)
+            -> Component.literal(value.label),
+        new OptionInstance.Enum<>(
+            List.of(DlssQuality.values()),
+            com.mojang.serialization.Codec.STRING.xmap(DlssQuality::valueOf, DlssQuality::name)),
+        loadDlssQuality(), value -> {
+            try {
+                Files.writeString(DLSS_CONFIG, value.name());
+            } catch (IOException error) {
+                LOG.warn("Cannot save DLSS quality", error);
+            }
+        });
     public static final OptionInstance<Boolean> OMM = autoOption("Prime OMM", "prime-pt-omm.txt");
     public static final OptionInstance<Boolean> SER = autoOption("Prime SER", "prime-pt-ser.txt");
     private static OptionInstance<Boolean> autoOption(String name, String filename) {
@@ -140,7 +178,10 @@ public final class ClientSession {
                 boolean omm =
                     OMM.get() && device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
                 boolean ser = SER.get() && HostTracing.serEnabled(device);
-                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm, ser);
+                boolean rr = OPTION.get() == Mode.REALTIME_RR;
+                if (rr && !device.vkDevice().getCapabilities().VK_NVX_binary_import)
+                    throw new IllegalStateException("DLSS RR is unavailable on the host device");
+                gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm, ser, rr);
                 batch = new TerrainBatch();
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
@@ -173,6 +214,7 @@ public final class ClientSession {
             if (Files.isRegularFile(CONFIG)) {
                 return switch (Files.readString(CONFIG).trim()) {
                     case "true", "REALTIME_PT" -> Mode.REALTIME_PT;
+                    case "REALTIME_RR" -> Mode.REALTIME_RR;
                     case "VANILLA_RT" -> Mode.VANILLA_RT;
                     default -> Mode.OFF;
                 };
@@ -258,7 +300,7 @@ public final class ClientSession {
                 .putFloat(light.west())
                 .putFloat(light.east());
             // SkyRenderer 把正 Y 先绕 X 转太阳角，再绕 Y 转 -90°。
-            if (OPTION.get() == Mode.REALTIME_PT &&
+            if (gpu.physical &&
                 mc.level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD) {
                 float degrees = mc.gameRenderer.mainCamera().attributeProbe().getValue(
                     EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks);
@@ -273,6 +315,7 @@ public final class ClientSession {
                 case WATER -> 1;
                 default -> 0;
             });
+            camera.putInt(DLSS_QUALITY.get().sdkValue);
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(

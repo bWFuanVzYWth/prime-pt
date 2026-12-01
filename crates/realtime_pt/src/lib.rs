@@ -25,6 +25,10 @@ pub struct Params {
     pub history_frames: u32,
     pub padding: [u32; 3],
     pub air: Air,
+    pub rr_planes: u64,
+    pub rr_enabled: u32,
+    pub rr_pad: u32,
+    pub rr_jitter: [f32; 2],
 }
 
 /// 离屏线性累积使用同一条追踪路径及命中程序，仅替换 raygen 的输出格式。
@@ -39,3 +43,16 @@ pub fn accumulated_raygen(omm: bool, ser: bool) -> &'static [u8] {
 
 // std140 嵌套结构体必须从 16 B 边界开始。
 const _: () = assert!(std::mem::offset_of!(Params, air) == 224);
+
+/// 独立 RR 导引程序，与照明管线共享相同的材质记录及覆盖率规则。
+pub fn optical_guides(omm: bool) -> (&'static [u8], &'static [u8]) {
+    let raygen: &[u8] = if omm {
+        include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_guides.spv"))
+    } else {
+        include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_guides.spv"))
+    };
+    (
+        raygen,
+        include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main_guides.spv")),
+    )
+}

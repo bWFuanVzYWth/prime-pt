@@ -195,6 +195,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "color",
+ "half",
  "laser_compute",
  "shader_build",
  "shader_math",
@@ -1160,6 +1161,7 @@ dependencies = [
  "sampling",
  "shader_build",
  "shader_math",
+ "streamline",
 ]
 
 [[package]]
@@ -1167,12 +1169,14 @@ name = "laser_vulkan"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "atmosphere",
  "bytemuck",
  "drt",
  "light_tree",
  "pipeline_build",
  "scopeguard",
  "shader_build",
+ "streamline",
  "thiserror 2.0.21",
  "wgpu",
  "winit",
@@ -1189,6 +1193,25 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libffi"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35c640a983039b35eb10c3123f10c3747f644118421102bb7eedf7366e941034"
+dependencies = [
+ "libc",
+ "libffi-sys",
+]
+
+[[package]]
+name = "libffi-sys"
+version = "4.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36bb12a232b639906b83e413d25048822ca94e1524b1f05bb61fe34e9ed155c4"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libloading"
@@ -1982,6 +2005,7 @@ dependencies = [
 name = "prime_renderer"
 version = "0.1.0"
 dependencies = [
+ "atmosphere",
  "bytemuck",
  "glam",
  "laser_engine",
@@ -2108,6 +2132,7 @@ dependencies = [
  "half",
  "laser_compute",
  "laser_engine",
+ "laser_vulkan",
  "mc_rt_surface",
  "mers",
  "offline_pt",
@@ -2430,6 +2455,15 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "streamline"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libffi",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "strict-num"

@@ -39,7 +39,7 @@ pub unsafe extern "C" fn prime_device(
                 opacity_micromap: omm != 0,
                 shader_reorder: ser != 0,
             },
-            if vanilla_rt == 0 {
+            if vanilla_rt != 1 {
                 prime_pt::Renderer::RealtimePt
             } else {
                 prime_pt::Renderer::VanillaRt
@@ -47,7 +47,12 @@ pub unsafe extern "C" fn prime_device(
             path.into(),
         )
     } {
-        Ok(app) => Box::into_raw(Box::new(app)),
+        Ok(mut app) => {
+            if vanilla_rt == 2 {
+                unsafe { app.enable_rr() };
+            }
+            Box::into_raw(Box::new(app))
+        }
         Err(error) => {
             eprintln!("prime_pt: {error}");
             std::ptr::null_mut()

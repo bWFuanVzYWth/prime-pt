@@ -9,6 +9,8 @@ import java.nio.file.*;
 import net.fabricmc.loader.api.FabricLoader;
 
 final class LiveNative implements AutoCloseable {
+    private static final String[] RR_LIBRARIES = {"sl.interposer.dll", "sl.common.dll",
+                                                  "sl.dlss_d.dll", "nvngx_dlssd.dll"};
     private final Arena arena = Arena.ofShared();
     private final Path dll;
     private final MemorySegment app;
@@ -21,13 +23,20 @@ final class LiveNative implements AutoCloseable {
     final boolean ser;
 
     LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
-               boolean omm, boolean ser) throws Throwable {
+               boolean omm, boolean ser, boolean rr) throws Throwable {
         this.omm = omm;
         this.physical = !vanillaRt;
         this.ser = ser;
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
-        dll = Files.createTempFile("prime-pt-live-", ".dll");
+        var directory = Files.createTempDirectory("prime-pt-live-");
+        directory.toFile().deleteOnExit();
+        dll = directory.resolve("prime_host_probe.dll");
         try {
+            if (rr) {
+                for (String name : RR_LIBRARIES)
+                    Files.copy(mod.findPath("native/windows-x86_64/" + name).orElseThrow(),
+                               directory.resolve(name));
+            }
             Files.copy(mod.findPath("native/windows-x86_64/prime_host_probe.dll").orElseThrow(),
                        dll, StandardCopyOption.REPLACE_EXISTING);
             var library = SymbolLookup.libraryLookup(dll, arena);
@@ -63,7 +72,7 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(24 + 2 * 64 + 10 * 4);
+            camera = buffer(24 + 2 * 64 + 12 * 4);
             origin = buffer(24);
             var mc = net.minecraft.client.Minecraft.getInstance();
             var server = mc.getSingleplayerServer();
@@ -88,14 +97,17 @@ final class LiveNative implements AutoCloseable {
                 device.instance().vkInstance().address(),
                 device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
                 device.graphicsQueue().vkQueue().address(),
-                device.graphicsQueue().queueFamilyIndex(), vanillaRt ? 1 : 0, omm ? 1 : 0,
-                ser ? 1 : 0, arena.allocateFrom(cache.toString()));
+                device.graphicsQueue().queueFamilyIndex(),
+                vanillaRt ? 1
+                : rr      ? 2
+                          : 0,
+                omm ? 1 : 0, ser ? 1 : 0, arena.allocateFrom(cache.toString()));
             if (app.address() == 0)
                 throw new IllegalStateException("Cannot create ray tracing pipeline");
 
         } catch (Throwable e) {
             arena.close();
-            Files.deleteIfExists(dll);
+            cleanLibraries();
             throw e;
         }
     }
@@ -162,6 +174,21 @@ final class LiveNative implements AutoCloseable {
         return status == 1;
     }
 
+    private void cleanLibraries() {
+        var directory = dll.getParent();
+        for (String name : RR_LIBRARIES)
+            deleteLibrary(directory.resolve(name));
+        deleteLibrary(dll);
+        deleteLibrary(directory);
+    }
+    private static void deleteLibrary(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (java.io.IOException e) {
+            path.toFile().deleteOnExit();
+        }
+    }
+
     /** 先释放原生渲染资源，再卸载模块。 */
     @Override
     public void close() {
@@ -171,11 +198,7 @@ final class LiveNative implements AutoCloseable {
             throw new IllegalStateException(e);
         } finally {
             arena.close();
-            try {
-                Files.deleteIfExists(dll);
-            } catch (java.io.IOException e) {
-                dll.toFile().deleteOnExit();
-            }
+            cleanLibraries();
         }
     }
 }

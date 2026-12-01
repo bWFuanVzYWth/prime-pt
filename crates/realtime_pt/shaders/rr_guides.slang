@@ -1,0 +1,227 @@
+// 输入与 SDK 一致地使用左上原点，速度为去抖动后的 previous-current 像素位移。
+func rr_project(Camera c, float3 d) -> float2 {
+    let z = dot(d, c.forward.xyz);
+    return float2(dot(d, c.right.xyz) / dot(c.right.xyz, c.right.xyz),
+                  -dot(d, c.up.xyz) / dot(c.up.xyz, c.up.xyz)) /
+           max(z, 1e-5);
+}
+func rr_motion(float3 previous_ray, float3 camera_ray) -> float2 {
+    if (params.history_frames == 0)
+        return 0.;
+    if (dot(previous_ray, params.previous_camera.forward.xyz) <= 1e-5)
+        return float2(32760.);
+    return clamp(0.5 * float2(DispatchRaysDimensions().xy) *
+                     (rr_project(params.previous_camera, previous_ray) -
+                      rr_project(params.camera, camera_ray)),
+                 -32760., 32760.);
+}
+struct RrGuide {
+    float3 point, normal, diffuse, specular;
+    float depth, roughness;
+    float2 motion, spec_motion;
+};
+func rr_primary(PathPayload hit, RayDesc ray, float incident) -> RrGuide {
+    var g : RrGuide = {};
+    let sky = hit.status == PathStatus.Miss;
+    g.point = sky ? ray.Direction : hit.endpoint.position;
+    g.depth =
+        sky ? 1e6 : max(0.0001, dot(g.point - params.camera.origin.xyz, params.camera.forward.xyz));
+    g.motion = g.spec_motion =
+        rr_motion(sky ? g.point : g.point - params.previous_camera.origin.xyz, ray.Direction);
+    if (sky) {
+        g.roughness = 1.;
+        return g;
+    }
+    let glass = hit.status == PathStatus.Dielectric;
+    let n = glass ? hit.endpoint.normal : hit.normal_or_extinction;
+    g.normal = dot(n, ray.Direction) > 0. ? -n : n;
+    g.roughness = glass ? 0. : hit.ior > 0. ? hit.roughness : 1.;
+    let base = saturate(color::LinearBt2020(hit.color).to_linear_bt709().value());
+    g.diffuse = glass ? 0. : base * (1. - hit.metalness);
+    let ior = hit.ior;
+    let ratio = (ior - incident) / (ior + incident);
+    g.specular = ior > 0. ? lerp(float3(ratio * ratio), base, hit.metalness) : 0.;
+    return g;
+}
+func rr_pair(float2 v) -> uint {
+    return packHalf2x16(v);
+}
+func rr_store(uint2 pixel, RrGuide g) {
+    let size = DispatchRaysDimensions().xy;
+    let stride = (size.x * size.y + 1u) & ~1u;
+    let i = pixel.y * size.x + pixel.x;
+    let outp = params.rr_planes;
+    outp[2 * stride + i] = asuint(g.depth);
+    outp[3 * stride + 2 * i] = asuint(g.motion.x);
+    outp[3 * stride + 2 * i + 1] = asuint(g.motion.y);
+    outp[5 * stride + 2 * i] = rr_pair(g.normal.xy);
+    outp[5 * stride + 2 * i + 1] = rr_pair(float2(g.normal.z, g.roughness));
+    outp[7 * stride + 2 * i] = rr_pair(g.diffuse.xy);
+    outp[7 * stride + 2 * i + 1] = rr_pair(float2(g.diffuse.z, 1.));
+    outp[9 * stride + 2 * i] = rr_pair(g.specular.xy);
+    outp[9 * stride + 2 * i + 1] = rr_pair(float2(g.specular.z, 1.));
+    outp[11 * stride + 2 * i] = asuint(g.spec_motion.x);
+    outp[11 * stride + 2 * i + 1] = asuint(g.spec_motion.y);
+}
+
+// 沿本帧实际命中的静态切平面反解上一帧针孔方向。几何法线用于相交，
+// 光学法线用于 Snell 和镜面事件；表内只保存几何约束与相对 IOR。
+struct Boundary {
+    float3 point, geometry, optical;
+    float eta; // 0 表示反射。
+};
+
+func optical_previous(Boundary chain[MAX_BOUNCES], uint count, pt::SurfacePoint target,
+                      float3 guess) -> float3 {
+    var launch = normalize(guess);
+    for (uint iteration = 0; iteration < 6; ++iteration) {
+        var origin = params.previous_camera.origin.xyz;
+        var dir = launch;
+        let u = normalize(cross(abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0), dir));
+        let v = cross(dir, u);
+        float3 du = u, dv = v, pu = 0., pv = 0.;
+        for (uint i = 0; i <= count; ++i) {
+            float3 n = target.normal;
+            float3 p = target.position;
+            if (i < count) {
+                n = chain[i].geometry;
+                p = chain[i].point;
+            }
+            let denom = dot(n, dir);
+            if (abs(denom) < 1e-5)
+                return guess;
+            let t = dot(n, p - origin) / denom;
+            if (t < 0.)
+                return guess;
+            origin += t * dir;
+            // 对平面交点求导，消掉法向位移。
+            pu += t * du;
+            pv += t * dv;
+            pu -= dir * (dot(n, pu) / denom);
+            pv -= dir * (dot(n, pv) / denom);
+            if (i == count)
+                break;
+            let b = chain[i];
+            let reflection = b.eta == 0.;
+            let next = reflection ? reflect(dir, b.optical) : refract(dir, b.optical, b.eta);
+            let cos_out = abs(dot(next, b.optical));
+            if (cos_out < 1e-5)
+                return guess;
+            let scale = reflection ? 1. : b.eta;
+            let slope =
+                reflection ? -2. : b.eta * b.eta * abs(dot(dir, b.optical)) / cos_out - b.eta;
+            du = scale * du + slope * dot(b.optical, du) * b.optical;
+            dv = scale * dv + slope * dot(b.optical, dv) * b.optical;
+            dir = next;
+        }
+        let det = dot(cross(pu, pv), target.normal);
+        if (abs(det) < 1e-9)
+            return guess;
+        let residual = target.position - origin;
+        let step = float2(dot(cross(residual, pv), target.normal),
+                          dot(cross(pu, residual), target.normal)) /
+                   det;
+        if (!all(isfinite(step)))
+            return guess;
+        launch = normalize(launch + step.x * u + step.y * v);
+        if (dot(step, step) < 1e-12)
+            return launch;
+    }
+    return guess;
+}
+
+// 单一确定光路；到达非离散面即停止，预算或投影退化时使用首个真实界面。
+func optical_path(RayDesc camera, PathPayload first, RrGuide fallback, float incident,
+                  bool force_reflection, out bool first_reflects) -> RrGuide {
+    var ray = camera;
+    var hit = first;
+    Boundary chain[MAX_BOUNCES];
+    bool nonlinear = false;
+    first_reflects = false;
+    for (uint count = 0; count < MAX_BOUNCES; ++count) {
+        if (hit.status == PathStatus.Miss) {
+            var g = rr_primary(hit, camera, incident);
+            g.diffuse = g.specular = 0.5;
+            return g;
+        }
+        let glass = hit.status == PathStatus.Dielectric;
+        let mirror = hit.status == PathStatus.Scatter && hit.ior > 0. && hit.metalness == 1. &&
+                     hit.roughness * hit.roughness < 1e-4;
+        if (!glass && !mirror && !(force_reflection && count == 0)) {
+            if (count == 0)
+                return fallback;
+            var g = rr_primary(hit, ray, incident);
+            var p = hit.endpoint.position;
+            var n = hit.endpoint.normal;
+            // 平面反射从终点逆序展开。折射后用展开后的终点切面确定虚拟深度。
+            for (uint j = count; j > 0; --j) {
+                let b = chain[j - 1];
+                if (b.eta == 0.) {
+                    p = b.point + reflect(p - b.point, b.optical);
+                    n = reflect(n, b.optical);
+                    g.normal = reflect(g.normal, b.optical);
+                }
+            }
+            let denom = dot(n, camera.Direction);
+            if (abs(denom) < 1e-4)
+                return fallback;
+            let t = dot(n, p - camera.Origin) / denom;
+            if (!(t > 0.) || !isfinite(t))
+                return fallback;
+            g.point = camera.Origin + t * camera.Direction;
+            g.depth = t * dot(camera.Direction, params.camera.forward.xyz);
+            if (dot(g.normal, camera.Direction) > 0.)
+                g.normal = -g.normal;
+            var previous = g.point - params.previous_camera.origin.xyz;
+            if (nonlinear && params.history_frames != 0 &&
+                any(camera.Origin != params.previous_camera.origin.xyz))
+                previous = optical_previous(chain, count, hit.endpoint, previous);
+            g.motion = rr_motion(previous, camera.Direction);
+            return g;
+        }
+        if (count + 1 == MAX_BOUNCES)
+            break;
+        let n = glass ? hit.endpoint.normal : hit.normal_or_extinction;
+        let optical = dot(n, ray.Direction) > 0. ? -n : n;
+        var eta = glass && !(count == 0 && force_reflection) ? incident / hit.ior : 0.;
+        var next = eta != 0. ? refract(ray.Direction, optical, eta) : float3(0.);
+        if (dot(next, next) == 0.) {
+            eta = 0.;
+            next = reflect(ray.Direction, optical);
+            if (count == 0)
+                first_reflects = true;
+        } else {
+            incident = hit.ior;
+        }
+        let side = dot(next, hit.endpoint.normal) * dot(ray.Direction, hit.endpoint.normal);
+        if (eta == 0. ? side >= 0. : side <= 0.)
+            return fallback;
+        nonlinear = nonlinear || (eta != 0. && eta != 1.) ||
+                    (any(optical != hit.endpoint.normal) && any(optical != -hit.endpoint.normal));
+        chain[count] = {hit.endpoint.position, hit.endpoint.normal, optical, eta};
+        ray.Origin = pt::offset_origin(hit.endpoint, next);
+        ray.Direction = normalize(next);
+        ray.TMin = 0.;
+        hit = {};
+        trace_material(ray, hit);
+    }
+    return fallback;
+}
+
+[shader("raygeneration")] func raygen_main() {
+    let ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
+    var first : PathPayload = {};
+    trace_material(ray, first);
+    let incident = params.camera.origin.w != 0. ? 1.333 : 1.;
+    let front = rr_primary(first, ray, incident);
+    bool shared;
+    var main = optical_path(ray, first, front, incident, false, shared);
+    main.spec_motion = main.motion;
+    if (first.status == PathStatus.Dielectric && !shared)
+        main.specular = front.specular;
+    if (!shared && any(front.specular > 0.) && params.history_frames != 0) {
+        bool ignored;
+        main.spec_motion = optical_path(ray, first, front, incident, true, ignored).motion;
+    }
+    rr_store(DispatchRaysIndex().xy, main);
+}

@@ -11,6 +11,7 @@ use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section
 
 #[derive(Parser)]
 #[command(about = "Render exported Minecraft terrain with Realtime PT")]
+#[command(group(clap::ArgGroup::new("temporal").args(["rr","reproject"])))]
 struct Args {
     /// Export directory containing scene.bin, catalog.bin and section meshes
     cache: PathBuf,
@@ -41,6 +42,9 @@ struct Args {
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
+    /// Denoise each 1 spp frame with DLSS Ray Reconstruction in Performance mode
+    #[arg(long, conflicts_with = "reproject")]
+    rr: bool,
     /// Reuse matching terrain and sky history across frames
     #[arg(long)]
     reproject: bool,
@@ -49,7 +53,7 @@ struct Args {
         long,
         default_value_t = 0.,
         allow_hyphen_values = true,
-        requires = "reproject"
+        requires = "temporal"
     )]
     strafe: f32,
     /// Starting yaw offset around world Y in degrees
@@ -57,7 +61,7 @@ struct Args {
         long,
         default_value_t = 0.,
         allow_hyphen_values = true,
-        requires = "reproject"
+        requires = "temporal"
     )]
     yaw: f32,
     /// CyclesPure power-of-two group size, or 0 for independent PCG
@@ -186,6 +190,11 @@ fn main() -> Result<()> {
         regions,
     };
     let mut session = OffscreenPt::new(scene, &atlas, args.validate)?;
+    if args.rr {
+        unsafe {
+            session.enable_rr();
+        }
+    }
     let options = SequenceOptions {
         reproject: args.reproject,
         strafe_blocks: args.strafe,

@@ -60,6 +60,7 @@ pub struct OffscreenPt {
     size: [u32; 2],
     history: [u64; 2],
     temporal: FrameHistory,
+    rr: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +111,15 @@ impl OffscreenPt {
             size,
             history: [0; 2],
             temporal: FrameHistory::default(),
+            rr: false,
         })
+    }
+
+    /// 启用性能档超分辨率 DLSS Ray Reconstruction。调用方独占此进程的 SDK。
+    /// # Safety
+    /// 在此会话关闭之前，进程内不得同时启用其他 Streamline 会话。
+    pub unsafe fn enable_rr(&mut self) {
+        self.rr = true;
     }
 
     /// 设置两个图集动画时钟，用于下一次离屏序列。
@@ -129,6 +138,11 @@ impl OffscreenPt {
 
     fn sample(&mut self, p: &mut realtime_pt::Params) -> Result<()> {
         p.history_frames = self.temporal.accepted_frames();
+        if self.rr {
+            unsafe {
+                crate::reconstruction::prepare(&mut self.dispatch, p, Default::default())?;
+            }
+        }
         if !matches!(
             self.dispatch.submit(bytemuck::bytes_of(p))?,
             FrameStatus::Submitted
@@ -166,10 +180,13 @@ impl OffscreenPt {
         {
             return Err("invalid render budget, sampling options or camera motion".into());
         }
-        if !options.reproject && (options.strafe_blocks != 0. || options.yaw_degrees != 0.) {
+        if !self.rr
+            && !options.reproject
+            && (options.strafe_blocks != 0. || options.yaw_degrees != 0.)
+        {
             return Err("moving accumulation requires reprojection".into());
         }
-        if options.reproject && self.history[0] == 0 {
+        if !self.rr && options.reproject && self.history[0] == 0 {
             let n = u64::from(self.size[0]) * u64::from(self.size[1]);
             if n > u64::from(u32::MAX) / 2 {
                 return Err("history index exceeds shader range".into());
@@ -177,6 +194,9 @@ impl OffscreenPt {
             let stride = n * 32;
             let addr = self.dispatch.allocate_shader_history(2 * stride)?;
             self.history = [addr, addr + stride];
+        }
+        if self.rr && options.reproject {
+            return Err("RR owns the reconstruction history".into());
         }
         let mut p = self.base;
         p.sample_group = options.sample_group;

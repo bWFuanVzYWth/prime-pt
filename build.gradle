@@ -37,6 +37,11 @@ def buildNative = tasks.register('buildNative', Exec) {
 
 tasks.named('processResources') {
     if (!nativeLibrary.isPresent()) dependsOn buildNative
+    from(nativeDll.parentFile) {
+        include 'sl.interposer.dll','sl.common.dll','sl.dlss_d.dll','nvngx_dlssd.dll',
+                'NVIDIA-Streamline.txt','streamline-licenses.md','nvngx_dlss.license.txt'
+        into 'native/windows-x86_64'
+    }
     from(nativeDll) {
         into 'native/windows-x86_64'
         rename { 'prime_host_probe.dll' }

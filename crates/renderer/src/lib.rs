@@ -3,6 +3,9 @@ mod geometry;
 mod history;
 pub use history::{FrameHistory, GlobalReset};
 mod offscreen;
+#[cfg(all(test, windows))]
+mod projection_tests;
+mod reconstruction;
 mod replay;
 pub use geometry::{build_static_quads, quad_lights, static_decode_keys};
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
@@ -121,6 +124,10 @@ impl Renderer {
                 history_frames: 0,
                 padding: [0; 3],
                 air: Default::default(),
+                rr_planes: 0,
+                rr_enabled: 0,
+                rr_pad: 0,
+                rr_jitter: [0.; 2],
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
@@ -162,6 +169,7 @@ pub struct CameraSnapshot {
     face_light: [f32; 6],
     sun: [f32; 3],
     underwater: u32,
+    dlss_quality: u32,
 }
 
 impl CameraSnapshot {
@@ -171,7 +179,7 @@ impl CameraSnapshot {
         let basis = glam::Mat4::from_cols_array(&self.rotation).inverse();
         let right = self.projection[0].abs().recip();
         let up = self.projection[5].abs().recip();
-        if !basis.is_finite() || !right.is_finite() || !up.is_finite() {
+        if !basis.is_finite() || !right.is_finite() || !up.is_finite() || right <= 0. || up <= 0. {
             return None;
         }
         Some([
@@ -206,6 +214,9 @@ pub fn upload_opacity(dispatch: &mut RayDispatch, maps: &[mc_opacity::Map]) -> R
 #[derive(Default)]
 pub struct LiveRenderer {
     mode: Renderer,
+    rr: bool,
+    rr_quality: laser_engine::streamline::Quality,
+    previous_view: Option<(mc_rt_surface::Camera, [i32; 3])>,
     frame: u32,
     history: FrameHistory,
     host: Option<BorrowedDevice>,
@@ -249,6 +260,13 @@ impl LiveRenderer {
             ..Default::default()
         }
     }
+    /// 由宿主在启用了 Streamline 必需设备特性时选用。
+    /// # Safety
+    /// 此会话独占进程的 SDK，且宿主提供图形计算队列 0。
+    pub unsafe fn enable_rr(&mut self) {
+        self.rr = true;
+    }
+
     /// 全部时序消费者的唯一失效入口。普通相机运动与局部几何更新保留历史。
     pub fn invalidate_history(&mut self, reason: GlobalReset) {
         self.history.invalidate(reason);
@@ -286,6 +304,10 @@ impl LiveRenderer {
                 &[],
                 program
                     .with_hit_constants(&constants)
+                    .with_reconstruction_guides(
+                        (self.mode == Renderer::RealtimePt)
+                            .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
+                    )
                     .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
@@ -425,16 +447,44 @@ impl LiveRenderer {
             self.dispatch()?.resize(PhysicalSize::new(width, height))?;
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
+        if self.rr {
+            let quality = laser_engine::streamline::Quality::try_from(camera.dlss_quality)?;
+            if self.rr_quality != quality {
+                self.invalidate_history(GlobalReset::RenderDomainChanged);
+                self.rr_quality = quality;
+            }
+        }
         let mut uniforms = self
             .mode
             .uniforms(basis, camera.face_light, camera.sun, self.frame);
         if let Uniforms::Path(p) = &mut uniforms {
-            p.air = realtime_pt::Air::earth(self.sky, camera.position[1] as f32, p.sun);
+            let medium = self.sky;
+            p.air = realtime_pt::Air::earth(
+                self.dispatch()?,
+                medium,
+                camera.position[1] as f32,
+                p.sun,
+            )?;
             p.has_materials = u32::from(self.presets.is_some());
             p.materials = self.materials;
             p.energy_lut = self.energy_lut;
             p.atlas_ticks = atlas_ticks;
             p.history_frames = self.history.accepted_frames();
+            if self.rr {
+                if let Some((mut previous, anchor)) =
+                    self.previous_view.filter(|_| p.history_frames != 0)
+                {
+                    for axis in 0..3 {
+                        previous[0][axis] +=
+                            (16. * (f64::from(anchor[axis]) - f64::from(origin[axis]))) as f32;
+                    }
+                    p.previous_camera = previous;
+                }
+                unsafe {
+                    let quality = self.rr_quality;
+                    reconstruction::prepare(self.dispatch()?, p, quality)?;
+                }
+            }
         }
         let status = unsafe {
             self.dispatch()?.submit_to_atlases(
@@ -446,6 +496,7 @@ impl LiveRenderer {
         };
         match status {
             FrameStatus::Submitted => {
+                self.previous_view = Some((basis, origin));
                 self.history.accept();
                 self.frame = self.frame.wrapping_add(1);
             }

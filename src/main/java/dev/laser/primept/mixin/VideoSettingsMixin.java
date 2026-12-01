@@ -16,6 +16,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
     @Inject(method = "addOptions()V", at = @At("HEAD"))
     private void primept$option(CallbackInfo ci) {
         list.addBig(ClientSession.OPTION);
+        list.addBig(ClientSession.DLSS_QUALITY);
         list.addBig(ClientSession.OMM);
         list.addBig(ClientSession.SER);
         list.addBig(ClientSession.BUILD_BUDGET);

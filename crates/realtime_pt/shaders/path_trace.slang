@@ -184,6 +184,11 @@ struct Scatter {
     if (translucent || entry != 0) {
         // 上游提供绕序向外的封闭实体。与旧版 SolidBoundary
         // 一致，正面透射进入材质，背面透射进入空气。
+#if OPTICAL_GUIDES
+        hit.status = PathStatus.Dielectric;
+        hit.ior = dot(hit.endpoint.normal, view) > 0. ? ((entry >> 31) != 0 ? 1.333 : 1.5) : 1.;
+        return;
+#else
         let transmitted = dot(hit.endpoint.normal, view) > 0. ? dielectric::interior(texel, entry)
                                                               : dielectric::AIR;
         hit.status = PathStatus.Dielectric;
@@ -191,15 +196,18 @@ struct Scatter {
         hit.normal_or_extinction = transmitted.xyz;
         if (can_decode(mers::MASK_EMISSION))
             preset = material_texel<true>(texel, face.flags, HIT_MATERIAL);
+#endif
     } else {
         preset = emitter::hit_material(face, texel, HIT_MATERIAL);
     }
+#if !OPTICAL_GUIDES
     hit.intensity = emitter::gain(face, instance, texel, preset, HIT_MATERIAL);
     if (hit.intensity > 0.) {
         hit.area = emitter::area_at_hit(face);
         hit.instance = instance;
         hit.quad = face.first_quad + face.quad;
     }
+#endif
     if (hit.status == PathStatus.Scatter || hit.intensity > 0.)
         hit.color = emitter::rec2020(texel.texel.rgb);
     if (hit.status == PathStatus.Dielectric)
@@ -283,7 +291,8 @@ func trace_path(uint2 pixel) -> float3 {
     let sampler = sampling::CyclesPure(pixel, params.frame, 0xc6c9dc26u, 256);
     let start = ROULETTE_START;
 #endif
-    var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
+    var ray = camera_ray(params.camera, params.rr_enabled != 0 ? 0.5 + params.rr_jitter
+                                                               : sampler.sample_2d(CAMERA_JITTER));
     var throughput = float3(1.);
     var medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
     bool see_disk = true;
@@ -444,11 +453,21 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 }
 #endif
 
+#if OPTICAL_GUIDES
+#include "rr_guides.slang"
+#else
 [shader("raygeneration")] func raygen_main() {
     let pixel = DispatchRaysIndex().xy;
     let radiance = color::LinearBt2020(trace_path(pixel));
     let target = uint2(pixel.x, DispatchRaysDimensions().y - 1 - pixel.y);
     let linear = radiance.to_linear_bt709();
+    if (params.rr_enabled != 0) {
+        let v = select(isfinite(linear.value()), clamp(linear.value(), 0., 65504.), float3(0.));
+        let i = pixel.y * DispatchRaysDimensions().x + pixel.x;
+        params.rr_planes[2 * i] = packHalf2x16(v.xy);
+        params.rr_planes[2 * i + 1] = packHalf2x16(float2(v.z, 1.));
+        return;
+    }
 #if ACCUMULATE
     if (params.use_history != 0)
         film[target] = reproject(pixel, DispatchRaysDimensions().xy, linear.value());
@@ -458,3 +477,4 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
     film[target] = float4(linear.value(), 1.);
 #endif
 }
+#endif

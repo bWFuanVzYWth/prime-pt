@@ -54,6 +54,11 @@ pub fn compile_ray_programs(
         )
     };
     compile("closest_hit_main", "closesthit", "", &options)?;
+    if accumulate {
+        let mut guides = options.clone();
+        guides.push("-DOPTICAL_GUIDES=1");
+        compile("closest_hit_main", "closesthit", "_guides", &guides)?;
+    }
     compile("miss_main", "miss", "", &options)?;
     for (omm, suffix, ser_suffix) in [(false, "", "_ser"), (true, "_omm", "_omm_ser")] {
         if omm {
@@ -64,6 +69,16 @@ pub fn compile_ray_programs(
         }
         compile("any_hit_main", "anyhit", suffix, &options)?;
 
+        if accumulate {
+            let mut guides = options.clone();
+            guides.push("-DOPTICAL_GUIDES=1");
+            compile(
+                "raygen_main",
+                "raygeneration",
+                &format!("{suffix}_guides"),
+                &guides,
+            )?;
+        }
         let mut ser = options.clone();
         ser.extend([
             "-DMATERIAL_SER=1",

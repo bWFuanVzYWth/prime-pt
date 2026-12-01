@@ -29,6 +29,15 @@ impl App {
         })
     }
 
+    /// 按宿主协商结果启用 RR。
+    /// # Safety
+    /// 遵守 LiveRenderer::enable_rr 的设备和独占契约。
+    pub unsafe fn enable_rr(&mut self) {
+        unsafe {
+            self.world.renderer.enable_rr();
+        }
+    }
+
     /// 显式发布全局时序域的失效事件。
     pub fn invalidate_history(&mut self, reason: GlobalReset) {
         self.world.renderer.invalidate_history(reason);

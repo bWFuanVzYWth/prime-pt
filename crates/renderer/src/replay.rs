@@ -199,6 +199,10 @@ pub(super) fn prepare(
             (
                 program
                     .with_hit_constants(&constants)
+                    .with_reconstruction_guides(
+                        (mode == Renderer::RealtimePt)
+                            .then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
+                    )
                     .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
             )
@@ -285,7 +289,7 @@ pub(super) fn prepare(
         let sky;
         (sky, p.materials, p.energy_lut) = super::upload_resources(&mut dispatch, atlas)?;
         if let Some(y) = capture.world_y {
-            p.air = realtime_pt::Air::earth(sky, y, p.sun);
+            p.air = realtime_pt::Air::earth(&mut dispatch, sky, y, p.sun)?;
         }
         p.has_materials = u32::from(atlas.is_some());
         p.atlas_ticks = ticks;

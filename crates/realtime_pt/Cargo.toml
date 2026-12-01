@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+laser_vulkan = {path="../../../laser-engine/crates/laser_vulkan",features=["atmosphere"]}
 atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 bytemuck.workspace = true
 mc_rt_surface = { path = "../mc_rt_surface" }
 laser_engine = { workspace = true, features = ["vulkan"] }
 
 [build-dependencies]
+half = "2"
 atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 offline_pt = { path = "../../../laser-engine/crates/offline_pt" }
 mers = { path = "../mers" }

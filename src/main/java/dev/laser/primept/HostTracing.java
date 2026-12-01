@@ -13,12 +13,16 @@ public final class HostTracing {
         List.of("VK_KHR_acceleration_structure", "VK_KHR_ray_tracing_pipeline",
                 "VK_KHR_deferred_host_operations");
 
+    private static final List<String> RR_EXTENSIONS =
+        List.of("VK_NVX_binary_import", "VK_NVX_image_view_handle", "VK_KHR_push_descriptor",
+                "VK_KHR_buffer_device_address");
     /** 协商本管线使用的特性；设备缺少光追支持时原版仍可运行。 */
     public static FeatureSet enable(FeatureSet original, VulkanPhysicalDevice physical) {
         if (!EXTENSIONS.stream().allMatch(physical::hasDeviceExtension))
             return original;
         boolean coreSync =
             physical.vkPhysicalDeviceProperties().apiVersion() >= VK13.VK_API_VERSION_1_3;
+        boolean useRr = coreSync && RR_EXTENSIONS.stream().allMatch(physical::hasDeviceExtension);
         boolean useOmm =
             physical.hasDeviceExtension(
                 EXTOpacityMicromap.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) &&
@@ -43,7 +47,14 @@ public final class HostTracing {
                           .sType$Default();
             if (useSer)
                 features.pNext(ser);
+            var privateData = VkPhysicalDevicePrivateDataFeatures.calloc(stack).sType$Default();
+            if (useRr)
+                features.pNext(privateData);
             VK12.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(), features);
+            useRr = useRr && privateData.privateData() && bda.descriptorIndexing() &&
+                    bda.timelineSemaphore() &&
+                    features.features().shaderStorageImageExtendedFormats() &&
+                    features.features().shaderStorageImageWriteWithoutFormat();
             useOmm = useOmm && omm.micromap();
             useSer = useSer && ser.rayTracingInvocationReorder() &&
                      reorders(physical.vkPhysicalDevice(), stack);
@@ -54,6 +65,19 @@ public final class HostTracing {
         var extensions = new HashSet<>(original.extensions());
         extensions.addAll(EXTENSIONS);
         var features = new HashSet<>(original.features());
+        if (useRr) {
+            extensions.addAll(RR_EXTENSIONS);
+            features.add(new VulkanFeature(VulkanFeatureSets.VK10_FEATURES_STRUCT,
+                                           "shaderStorageImageExtendedFormats"));
+            features.add(new VulkanFeature(VulkanFeatureSets.VK10_FEATURES_STRUCT,
+                                           "shaderStorageImageWriteWithoutFormat"));
+            features.add(
+                new VulkanFeature(VulkanFeatureSets.VK12_FEATURES_STRUCT, "timelineSemaphore"));
+            features.add(
+                new VulkanFeature(VulkanFeatureSets.VK12_FEATURES_STRUCT, "descriptorIndexing"));
+            features.add(new VulkanFeature(
+                new VulkanPNextStruct(VkPhysicalDevicePrivateDataFeatures.class), "privateData"));
+        }
         if (useSer) {
             extensions.add(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
             features.add(new VulkanFeature(

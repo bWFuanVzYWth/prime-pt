@@ -1,17 +1,11 @@
 use atmosphere::{MEDIUM, Parameters};
 use bytemuck::{Pod, Zeroable};
-#[path = "earth_grid.rs"]
-mod grid;
-use grid::*;
-
-const SKY: &[u8; HEIGHTS.len() * ELEVATIONS.len() * 3 * WIDTH * ROWS * 8] =
-    include_bytes!("../data/earth-sky.le");
-const TAU: &[u8] = include_bytes!("../data/earth-tau.le");
+const TAU: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/earth-tau.le"));
 
 /// 静态天空与相函数共用一次设备上传，地址在渲染会话内有效。
 pub fn sky_resources() -> impl Iterator<Item = u32> {
-    SKY.chunks_exact(4)
-        .chain(MEDIUM.chunks_exact(4))
+    MEDIUM
+        .chunks_exact(4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
@@ -21,8 +15,8 @@ pub fn sky_resources() -> impl Iterator<Item = u32> {
 pub struct Air {
     sky: u64,
     phase: u64,
-    slices: [u32; 2],
-    blend: [f32; 2],
+    parameters: u64,
+    mapping: u64,
     settings: [f32; 4],
     irradiance: [f32; 4],
     solar_rgb: [f32; 4],
@@ -32,38 +26,41 @@ pub struct Air {
     matrix: [[f32; 4]; 4],
 }
 
-fn interval(nodes: &[f32], value: f32) -> (usize, f32) {
-    let i = nodes
-        .partition_point(|x| *x < value)
-        .saturating_sub(1)
-        .min(nodes.len() - 2);
-    (
-        i,
-        ((value - nodes[i]) / (nodes[i + 1] - nodes[i])).clamp(0., 1.),
-    )
-}
-
 impl Air {
     /// 根据绝对海拔与太阳高度建立当前帧的查表坐标、太阳光谱与局部介质系数。
     /// world_y 是方块坐标，海平面 63 格对应旧版的 0.5 km。零太阳关闭天光。
-    pub fn earth(address: u64, world_y: f32, sun: [f32; 3]) -> Self {
+    pub fn earth(
+        dispatch: &mut laser_vulkan::RayDispatch,
+        address: u64,
+        world_y: f32,
+        sun: [f32; 3],
+    ) -> laser_vulkan::Result<Self> {
         let p = Parameters::earth();
         let words = p.words();
-        let h = (0.5 + (world_y - 63.) * 0.001).clamp(HEIGHTS[0], HEIGHTS[2]);
+        let h = (0.5 + (world_y - 63.) * 0.001).clamp(0., 36000.);
         let radius = f32::from_bits(words[11]);
         let horizon = -(h * (2. * radius + h)).sqrt() / (radius + h);
         let mu = sun[1].clamp(-1., 1.);
-        let elevation = mu.asin().to_degrees();
-        let (layer, hf) = interval(&HEIGHTS, h);
-        let (angle, sf) = interval(&ELEVATIONS, elevation);
+        let (parameters, mapping, sky) = if sun == [0.; 3] {
+            (0, 0, 0)
+        } else {
+            dispatch.sky_view(
+                h,
+                mu.asin(),
+                [
+                    TAU,
+                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-source.le")),
+                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-mean.le")),
+                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-ground.le")),
+                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-high.le")),
+                ],
+            )?
+        };
         let mut result = Self {
-            sky: address,
-            phase: address + SKY.len() as u64 + u64::from(words[19]) * 16,
-            slices: [
-                (layer * ELEVATIONS.len() + angle) as u32,
-                ELEVATIONS.len() as u32,
-            ],
-            blend: [hf, sf],
+            sky,
+            parameters,
+            mapping,
+            phase: address + u64::from(words[19]) * 16,
             matrix: p.spectral_to_rgb(),
             solar_spectrum: p.solar_irradiance(),
             ..Self::default()
@@ -72,11 +69,7 @@ impl Air {
         let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
         result.settings = [
             horizon.asin(),
-            if sun == [0.; 3] || elevation < ELEVATIONS[0] {
-                0.
-            } else {
-                scale
-            },
+            if sun == [0.; 3] { 0. } else { scale },
             p.sun_angular_radius().cos(),
             1. / (std::f32::consts::PI * p.sun_angular_radius().sin().powi(2)),
         ];
@@ -101,7 +94,7 @@ impl Air {
         }
         let a = profile + 7 * lo;
         let b = profile + 7 * hi;
-        let t = (h - row(a, 0)) / (row(b, 0) - row(a, 0));
+        let t = ((h - row(a, 0)) / (row(b, 0) - row(a, 0))).clamp(0., 1.);
         let coeff =
             |j: usize| std::array::from_fn(|k| row(a + j, k) + (row(b + j, k) - row(a + j, k)) * t);
         result.extinction = coeff(1);
@@ -133,6 +126,6 @@ impl Air {
                 }
             }
         }
-        result
+        Ok(result)
     }
 }
