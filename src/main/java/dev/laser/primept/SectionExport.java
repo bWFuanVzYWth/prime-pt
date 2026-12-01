@@ -9,7 +9,6 @@ import java.util.concurrent.ForkJoinPool;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
-import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.*;
 import net.minecraft.util.datafix.*;
 import net.minecraft.world.level.ChunkPos;
@@ -23,7 +22,7 @@ final class SectionExport {
     private final Path regions;
     private final SectionSnapshot snapshot;
     private final PalettedContainerFactory factory;
-    private final BiomeManager biomes;
+    private final RawSections raw;
     private final CompoundTag context = new CompoundTag();
     private final int min, max, radius;
     private final boolean leaves;
@@ -43,9 +42,8 @@ final class SectionExport {
         context.putString("dimension", "minecraft:overworld");
         context.putString(
             "generator", dimension.getCompoundOrEmpty("generator").getString("type").orElseThrow());
-        biomes = new BiomeManager((x, y, z) -> {
-            throw new IllegalStateException("uncaptured biome");
-        }, BiomeManager.obfuscateSeed(settings.getLong("seed").orElseThrow()));
+        raw =
+            new RawSections(mc, BiomeManager.obfuscateSeed(settings.getLong("seed").orElseThrow()));
         snapshot = new SectionSnapshot(mc);
         factory = PalettedContainerFactory.create(mc.level.registryAccess());
         min = mc.level.getMinSectionY();
@@ -88,7 +86,7 @@ final class SectionExport {
                 packet.integer(atlas.getHeight(0));
                 append(snapshot.newStates);
                 append(snapshot.newParts);
-                append(snapshot.newFaces);
+                raw.appendCatalog(packet);
                 writePacket(out);
                 // 与静止在首帧的 MERS 预设共用同一图集布局。
                 var pixels = atlasPixels(VanillaMaterials.atlas(mc, TextureAtlas.LOCATION_BLOCKS));
@@ -203,7 +201,7 @@ final class SectionExport {
                     }
                     if (solid == 0)
                         continue;
-                    batch(out, pool, neighbors, rx * 32 + x, y * 4, rz * 32 + z, present, solid);
+                    batch(out, neighbors, rx * 32 + x, y * 4, rz * 32 + z, present, solid);
                     manifest.write((rx * 8 + x / 4) + "\t" + y + "\t" + (rz * 8 + z / 4) + "\t" +
                                    Long.toUnsignedString(solid, 16) + "\n");
                     groups++;
@@ -256,20 +254,8 @@ final class SectionExport {
         return col;
     }
 
-    private void batch(DataOutputStream out, ForkJoinPool pool, LevelChunk[] cols, int x, int y,
-                       int z, long present, long solid) throws Exception {
-        snapshot.newFaces.clear();
-        var jobs = new ArrayList<Callable<Void>>();
-        for (long bits = solid; bits != 0; bits &= bits - 1) {
-            int slot = Long.numberOfTrailingZeros(bits);
-            var pos = SectionPos.of(x + (slot & 3), y + (slot >> 4), z + ((slot >> 2) & 3));
-            jobs.add(() -> {
-                snapshot.capture(cols, slot, min, max, pos, biomes, radius, leaves);
-                return null;
-            });
-        }
-        for (var job : pool.invokeAll(jobs))
-            job.get();
+    private void batch(DataOutputStream out, LevelChunk[] cols, int x, int y, int z, long present,
+                       long solid) throws Exception {
         out.writeInt(1);
         out.writeInt(x >> 2);
         out.writeInt(y >> 2);
@@ -278,13 +264,9 @@ final class SectionExport {
         packet.integer(0);
         packet.integer(0);
         packet.integer(0);
-        append(snapshot.newFaces);
-        for (long bits = present & ~solid; bits != 0; bits &= bits - 1) {
-            packet.integer(Long.numberOfTrailingZeros(bits));
-            packet.integer(0);
-        }
-        for (long bits = solid; bits != 0; bits &= bits - 1)
-            packet.append(snapshot.slots[Long.numberOfTrailingZeros(bits)].packet.bytes());
+        packet.integer(0);
+        raw.write(packet, cols, x, y, z, min, max, (radius << 1) | (leaves ? 1 : 0), solid,
+                  present & ~solid);
         writePacket(out);
     }
 }

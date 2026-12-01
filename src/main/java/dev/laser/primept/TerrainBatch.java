@@ -1,24 +1,18 @@
 package dev.laser.primept;
 
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import java.util.ArrayList;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ForkJoinPool;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
-/** 一个会话独占捕获线程池。客户端线程固定 FULL 邻域，同步收齐本轮结果后才向 Rust 交接。 */
+/** 客户端线程在 FULL 邻域就绪后一次性交接原始调色板及压缩存储。 */
 final class TerrainBatch {
-    private final ForkJoinPool workers =
-        new ForkJoinPool(Runtime.getRuntime().availableProcessors());
-    void close() {
-        workers.close();
+    private final RawSections raw;
+    TerrainBatch(Minecraft mc) {
+        raw = new RawSections(mc, mc.level.getBiomeManager().biomeZoomSeed);
     }
-
     private SectionSnapshot snapshot;
     private GpuTexture texture;
     private GpuTexture itemTexture;
@@ -50,8 +44,6 @@ final class TerrainBatch {
 
     private boolean advance(Minecraft mc, LiveNative gpu, BlockPos player, int settings,
                             boolean reload) throws Throwable {
-        int radius = (settings & 0xff) >> 1;
-        boolean leaves = (settings & 1) != 0;
         var origin = gpu.origin;
         long changes = gpu.plan(player, settings, reload, mc.level.getMinSectionY(),
                                 mc.level.getMaxSectionY(), !reload);
@@ -89,7 +81,6 @@ final class TerrainBatch {
             update.integer(0);
         snapshot.newStates.clear();
         snapshot.newParts.clear();
-        snapshot.newFaces.clear();
         if (reload) {
             snapshot.prepareCatalog();
             if (gpu.physical)
@@ -100,9 +91,7 @@ final class TerrainBatch {
                 gpu.opacity(texture.getWidth(0), texture.getHeight(0), sprites.bytes());
             }
         }
-        var jobs = new ArrayList<Callable<Void>>();
         int min = mc.level.getMinSectionY(), max = mc.level.getMaxSectionY();
-        var biomes = mc.level.getBiomeManager();
         long selected = 0;
         while (changes != 0) {
             int slot = Long.numberOfTrailingZeros(changes);
@@ -114,34 +103,17 @@ final class TerrainBatch {
                 continue;
             }
             selected |= 1L << slot;
-            var pos = SectionPos.of(x + dx, py, z + dz);
-            jobs.add(() -> {
-                snapshot.capture(columns, slot, min, max, pos, biomes, radius, leaves);
-                return null;
-            });
-        }
-        if (jobs.size() == 1)
-            jobs.getFirst().call();
-        else if (!jobs.isEmpty()) {
-            for (var done : workers.invokeAll(jobs))
-                done.get();
         }
         update.integer(snapshot.newStates.size());
         update.append(snapshot.newStates.bytes());
         update.integer(snapshot.newParts.size());
         update.append(snapshot.newParts.bytes());
-        update.integer(snapshot.newFaces.size());
-        update.append(snapshot.newFaces.bytes());
-        while (empty != 0) {
-            update.integer(Long.numberOfTrailingZeros(empty));
+        if (reload)
+            raw.appendCatalog(update);
+        else
             update.integer(0);
-            empty &= empty - 1;
-        }
-        while (selected != 0) {
-            int slot = Long.numberOfTrailingZeros(selected);
-            selected &= selected - 1;
-            update.append(snapshot.slots[slot].packet.bytes());
-        }
+        if ((selected | empty) != 0)
+            raw.write(update, columns, x, y, z, min, max, settings, selected, empty);
         gpu.sections(update.bytes());
         return true;
     }

@@ -223,3 +223,23 @@ pub unsafe extern "C" fn prime_bench_visible(
     app.bench_visible(drain != 0, sample)
         .map_or(-1, |n| n as i32)
 }
+
+/// 在基准会话的当前资源代上校验原版输入。
+/// # Safety
+/// 两段缓冲在调用期间分别可读 len 和 size 字节，宿主独占会话。
+#[cfg(feature = "upload-bench")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_bench_verify_capture(
+    app: &App,
+    packet: *const u8,
+    len: u32,
+    expected: *const u8,
+    size: u32,
+) -> i32 {
+    status(unsafe {
+        app.verify_raw_capture(
+            std::slice::from_raw_parts(packet, len as usize),
+            std::slice::from_raw_parts(expected, size as usize),
+        )
+    })
+}

@@ -14,33 +14,18 @@ import org.spongepowered.asm.mixin.injection.callback.*;
 @Mixin(targets = "dev.laser.primept.TerrainBatch", remap = false)
 abstract class TerrainSource {
     @Unique private UploadBench measurement;
-    @Unique private long workerStart;
+    @Unique private long copyStart;
     @Unique
-    private static final String PARALLEL_CAPTURE =
-        "Ljava/util/concurrent/ForkJoinPool;invokeAll(Ljava/util/Collection;)Ljava/util/List;";
-    @Unique
-    private static final String SINGLE_CAPTURE =
-        "Ljava/util/concurrent/Callable;call()Ljava/lang/Object;";
-
-    @Inject(method = "advance", at =
-                                {
-                                    @At(value = "INVOKE", target = PARALLEL_CAPTURE)
-                                    , @At(value = "INVOKE", target = SINGLE_CAPTURE)
-                                })
-    private void
-    startCapture(CallbackInfoReturnable<Boolean> ci) {
-        workerStart = System.nanoTime();
+    private static final String RAW =
+        "Ldev/laser/primept/RawSections;write(Ldev/laser/primept/TerrainPacket;[Lnet/minecraft/"
+        + "world/level/chunk/LevelChunk;IIIIIIJJ)V";
+    @Inject(method = "advance", at = @At(value = "INVOKE", target = RAW))
+    private void startCapture(CallbackInfoReturnable<Boolean> ci) {
+        copyStart = System.nanoTime();
     }
-
-    @Inject(method = "advance",
-            at =
-            {
-                @At(value = "INVOKE", target = PARALLEL_CAPTURE, shift = At.Shift.AFTER)
-                , @At(value = "INVOKE", target = SINGLE_CAPTURE, shift = At.Shift.AFTER)
-            })
-    private void
-    stopCapture(CallbackInfoReturnable<Boolean> ci) {
-        measurement.recordWorkers(System.nanoTime() - workerStart);
+    @Inject(method = "advance", at = @At(value = "INVOKE", target = RAW, shift = At.Shift.AFTER))
+    private void stopCapture(CallbackInfoReturnable<Boolean> ci) {
+        measurement.recordCopy(System.nanoTime() - copyStart);
     }
 
     @Inject(method = "update", at = @At("HEAD"))

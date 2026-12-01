@@ -1,4 +1,12 @@
 accessWidener v2 official
+
+accessible method net/minecraft/world/level/biome/Biome getBaseGrassColor ()I
+accessible field net/minecraft/world/level/biome/BiomeManager biomeZoomSeed J
+accessible field net/minecraft/world/level/levelgen/synth/GradientNoise perms [B
+accessible field net/minecraft/world/level/levelgen/synth/GradientNoise offsetX D
+accessible field net/minecraft/world/level/levelgen/synth/GradientNoise offsetY D
+accessible class net/minecraft/world/level/chunk/PalettedContainer$Data
+accessible field net/minecraft/world/level/chunk/PalettedContainer data Lnet/minecraft/world/level/chunk/PalettedContainer$Data;
 accessible field net/minecraft/client/renderer/texture/TextureAtlas sprites Ljava/util/List;
 accessible field net/minecraft/client/renderer/texture/SpriteContents byMipLevel [Lcom/mojang/blaze3d/platform/NativeImage;
 accessible field net/minecraft/client/renderer/block/dispatch/SingleVariant model Lnet/minecraft/client/renderer/block/dispatch/BlockStateModelPart;

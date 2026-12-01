@@ -1,4 +1,7 @@
 //! 消费一次性捕获的 section 与邻域状态。原版模型部件、状态对遮挡规则和图集按资源世代共享。
+mod biome;
+mod face_rules;
+mod raw;
 mod section_file;
 pub use section_file::{SectionExporter, section_path};
 mod export;
@@ -28,6 +31,9 @@ impl<'a> Reader<'a> {
     }
     fn word(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn double(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
     fn float(&mut self) -> Result<f32> {
         Ok(f32::from_bits(self.word()?))
@@ -247,6 +253,7 @@ impl Drop for MeshWorkers {
 }
 #[derive(Default)]
 pub struct Terrain {
+    raw_catalog: Option<raw::Catalog>,
     rules: rectangle::Rules,
     opacity_enabled: bool,
     use_pbr: bool,
@@ -385,6 +392,7 @@ impl Terrain {
             self.states.clear();
             self.parts.clear();
             self.faces.clear();
+            self.raw_catalog = None;
         }
         let mut states = r.sub()?;
         let mut changed = Vec::new();
@@ -438,7 +446,15 @@ impl Terrain {
             block.rules = self.rules.prepare(&block.model, &self.parts);
         }
         let mut faces = r.sub()?;
-        self.read_faces(&mut faces)?;
+        if width != 0 && faces.0.starts_with(&u32::MAX.to_le_bytes()) {
+            faces.word()?;
+            self.raw_catalog = Some(raw::Catalog::read(&mut faces, &self.states)?);
+            if !faces.0.is_empty() {
+                return Err("invalid raw catalog trailer");
+            }
+        } else {
+            self.read_faces(&mut faces)?;
+        }
         Ok(r.0)
     }
     fn read_faces(&mut self, faces: &mut Reader<'_>) -> Result<()> {
@@ -467,6 +483,9 @@ impl Terrain {
         batch: &mut VirtualSection,
         mut mask: u64,
     ) -> Result<()> {
+        if let Some(raw) = bytes.strip_prefix(&u32::MAX.to_le_bytes()) {
+            return self.build_raw(raw, batch, mask);
+        }
         let mut r = Reader(bytes);
         let mut sections = Vec::new();
         while !r.0.is_empty() {
@@ -488,7 +507,7 @@ impl Terrain {
         let parallel = sections.iter().filter(|(_, s)| s.is_some()).take(2).count() == 2;
         let build = |(slot, snapshot): (usize, Option<Snapshot>)| -> Result<_> {
             let mesh = match snapshot {
-                Some(snapshot) => self.section(snapshot, slot)?,
+                Some(snapshot) => self.section(snapshot, slot, None)?,
                 None => Mesh::default(),
             };
             Ok((slot, mesh))
@@ -520,7 +539,12 @@ impl Terrain {
         Ok(neighbors)
     }
 
-    fn section(&self, snapshot: Snapshot, slot: usize) -> Result<Mesh> {
+    fn section(
+        &self,
+        snapshot: Snapshot,
+        slot: usize,
+        raw_faces: Option<&face_rules::Rules>,
+    ) -> Result<Mesh> {
         let Snapshot {
             cutout_leaves,
             absolute,
@@ -596,7 +620,11 @@ impl Terrain {
                     *entry = (
                         id,
                         other,
-                        *self.faces.get(&(id, other)).ok_or("missing face rule")?,
+                        if let Some(rules) = raw_faces {
+                            rules.mask(id, other, cutout_leaves)?
+                        } else {
+                            *self.faces.get(&(id, other)).ok_or("missing face rule")?
+                        },
                     );
                 }
                 mask |= entry.2 & (1 << face);

@@ -40,12 +40,15 @@ def run(args):
         gradle = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
         cmd = [str(gradle), "--console=plain", "runClient",
                f"-PuploadBenchDir={game}", f"-PbenchSeed={args.seed}"]
+        if args.verify_capture:
+            cmd.append("-PverifyCapture=true")
         log = game / "launch.log"
         with log.open("wb") as stream:
             process = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
         messages = log.read_text(encoding="utf8", errors="replace")
-        if process.returncode or not (game / "upload.tsv").is_file():
-            errors = [s for s in messages.splitlines() if re.search(r'Exception|ERROR|Caused by', s)]
+        if (process.returncode or not (game / "upload.tsv").is_file() or
+                (args.verify_capture and "Verified raw capture cases=5" not in messages)):
+            errors = [s for s in messages.splitlines() if re.search(r'Exception|ERROR|Caused by|mismatch|prime_pt:', s)]
             raise RuntimeError("\n".join(errors[-25:] + messages.splitlines()[-20:]))
         lines = (game / "upload.tsv").read_text().splitlines()
         info = {k: int(v) for k, v in next(csv.DictReader(lines[:2], delimiter="\t")).items()}
@@ -64,11 +67,15 @@ def run(args):
             "final_fence_ms": info["drain_ns"] / 1e6,
             "interval_ms": distribution([f["gap_ns"] for f in frames]),
             "host_upload_ms": distribution([f["host_upload_ns"] for f in frames]),
+            "capture_verified": args.verify_capture,
+            "first_capture_ms": frames[0]["capture_ns"] / 1e6,
+            "later_capture_ms": distribution([f["capture_ns"] for f in frames[1:]]) if len(frames) > 1 else None,
             "capture_ms": distribution([f["capture_ns"] for f in frames]),
             "native_frame_ms": distribution([f["native_frame_ns"] for f in frames]),
             "stages_ms": {name: distribution([f[name + "_ns"] for f in frames])
                           for name in ("mesh_peak", "merge_peak", "assemble_peak", "material_peak", "batch", "fence_wait",
-                                       "decode_peak", "route_peak", "encode_peak", "concat_peak", "capture_workers")},
+                                       "decode_peak", "route_peak", "encode_peak", "concat_peak", "raw_copy")},
+            "capture_packet_bytes": sum(f["packet_bytes"] for f in frames),
             "geometry": {k: sum(f[k] for f in frames) for k in ("quads", "groups", "attribute_bytes")},
             "frames": frames,
         }
@@ -78,6 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--world", type=Path, default=ROOT / "run/saves/New World",
                         help="只读的 26.3 主世界宿主，仅读取世界配置")
+    parser.add_argument("--verify-capture", action="store_true", help="计时后用原版方块、颜色和遮挡规则对照原生解码")
     parser.add_argument("--seed", type=int, default=227)
     parser.add_argument("--budget", type=int, choices=range(1, 65), default=2)
     parser.add_argument("--output", required=True, type=Path)

@@ -54,6 +54,16 @@ final class TerrainPacket {
         data.asIntBuffer().put(words);
         data.position(data.position() + bytes);
     }
+    void longs(long[] values) {
+        int bytes = Math.multiplyExact(values.length, Long.BYTES);
+        reserve(bytes);
+        data.asLongBuffer().put(values);
+        data.position(data.position() + bytes);
+    }
+    void longWord(long bits) {
+        reserve(Long.BYTES);
+        data.putLong(bits);
+    }
     void coordinate(double v) {
         reserve(8);
         data.putDouble(v);

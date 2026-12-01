@@ -36,6 +36,10 @@ abstract class NativeFrame implements UploadBench.Owner {
         measurement.request(origin.getInt(0), origin.getInt(4), origin.getInt(8),
                             result.getReturnValueJ());
     }
+    @Inject(method = "sections", at = @At("HEAD"))
+    private void countPacket(ByteBuffer packet, CallbackInfo ci) {
+        measurement.recordPacket(packet.remaining());
+    }
     @Inject(method = "frame", at = @At("HEAD"))
     private void begin(CallbackInfoReturnable<Boolean> result) {
         camera.putDouble(0, 128.).putDouble(8, 128.).putDouble(16, 272.);

@@ -182,7 +182,7 @@ public final class ClientSession {
                 if (rr && !device.vkDevice().getCapabilities().VK_NVX_binary_import)
                     throw new IllegalStateException("DLSS RR is unavailable on the host device");
                 gpu = new LiveNative(device, OPTION.get() == Mode.VANILLA_RT, omm, ser, rr);
-                batch = new TerrainBatch();
+                batch = new TerrainBatch(mc);
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
             batch.update(mc, gpu, mc.player.blockPosition(), 0);
@@ -237,8 +237,6 @@ public final class ClientSession {
     public static synchronized void reset() {
         var previous = gpu;
         gpu = null;
-        if (batch != null)
-            batch.close();
         batch = null;
         dynamic = null;
 

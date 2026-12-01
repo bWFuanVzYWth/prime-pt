@@ -14,6 +14,12 @@ pub struct App {
 }
 
 impl App {
+    /// 用真实游戏提供的逐项真值核对原始区块的原生解码。
+    #[cfg(feature = "upload-bench")]
+    pub fn verify_raw_capture(&self, packet: &[u8], expected: &[u8]) -> Result<()> {
+        Ok(self.world.catalog.verify_raw(packet, expected)?)
+    }
+
     /// 基准启动时固定 4³ 个虚拟区块，后续请求、捕获和发布沿正常路径执行。
     #[cfg(feature = "upload-bench")]
     pub fn set_bench_domain(&mut self, low: [i32; 3]) -> Result<()> {

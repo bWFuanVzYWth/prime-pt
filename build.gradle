@@ -76,6 +76,7 @@ loom {
             runDir benchDir.isPresent() ? benchDir.get().absolutePath : (exportSave.isPresent() ? exportGame.absolutePath : 'run')
             if (benchDir.isPresent()) {
                 vmArgs "-Dprimept.benchSeed=${providers.gradleProperty('benchSeed').getOrElse('227')}", '-Xmx4G'
+                if (providers.gradleProperty('verifyCapture').isPresent()) vmArgs '-Dprimept.verifyCapture=true'
                 programArgs '--quickPlaySingleplayer', 'host', '--gameDir', benchDir.get().absolutePath
             }
             vmArgs '--enable-native-access=ALL-UNNAMED'
