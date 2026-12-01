@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use terrain::{SectionCache, Terrain, VirtualSection};
+use terrain::{ExportResources, SectionCache, Terrain, VirtualSection};
 fn word(input: &mut impl Read) -> io::Result<i32> {
     let mut bytes = [0; 4];
     input.read_exact(&mut bytes)?;
@@ -36,19 +36,26 @@ fn main() -> io::Result<()> {
         .map_err(io::Error::other)?;
     let mut resource_file = tempfile::NamedTempFile::new_in(&root)?;
     resource_file.write_all(&catalog)?;
+    let mut resources = ExportResources {
+        catalog_hash: SectionCache::digest(&catalog),
+        rgba: packet(&mut input)?,
+        presets: packet(&mut input)?,
+        sections: Vec::new(),
+    };
     drop(catalog);
     while word(&mut input)? != 0 {
         let coord = [word(&mut input)?, word(&mut input)?, word(&mut input)?];
         let mut mask = [0; 8];
         input.read_exact(&mut mask)?;
-        cache.capture(
+        let key = cache.export(
             &mut terrain,
             coord,
             &packet(&mut input)?,
             u64::from_be_bytes(mask),
-            true,
         )?;
+        resources.sections.push((coord, key));
     }
     resource_file.persist(root.join("catalog.bin"))?;
+    resources.save(&root)?;
     Ok(())
 }

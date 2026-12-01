@@ -10,6 +10,33 @@ import surface;
 
 namespace lighting {
 static const float FAR_DISTANCE = 1e6;
+#if ACCUMULATE
+public struct PathSampler {
+    public sampling::CyclesPure sobol;
+    public sampling::Pcg4dSampler pcg;
+    public bool independent;
+    public __init(uint2 pixel, uint frame, uint seed, uint group) {
+        independent = group == 0;
+        if (independent) {
+            pcg = sampling::pcg4d_sampler(pixel, uint2(frame, 0), seed);
+        } else {
+            sobol = sampling::CyclesPure(pixel, frame, seed, group);
+        }
+    }
+    public func sample_1d(uint domain) -> float {
+        if (independent)
+            return pcg.sample_1d(domain & 7, domain >> 3);
+        return sobol.sample_1d(domain);
+    }
+    public func sample_2d(uint domain) -> float2 {
+        if (independent)
+            return pcg.sample_2d(domain & 7, domain >> 3);
+        return sobol.sample_2d(domain);
+    }
+};
+#else
+public typealias PathSampler = sampling::CyclesPure;
+#endif
 public static const uint SUN = 0xffffffffu;
 static const uint LIGHT_SELECT = 1, LIGHT_AREA = 4;
 
@@ -58,12 +85,12 @@ public func emission_weight(pt::SurfacePoint hit, float area, uint quad, uint in
     return power_weight(bsdf_over_local * cosine * area, choice * r2);
 }
 
-public func sample(pt::SurfacePoint from, float3 sun, float local_p, sampling::CyclesPure rng,
-                   uint domain, out LightSample light, out float3 wi, out float3 origin) -> float {
+public func sample(pt::SurfacePoint from, float3 sun, float local_p, PathSampler rng, uint domain,
+                   out LightSample light, out float3 wi, out float3 origin) -> float {
     light = {};
     wi = 0.;
     origin = 0.;
-    let u = rng.sample_1d(domain | LIGHT_SELECT);
+    let u = local_p > 0. ? rng.sample_1d(domain | LIGHT_SELECT) : 0.;
     if (u >= local_p) {
         if (sun.y <= 0.)
             return 0.;

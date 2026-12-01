@@ -12,5 +12,24 @@ pub struct Params {
     pub energy_lut: u64,
     pub atlas_ticks: [u32; 2],
     pub has_materials: u32,
+    pub roulette_start: u32,
+    pub seed: u32,
+    pub sample_group: u32,
+    pub history_read: u64,
+    pub previous_camera: mc_rt_surface::Camera,
+    pub history_write: u64,
+    pub use_history: u32,
+    pub same_camera: u32,
+    pub history_frames: u32,
     pub padding: u32,
+}
+
+/// 离屏线性累积使用同一条追踪路径及命中程序，仅替换 raygen 的输出格式。
+pub fn accumulated_raygen(omm: bool, ser: bool) -> &'static [u8] {
+    match (omm, ser) {
+        (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_hdr.spv")),
+        (false, true) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_ser_hdr.spv")),
+        (true, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_hdr.spv")),
+        (true, true) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_ser_hdr.spv")),
+    }
 }

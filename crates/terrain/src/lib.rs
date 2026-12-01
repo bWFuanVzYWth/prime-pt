@@ -1,6 +1,8 @@
 //! 消费一次性捕获的 section 与邻域状态。原版模型部件、状态对遮挡规则和图集按资源世代共享。
 mod cache;
-pub use cache::SectionCache;
+pub use cache::{SectionCache, section_path};
+mod export;
+pub use export::ExportResources;
 mod fluid;
 mod rectangle;
 pub use rectangle::RectanglePacker;
@@ -293,13 +295,31 @@ impl Terrain {
     pub fn untinted_quads(
         &self,
         id: u32,
-    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2], u8)>> {
+        atlas: Option<&mers::Atlas>,
+    ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2], u8)> + Clone> {
         let part = self
             .parts
             .get(id as usize)
             .filter(|p| p.untinted)
             .ok_or("invalid untinted part")?;
-        Ok(part.quads.iter().enumerate().map(|(i, q)| {
+        Ok(part.quads.iter().enumerate().map(move |(i, q)| {
+            if self.use_pbr {
+                let mask = atlas.map_or(0, |atlas| {
+                    atlas.quad_features(q.points.map(|p| [p[3], p[4]]))
+                });
+                let dielectric = mask & mers::features::DIELECTRIC != 0;
+                if q.flags & 16 != 0 || dielectric && mask & mers::features::NON_DIELECTRIC == 0 {
+                    return (
+                        &q.points,
+                        (q.flags & !3) | 16,
+                        [mc_opacity::OPAQUE; 2],
+                        q.emission,
+                    );
+                }
+                if dielectric {
+                    return (&q.points, q.flags, [mc_opacity::UNKNOWN; 2], q.emission);
+                }
+            }
             let (flags, indices) =
                 opacity::surface_coverage(q.flags, part.raw_opacity.get(i).copied());
             (&q.points, flags, indices, q.emission)

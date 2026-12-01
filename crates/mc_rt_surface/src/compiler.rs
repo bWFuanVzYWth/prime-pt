@@ -11,6 +11,15 @@ pub fn compile() -> shader_build::Result<()> {
 }
 /// 为指定渲染入口编译独立的四阶段管线，并跟踪导入的引擎模块。
 pub fn compile_program(source: &str, modules: &[(&str, &str)]) -> shader_build::Result<()> {
+    compile_ray_programs(source, modules, false)
+}
+
+/// 编译标准光追程序，并按需为同一积分器附加浮点累积输出。
+pub fn compile_ray_programs(
+    source: &str,
+    modules: &[(&str, &str)],
+    accumulate: bool,
+) -> shader_build::Result<()> {
     let compiled: Vec<_> = modules
         .iter()
         .copied()
@@ -33,7 +42,7 @@ pub fn compile_program(source: &str, modules: &[(&str, &str)]) -> shader_build::
         println!("cargo:rustc-cfg=shader_debug_info");
     }
     println!("cargo:rerun-if-changed={SHADER_DIR}");
-    let compile = |entry: &str, stage, suffix, options: &[&str]| {
+    let compile = |entry: &str, stage, suffix: &str, options: &[&str]| {
         shader_build::compile_entry(
             &out,
             source,
@@ -54,14 +63,21 @@ pub fn compile_program(source: &str, modules: &[(&str, &str)]) -> shader_build::
             ));
         }
         compile("any_hit_main", "anyhit", suffix, &options)?;
-        compile("raygen_main", "raygeneration", suffix, &options)?;
+
         let mut ser = options.clone();
         ser.extend([
             "-DMATERIAL_SER=1",
             "-capability",
             "spvShaderInvocationReorderEXT",
         ]);
-        compile("raygen_main", "raygeneration", ser_suffix, &ser)?;
+        for (name, flags) in [(suffix, &options), (ser_suffix, &ser)] {
+            compile("raygen_main", "raygeneration", name, flags)?;
+            if accumulate {
+                let mut hdr = flags.clone();
+                hdr.push("-DACCUMULATE=1");
+                compile("raygen_main", "raygeneration", &format!("{name}_hdr"), &hdr)?;
+            }
+        }
     }
     Ok(())
 }

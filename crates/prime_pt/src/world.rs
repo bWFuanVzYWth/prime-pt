@@ -242,7 +242,8 @@ impl World {
                 [i32::MIN.into(), low, i32::MIN.into()],
                 [i32::MAX.into(), high, i32::MAX.into()],
             )?;
-            self.renderer.clear_geometry()?;
+            self.renderer
+                .clear_geometry(prime_renderer::GlobalReset::SceneDomainReplaced)?;
             self.static_count = 0;
             self.static_generation = self.static_generation.wrapping_add(1);
             self.regions = State::try_new(

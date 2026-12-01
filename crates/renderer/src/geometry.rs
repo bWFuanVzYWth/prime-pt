@@ -12,6 +12,21 @@ pub(super) const TRANSLUCENT: u32 = 1 << 28;
 
 type Quad = [[f32; 3]; 4];
 
+impl Renderer {
+    fn alpha_test_mask(self) -> u32 {
+        match self {
+            Self::RealtimePt => CUTOUT,
+            Self::VanillaRt => CUTOUT | TRANSLUCENT,
+        }
+    }
+
+    /// 全段无需软件裁背或 alpha 判定时，Vulkan 可直接接受交点，仍由 closest-hit 计算折射。
+    pub fn opaque_quads(self, flags: &[u32]) -> bool {
+        let mask = self.alpha_test_mask() | SINGLE_SIDED;
+        flags.iter().all(|f| f & mask == 0)
+    }
+}
+
 /// 按实际两个三角形的面积建立发光面目录，保持与局部 BLAS 相同的面编号。
 pub fn quad_lights(points: &[Quad], emission: &[f32], flags: &[u32]) -> Vec<LightQuad> {
     points
@@ -42,6 +57,8 @@ struct Face {
     index: usize,
     key: DecodeKey,
     single: bool,
+    dielectric: bool,
+    mixed: bool,
     rule_len: usize,
 }
 
@@ -96,10 +113,14 @@ fn visit_faces(
         } else {
             key
         };
+        let dielectric = flags & TRANSLUCENT != 0 || mask & mers::features::DIELECTRIC != 0;
+        let mixed = flags & TRANSLUCENT == 0 && mask & mers::features::NON_DIELECTRIC != 0;
         visit(Face {
             index,
             key,
             single: cull_back && flags & SINGLE_SIDED != 0,
+            dielectric,
+            mixed,
             rule_len,
         });
     }
@@ -132,15 +153,16 @@ struct Mesh {
 }
 
 // 实例裁背只适用于全单面的 section。混合 section 的单面候选须交给 any-hit。
-fn static_opacity_indices(flags: &[u32], hardware_cull: bool, indices: &mut Vec<u32>) {
-    let needs_shader =
-        |f: u32| f & (CUTOUT | TRANSLUCENT) != 0 || (!hardware_cull && f & SINGLE_SIDED != 0);
+fn static_opacity_indices(
+    mode: Renderer,
+    flags: &[u32],
+    hardware_cull: bool,
+    indices: &mut Vec<u32>,
+) {
+    let alpha = mode.alpha_test_mask();
+    let needs_shader = |f: u32| f & alpha != 0 || (!hardware_cull && f & SINGLE_SIDED != 0);
     if indices.is_empty() {
-        if flags.iter().all(|&f| needs_shader(f))
-            || flags
-                .iter()
-                .all(|&f| f & (CUTOUT | TRANSLUCENT | SINGLE_SIDED) == 0)
-        {
+        if flags.iter().all(|&f| needs_shader(f)) || mode.opaque_quads(flags) {
             return;
         }
         indices.reserve(2 * flags.len());
@@ -167,7 +189,7 @@ fn static_opacity_indices(flags: &[u32], hardware_cull: bool, indices: &mut Vec<
 }
 
 // 同一加权 UV 规则的叶节点由同一 sprite 生成。首个叶子的中心位于该 sprite 内。
-fn tile_emission(atlas: &mers::Atlas, mut node: &[u32]) -> f32 {
+fn tile_pixel(mut node: &[u32]) -> [u32; 2] {
     while node[0] != 0 {
         node = if node[0] == 2 {
             &node[1..]
@@ -175,13 +197,24 @@ fn tile_emission(atlas: &mers::Atlas, mut node: &[u32]) -> f32 {
             &node[node[3] as usize..]
         };
     }
-    let pixel = if node[1] & 2 != 0 {
+    if node[1] & 2 != 0 {
         let (a, b) = (node[2], node[3]);
         [((a & 65535) + (b & 65535)) / 2, ((a >> 16) + (b >> 16)) / 2]
     } else {
         [node[2], node[3]]
-    };
-    atlas.block_emission(pixel)
+    }
+}
+fn tile_emission(atlas: &mers::Atlas, node: &[u32]) -> f32 {
+    atlas.block_emission(tile_pixel(node))
+}
+fn quad_pixel(size: [u32; 2], uv: &[u32]) -> [u32; 2] {
+    std::array::from_fn(|axis| {
+        let mean = (0..4)
+            .map(|i| f32::from_bits(uv[2 * i + axis]))
+            .sum::<f32>()
+            * 0.25;
+        (mean * size[axis] as f32) as u32
+    })
 }
 
 impl Mesh {
@@ -204,15 +237,7 @@ impl Mesh {
                     let uv = &records[8 * i..8 * i + 8];
                     let flags = self.words[1 + i];
                     let emitted = if flags & TILED == 0 {
-                        let size = atlas.block_size();
-                        let pixel = std::array::from_fn(|axis| {
-                            let mean = (0..4)
-                                .map(|j| f32::from_bits(uv[2 * j + axis]))
-                                .sum::<f32>()
-                                * 0.25;
-                            (mean * size[axis] as f32) as u32
-                        });
-                        atlas.block_emission(pixel)
+                        atlas.block_emission(quad_pixel(atlas.block_size(), uv))
                     } else {
                         let node = &rules[uv[0] as usize..];
                         if flags & OVERLAY != 0 {
@@ -320,9 +345,10 @@ impl Mesh {
         mode: Renderer,
         has_micromaps: bool,
         hardware_cull: bool,
-        face: &Face,
+        group: &[Face],
         atlas: Option<&mers::Atlas>,
     ) -> Result<PackedGroup> {
+        let face = &group[0];
         let n = self.positions.len();
         let lights = if mode == Renderer::RealtimePt && face.key.may_emit() {
             self.lights(atlas.filter(|_| face.key.may_emit_from_preset()))
@@ -331,9 +357,13 @@ impl Mesh {
         };
         let flags = &self.words[1..=n];
         let mut coverage = uniform_coverage(flags);
+        // 第 23 位通知 any-hit 遮罩或背面可能实际命中介质。普通叶片直接按 alpha 裁切。
+        if atlas.is_none() || group.iter().any(|f| f.dielectric && f.mixed) {
+            coverage |= 1 << 23;
+        }
         let opaque = mode.opaque_quads(flags);
         if has_micromaps {
-            static_opacity_indices(flags, hardware_cull, &mut self.indices);
+            static_opacity_indices(mode, flags, hardware_cull, &mut self.indices);
         }
         let words = if face.key.fixed_rectangle() {
             let direct_atlas =
@@ -465,8 +495,8 @@ pub(super) fn build_static_quads_with_presets(
     keys: &[DecodeKey],
     atlas: Option<&mers::Atlas>,
     positions: Vec<Quad>,
-    attributes: Vec<u32>,
-    indices: Vec<u32>,
+    mut attributes: Vec<u32>,
+    mut indices: Vec<u32>,
     emission: Vec<f32>,
 ) -> Result<Option<RayGeometry>> {
     let n = positions.len();
@@ -501,6 +531,27 @@ pub(super) fn build_static_quads_with_presets(
             }
         }
     }
+    if mode == Renderer::RealtimePt {
+        for face in faces.iter_mut().filter(|f| f.dielectric) {
+            let flags = &mut attributes[1 + face.index];
+            face.single = false;
+            let maps = indices.get_mut(2 * face.index..2 * face.index + 2);
+            if face.mixed {
+                // 已烘焙的 alpha 微图可能剔除透明玻璃，混合面必须按可见纹素判定。
+                if let Some(maps) = maps {
+                    if maps.iter().any(|&v| v != mc_opacity::OPAQUE) {
+                        *flags |= CUTOUT;
+                    }
+                    maps.fill(mc_opacity::UNKNOWN);
+                }
+            } else {
+                *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
+                if let Some(maps) = maps {
+                    maps.fill(mc_opacity::OPAQUE);
+                }
+            }
+        }
+    }
     let hardware_cull = faces.iter().all(|f| f.single);
     faces.sort_by_key(|f| f.key);
     let mesh = Mesh {
@@ -520,7 +571,7 @@ pub(super) fn build_static_quads_with_presets(
         let face = &faces[0];
         groups.push((
             record(face)?,
-            mesh.prepare(mode, mapped, hardware_cull, face, atlas)?,
+            mesh.prepare(mode, mapped, hardware_cull, &faces, atlas)?,
         ));
     } else {
         for group in faces.chunk_by(|a, b| a.key == b.key) {
@@ -528,7 +579,7 @@ pub(super) fn build_static_quads_with_presets(
             groups.push((
                 record(face)?,
                 mesh.select(group)
-                    .prepare(mode, mapped, hardware_cull, face, atlas)?,
+                    .prepare(mode, mapped, hardware_cull, group, atlas)?,
             ));
         }
     }
@@ -556,16 +607,29 @@ mod tests {
         use mc_opacity::{OPAQUE, TRANSPARENT, UNKNOWN};
         let mut indices = vec![UNKNOWN, 7, TRANSPARENT, OPAQUE, UNKNOWN, UNKNOWN];
         static_opacity_indices(
+            Renderer::VanillaRt,
             &[SINGLE_SIDED, SINGLE_SIDED, SINGLE_SIDED | TRANSLUCENT],
             true,
             &mut indices,
         );
         assert_eq!(indices, [OPAQUE, 7, TRANSPARENT, OPAQUE, UNKNOWN, UNKNOWN]);
         indices.clear();
-        static_opacity_indices(&[0, CUTOUT], false, &mut indices);
+        assert!(Renderer::RealtimePt.opaque_quads(&[TRANSLUCENT]));
+        assert!(!Renderer::VanillaRt.opaque_quads(&[TRANSLUCENT]));
+        static_opacity_indices(
+            Renderer::RealtimePt,
+            &[TRANSLUCENT, CUTOUT],
+            false,
+            &mut indices,
+        );
         assert_eq!(indices, [OPAQUE, OPAQUE, UNKNOWN, UNKNOWN]);
         indices[0] = UNKNOWN;
-        static_opacity_indices(&[0, CUTOUT], false, &mut indices);
+        static_opacity_indices(
+            Renderer::RealtimePt,
+            &[TRANSLUCENT, CUTOUT],
+            false,
+            &mut indices,
+        );
         assert_eq!(indices, [OPAQUE, OPAQUE, UNKNOWN, UNKNOWN]);
     }
 
@@ -574,6 +638,7 @@ mod tests {
         use mc_opacity::{OPAQUE, TRANSPARENT, UNKNOWN};
         let mut indices = vec![OPAQUE, UNKNOWN, TRANSPARENT, 7, UNKNOWN, OPAQUE];
         static_opacity_indices(
+            Renderer::RealtimePt,
             &[SINGLE_SIDED, SINGLE_SIDED | CUTOUT, 0],
             false,
             &mut indices,

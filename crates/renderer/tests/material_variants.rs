@@ -172,10 +172,12 @@ fn reachable_material_union_matches_the_selected_texel() -> Result<()> {
     }
     packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
     let atlas = mers::material_resources(&packet)?;
-    let render = |tiled| -> Result<Vec<u8>> {
+    let render = |tiled, glass_alpha| -> Result<Vec<u8>> {
+        let mut scene = scene(tiled);
+        scene.atlas[4 * 4 + 3] = glass_alpha;
         prime_renderer::replay_with_presets(
             Renderer::RealtimePt,
-            scene(tiled),
+            scene,
             WIDTH,
             true,
             &out,
@@ -188,10 +190,13 @@ fn reachable_material_union_matches_the_selected_texel() -> Result<()> {
         )?;
         Ok(fs::read(out.join("path-trace.png"))?)
     };
-    assert!(
-        render(false)? == render(true)?,
-        "material specialization changed the selected texel's response"
-    );
+    for alpha in [255, 0] {
+        // 混合段中，透过镂空贴层命中玻璃时，其自身 alpha 为零也须保留界面。
+        assert!(
+            render(false, alpha)? == render(true, alpha)?,
+            "material specialization changed the selected texel's response with glass alpha {alpha}"
+        );
+    }
     Ok(())
 }
 
@@ -380,4 +385,47 @@ fn mixed_sided_section_preserves_cutout_from_both_sides() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Result<()> {
+    use prime_renderer::{OffscreenPt, SequenceOptions};
+    use std::num::NonZeroU32;
+    let atlas = mers::material_resources(bytemuck::cast_slice(&[8u32, 1, 0, 1, 1, 0]))?;
+    let mut session = OffscreenPt::new(scene(false), &atlas, true)?;
+    let two = NonZeroU32::new(2).unwrap();
+    let mut options = SequenceOptions::default();
+    session.render_frames(options, two)?;
+    let ordinary = session.read_display()?;
+    options.reproject = true;
+    session.render_frames(options, two)?;
+    assert_eq!(session.read_display()?, ordinary);
+    // 平面上一个方块正好占 16 像素。终点左侧新露出的条带不应读到旧颜色。
+    options.strafe_blocks = 1.;
+    session.render_frames(options, two)?;
+    let hdr = session.read_hdr()?;
+    for (i, pixel) in hdr.chunks_exact(16).enumerate() {
+        let weight = f32::from_ne_bytes(pixel[12..16].try_into()?);
+        let expected = if i % (WIDTH as usize) < 16 { 1. } else { 2. };
+        assert!(
+            (weight - expected).abs() < 1e-4,
+            "pixel {i} weight {weight}, expected {expected}"
+        );
+    }
+    assert_eq!(session.frame_history().accepted_frames(), 2);
+    session.invalidate_history(prime_renderer::GlobalReset::ExplicitRequested);
+    assert_eq!(session.frame_history().accepted_frames(), 0);
+    assert_eq!(
+        session.frame_history().last_reset(),
+        Some(prime_renderer::GlobalReset::ExplicitRequested)
+    );
+    session.render_frames(options, NonZeroU32::MIN)?;
+    assert!(
+        session
+            .read_hdr()?
+            .chunks_exact(16)
+            .all(|p| p[12..16] == 1f32.to_ne_bytes())
+    );
+    session.close()
 }

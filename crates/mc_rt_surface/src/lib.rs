@@ -1,7 +1,7 @@
 //! Minecraft RT 共用的相机基向量、表面采样与着色器构建入口。
 mod material_key;
 pub use material_key::{DecodeKey, UvRule};
-/// 顺序为原点、前、右、上；后两项包含投影缩放。
+/// 顺序为原点、前、右、上；后两项包含投影缩放。原点 w 为初始介质标志（0 空气，1 水）。
 pub type Camera = [[f32; 4]; 4];
 
 /// 导出调用方 crate 已编译的 SPIR-V 描述，由回放与实时管线共用。
@@ -41,4 +41,4 @@ macro_rules! ray_programs {
 #[cfg(feature = "build")]
 mod compiler;
 #[cfg(feature = "build")]
-pub use compiler::{SHADER_DIR, compile, compile_program};
+pub use compiler::{SHADER_DIR, compile, compile_program, compile_ray_programs};

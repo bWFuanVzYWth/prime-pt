@@ -13,7 +13,8 @@ public static const uint INTERPOLATED = 1u << 7;
 public static const uint SCALED = 1u << 8;
 public static const uint NATIVE_EMISSION = 1u << 9;
 public static const uint STATIC_GEOMETRY = 1u << 10;
-public static const uint ALL = STATIC_GEOMETRY - 1;
+public static const uint DIELECTRIC = 1u << 11;
+public static const uint ALL = (STATIC_GEOMETRY - 1) | DIELECTRIC;
 
 public struct Sample {
     public float4 channels;

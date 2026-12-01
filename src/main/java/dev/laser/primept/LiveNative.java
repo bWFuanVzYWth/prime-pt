@@ -63,7 +63,7 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(24 + 2 * 64 + 9 * 4);
+            camera = buffer(24 + 2 * 64 + 10 * 4);
             origin = buffer(24);
             var mc = net.minecraft.client.Minecraft.getInstance();
             var server = mc.getSingleplayerServer();

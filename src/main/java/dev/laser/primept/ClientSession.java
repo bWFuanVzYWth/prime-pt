@@ -269,6 +269,10 @@ public final class ClientSession {
             } else {
                 camera.putFloat(0).putFloat(0).putFloat(0);
             }
+            camera.putInt(switch (mc.gameRenderer.mainCamera().getFluidInCamera()) {
+                case WATER -> 1;
+                default -> 0;
+            });
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(

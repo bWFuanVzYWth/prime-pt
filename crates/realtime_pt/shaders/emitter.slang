@@ -4,6 +4,7 @@ import color;
 import pt;
 import surface;
 import materials;
+import dielectric;
 import mers;
 
 namespace emitter {
@@ -98,9 +99,9 @@ public func radiance(instance : uint, primitive : uint, bary : float2) -> float3
     let face = load_face(instance, primitive);
     let sampled = MaterialSurface.sample_dynamic(face, instance, primitive, bary);
     let texel = sampled.texel;
-    let opacity = (face.flags & CUTOUT) != 0        ? float(texel.a >= CUTOUT_ALPHA)
-                  : (face.flags & TRANSLUCENT) != 0 ? texel.a
-                                                    : 1.;
+    let opacity = (face.flags & (CUTOUT | TRANSLUCENT)) == CUTOUT && texel.a < CUTOUT_ALPHA
+                      ? float(dielectric::entry_at(sampled) != 0)
+                      : 1.;
     let preset = material_texel<true>(sampled, face.flags);
     return rec2020(texel.rgb) * (gain(face, instance, sampled, preset) * opacity);
 }

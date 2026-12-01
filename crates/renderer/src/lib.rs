@@ -1,11 +1,17 @@
 //! 组装 Minecraft 光追管线与回放输出。
 mod geometry;
+mod history;
+pub use history::{FrameHistory, GlobalReset};
+mod offscreen;
 mod replay;
 pub use geometry::{build_static_quads, quad_lights, static_decode_keys};
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
-pub use replay::{ReplayRegion, ReplayScene, replay, replay_with_presets};
+pub use offscreen::{OffscreenPt, SequenceOptions};
+pub use replay::{
+    RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
+};
 use winit::dpi::PhysicalSize;
 pub type Result<T> = laser_engine::capture::Result<T>;
 
@@ -28,11 +34,6 @@ fn append_pt_attributes(words: &mut Vec<u32>, points: &[[[f32; 3]; 4]], emission
 }
 
 impl Renderer {
-    /// 输入每个 quad 的 RGB8 与标志字。全部无需裁切、裁背和透明覆盖判定时可标记 BLAS 为 opaque。
-    pub fn opaque_quads(self, colors: &[u32]) -> bool {
-        let mask = (3 << 24) | (1 << 28);
-        colors.iter().all(|word| word & mask == 0)
-    }
     /// PT 在 UV 列后为每个 quad 写入四个原始顶点和线性发光强度。空发光列表示全暗。
     pub fn quad_attributes(
         self,
@@ -101,6 +102,15 @@ impl Renderer {
                 energy_lut: 0,
                 atlas_ticks: [0; 2],
                 has_materials: 0,
+                roulette_start: SequenceOptions::default().roulette_start,
+                seed: 0,
+                sample_group: SequenceOptions::default().sample_group,
+                history_read: 0,
+                previous_camera: camera,
+                history_write: 0,
+                use_history: 0,
+                same_camera: 0,
+                history_frames: 0,
                 padding: 0,
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
@@ -142,6 +152,7 @@ pub struct CameraSnapshot {
     projection: [f32; 16],
     face_light: [f32; 6],
     sun: [f32; 3],
+    underwater: u32,
 }
 
 impl CameraSnapshot {
@@ -155,7 +166,7 @@ impl CameraSnapshot {
             return None;
         }
         Some([
-            position.as_vec3().extend(0.).to_array(),
+            position.as_vec3().extend(self.underwater as f32).to_array(),
             (-basis.z_axis).to_array(),
             (right * basis.x_axis).to_array(),
             (up * basis.y_axis).to_array(),
@@ -187,6 +198,7 @@ pub fn upload_opacity(dispatch: &mut RayDispatch, maps: &[mc_opacity::Map]) -> R
 pub struct LiveRenderer {
     mode: Renderer,
     frame: u32,
+    history: FrameHistory,
     host: Option<BorrowedDevice>,
     dispatch: Option<RayDispatch>,
     hit_keys: Vec<DecodeKey>,
@@ -218,6 +230,15 @@ impl LiveRenderer {
             ..Default::default()
         }
     }
+    /// 全部时序消费者的唯一失效入口。普通相机运动与局部几何更新保留历史。
+    pub fn invalidate_history(&mut self, reason: GlobalReset) {
+        self.history.invalidate(reason);
+    }
+    /// 当前帧录制前可供时间消费者读取的状态。
+    pub fn frame_history(&self) -> &FrameHistory {
+        &self.history
+    }
+
     /// 当前会话选用的着色管线。
     pub fn mode(&self) -> Renderer {
         self.mode
@@ -257,6 +278,7 @@ impl LiveRenderer {
         self.energy_lut = 0;
         self.presets = None;
         self.dispatch = Some(dispatch);
+        self.invalidate_history(GlobalReset::SceneDomainReplaced);
         eprintln!(
             "Prepared {} closest-hit variants in {:.1} ms",
             keys.len(),
@@ -294,10 +316,11 @@ impl LiveRenderer {
     }
 
     /// 世界或配置重置时撤下旧覆盖。首次接收资源目录前没有 GPU 几何。
-    pub fn clear_geometry(&mut self) -> Result<()> {
+    pub fn clear_geometry(&mut self, reason: GlobalReset) -> Result<()> {
         if let Some(gpu) = &mut self.dispatch {
             gpu.clear_geometry()?;
         }
+        self.invalidate_history(reason);
         Ok(())
     }
 
@@ -333,6 +356,17 @@ impl LiveRenderer {
         )
     }
 
+    /// 同时借用动态模板构建器与同代方块光学目录，二者在安装模板前保持有效。
+    pub fn begin_templates(
+        &mut self,
+    ) -> Result<(
+        laser_engine::vulkan::TemplateBuilder<'_>,
+        Option<&mers::Atlas>,
+    )> {
+        let dispatch = self.dispatch.as_mut().ok_or("missing material catalog")?;
+        Ok((dispatch.begin_templates(), self.presets.as_ref()))
+    }
+
     /// 借用本会话初始化时选中的光追管线。
     pub fn dispatch(&mut self) -> Result<&mut RayDispatch> {
         self.dispatch
@@ -360,6 +394,10 @@ impl LiveRenderer {
                 None => Ok(FrameStatus::Skipped),
             };
         };
+        if self.dispatch()?.extent() != (width as usize, height as usize) {
+            self.dispatch()?.resize(PhysicalSize::new(width, height))?;
+            self.invalidate_history(GlobalReset::RenderDomainChanged);
+        }
         let mut uniforms = self
             .mode
             .uniforms(basis, camera.face_light, camera.sun, self.frame);
@@ -368,15 +406,27 @@ impl LiveRenderer {
             p.materials = self.materials;
             p.energy_lut = self.energy_lut;
             p.atlas_ticks = atlas_ticks;
+            p.history_frames = self.history.accepted_frames();
         }
-        self.frame = self.frame.wrapping_add(1);
-        let dispatch = self.dispatch()?;
-        if dispatch.extent() != (width as usize, height as usize) {
-            dispatch.resize(PhysicalSize::new(width, height))?;
+        let status = unsafe {
+            self.dispatch()?.submit_to_atlases(
+                uniforms.bytes(),
+                target,
+                atlas,
+                Some((depth, 1.0)),
+            )?
+        };
+        match status {
+            FrameStatus::Submitted => {
+                self.history.accept();
+                self.frame = self.frame.wrapping_add(1);
+            }
+            FrameStatus::TargetsRecreated => {
+                self.invalidate_history(GlobalReset::RenderDomainChanged)
+            }
+            FrameStatus::Skipped => {}
         }
-        Ok(unsafe {
-            dispatch.submit_to_atlases(uniforms.bytes(), target, atlas, Some((depth, 1.0)))?
-        })
+        Ok(status)
     }
 }
 

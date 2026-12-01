@@ -1,6 +1,8 @@
 //! 一次开启到关闭之间的实时会话。宿主设备借用随渲染器一起结束。
 use prime_renderer::LiveRenderer;
-pub use prime_renderer::{BorrowedDevice, CameraSnapshot, FrameStatus, Renderer, Result};
+pub use prime_renderer::{
+    BorrowedDevice, CameraSnapshot, FrameStatus, GlobalReset, Renderer, Result,
+};
 pub use world::TerrainEvent;
 use world::World;
 mod world;
@@ -25,6 +27,11 @@ impl App {
             instances: Default::default(),
             world: World::new(renderer, cache_root),
         })
+    }
+
+    /// 显式发布全局时序域的失效事件。
+    pub fn invalidate_history(&mut self, reason: GlobalReset) {
+        self.world.renderer.invalidate_history(reason);
     }
 
     /// 在资源目录发布前交接同代图集所有动画帧的覆盖范围。

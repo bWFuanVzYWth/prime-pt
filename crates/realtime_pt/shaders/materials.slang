@@ -12,6 +12,11 @@ public struct Params {
     public uint *energy_lut;
     public uint2 atlas_ticks;
     public uint has_materials;
+    public uint roulette_start, seed, sample_group;
+    public uint4 *history_read;
+    public Camera previous_camera;
+    public uint4 *history_write;
+    public uint use_history, same_camera, history_frames;
 };
 [[vk::binding(5, 0)]] public ConstantBuffer<Params> params;
 

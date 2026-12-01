@@ -1,0 +1,240 @@
+use crate::{
+    FrameHistory, FrameStatus, GlobalReset, RenderStats, Renderer, ReplayScene, Result, Uniforms,
+    replay,
+};
+use glam::{Quat, Vec3, Vec4};
+use laser_engine::vulkan::{RayDispatch, RayFeatures};
+use std::{
+    num::NonZeroU32,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// 每次 render 从空历史开始。轨迹起点相对终点沿相机右侧平移，并绕世界 Y 轴偏航。
+#[derive(Clone, Copy)]
+pub struct SequenceOptions {
+    pub sample_group: u32,
+    pub seed: u32,
+    pub roulette_start: u32,
+    pub reproject: bool,
+    pub strafe_blocks: f32,
+    pub yaw_degrees: f32,
+}
+
+impl Default for SequenceOptions {
+    fn default() -> Self {
+        Self {
+            sample_group: 256,
+            seed: 0,
+            roulette_start: 2,
+            reproject: false,
+            strafe_blocks: 0.,
+            yaw_degrees: 0.,
+        }
+    }
+}
+
+impl SequenceOptions {
+    fn camera(self, mut end: mc_rt_surface::Camera, phase: f32) -> mc_rt_surface::Camera {
+        if phase >= 1. {
+            return end;
+        }
+        let remaining = 1. - phase;
+        let right = Vec4::from_array(end[2]).truncate().normalize();
+        let offset = right * (self.strafe_blocks * remaining);
+        end[0] = (Vec4::from_array(end[0]) + offset.extend(0.)).to_array();
+        let rotation = Quat::from_axis_angle(Vec3::Y, self.yaw_degrees.to_radians() * remaining);
+        for axis in &mut end[1..] {
+            *axis = (rotation * Vec4::from_array(*axis).truncate())
+                .extend(0.)
+                .to_array();
+        }
+        end
+    }
+}
+
+/// 一代固定场景和分辨率的离屏会话。几何与图集只上传一次，跨序列复用分配。
+pub struct OffscreenPt {
+    dispatch: RayDispatch,
+    base: realtime_pt::Params,
+    size: [u32; 2],
+    history: [u64; 2],
+    temporal: FrameHistory,
+}
+
+#[derive(Clone, Copy)]
+enum Length {
+    Time(Duration),
+    Frames(NonZeroU32),
+}
+
+impl Length {
+    fn step(self, frame: u32, elapsed: Duration, estimate: Duration) -> (f32, bool) {
+        match self {
+            Self::Frames(n) if frame == n.get() - 1 => (1., true),
+            Self::Frames(n) => (frame as f32 / (n.get() - 1) as f32, false),
+            Self::Time(budget) if budget.saturating_sub(elapsed) <= estimate.saturating_mul(2) => {
+                (1., true)
+            }
+            Self::Time(budget) => (elapsed.as_secs_f32() / budget.as_secs_f32(), false),
+        }
+    }
+}
+
+impl OffscreenPt {
+    /// 创建生产 Realtime PT 的 HDR 输出和静态场景。
+    pub fn new(capture: ReplayScene, atlas: &mers::Atlas, validate: bool) -> Result<Self> {
+        let size = capture.extent;
+        if size.contains(&0) {
+            return Err("empty render extent".into());
+        }
+        let (dispatch, Uniforms::Path(base)) = replay::prepare(
+            Renderer::RealtimePt,
+            capture,
+            size,
+            validate,
+            RayFeatures {
+                opacity_micromap: false,
+                shader_reorder: true,
+            },
+            Some(atlas),
+            [0; 2],
+            true,
+        )?
+        else {
+            unreachable!()
+        };
+        Ok(Self {
+            dispatch,
+            base,
+            size,
+            history: [0; 2],
+            temporal: FrameHistory::default(),
+        })
+    }
+
+    /// 全部时序消费者的唯一失效入口。普通相机运动与局部几何更新保留历史。
+    pub fn invalidate_history(&mut self, reason: GlobalReset) {
+        self.temporal.invalidate(reason);
+    }
+    /// 当前帧录制前可供时间消费者读取的状态。
+    pub fn frame_history(&self) -> &FrameHistory {
+        &self.temporal
+    }
+
+    fn sample(&mut self, p: &mut realtime_pt::Params) -> Result<()> {
+        p.history_frames = self.temporal.accepted_frames();
+        if !matches!(
+            self.dispatch.submit(bytemuck::bytes_of(p))?,
+            FrameStatus::Submitted
+        ) {
+            return Err("offscreen sample was not submitted".into());
+        }
+        self.dispatch.wait_for_frame()?;
+        self.temporal.accept();
+        Ok(())
+    }
+
+    /// 按完整的 1 spp 帧推进，每次从零开始，最后一帧精确使用终点相机。
+    /// 预算为墙钟软上限，排除建场、预热和读回。每次至少完成一个样本。
+    pub fn render(&mut self, options: SequenceOptions, budget: Duration) -> Result<RenderStats> {
+        if budget.is_zero() {
+            return Err("empty render budget".into());
+        }
+        self.sequence(options, Length::Time(budget))
+    }
+
+    /// 使用指定数量的 1 spp 帧，轨迹在两个端点间等距推进；单帧只渲染终点。
+    pub fn render_frames(
+        &mut self,
+        options: SequenceOptions,
+        frames: NonZeroU32,
+    ) -> Result<RenderStats> {
+        self.sequence(options, Length::Frames(frames))
+    }
+
+    fn sequence(&mut self, options: SequenceOptions, length: Length) -> Result<RenderStats> {
+        if !(1..=64).contains(&options.roulette_start)
+            || (options.sample_group != 0 && !options.sample_group.is_power_of_two())
+            || !options.strafe_blocks.is_finite()
+            || !options.yaw_degrees.is_finite()
+        {
+            return Err("invalid render budget, sampling options or camera motion".into());
+        }
+        if !options.reproject && (options.strafe_blocks != 0. || options.yaw_degrees != 0.) {
+            return Err("moving accumulation requires reprojection".into());
+        }
+        if options.reproject && self.history[0] == 0 {
+            let n = u64::from(self.size[0]) * u64::from(self.size[1]);
+            if n > u64::from(u32::MAX) / 2 {
+                return Err("history index exceeds shader range".into());
+            }
+            let stride = n * 32;
+            let addr = self.dispatch.allocate_shader_history(2 * stride)?;
+            self.history = [addr, addr + stride];
+        }
+        let mut p = self.base;
+        p.sample_group = options.sample_group;
+        p.seed = options.seed;
+        p.use_history = u32::from(options.reproject);
+        p.roulette_start = options.roulette_start;
+        p.camera = options.camera(self.base.camera, 0.);
+        p.previous_camera = p.camera;
+        let mut history = if options.reproject {
+            self.history
+        } else {
+            [0; 2]
+        };
+        self.invalidate_history(GlobalReset::ExplicitRequested);
+        let mut estimate = Duration::ZERO;
+        for warm_frame in 0..3 {
+            p.frame = warm_frame;
+            [p.history_write, p.history_read] = history;
+            let warm = Instant::now();
+            self.sample(&mut p)?;
+            estimate = warm.elapsed();
+            history.swap(0, 1);
+        }
+        self.invalidate_history(GlobalReset::ExplicitRequested);
+        let start = Instant::now();
+        for frame in 0u32.. {
+            let (phase, last) = length.step(frame, start.elapsed(), estimate);
+            p.previous_camera = p.camera;
+            p.camera = options.camera(self.base.camera, phase);
+            p.same_camera = u32::from(p.camera == p.previous_camera);
+            p.frame = frame;
+            p.history_write = history[0];
+            p.history_read = history[1];
+            let step = Instant::now();
+            self.sample(&mut p)?;
+            let samples = frame.checked_add(1).ok_or("sample count exhausted")?;
+            let elapsed = start.elapsed();
+            if last {
+                return Ok(RenderStats { samples, elapsed });
+            }
+            estimate = (step.elapsed() + elapsed / samples) / 2;
+            history.swap(0, 1);
+        }
+        unreachable!()
+    }
+
+    /// 返回底行在前的 RGBA8 显示图像。
+    pub fn read_display(&mut self) -> Result<Vec<u8>> {
+        Ok(self.dispatch.read_display()?)
+    }
+
+    /// 返回底行在前的线性 RGBA32F 字节。重投影时 alpha 是该像素累积的历史权重（含本帧）。
+    pub fn read_hdr(&mut self) -> Result<Vec<u8>> {
+        Ok(self.dispatch.read_hdr()?)
+    }
+
+    /// 将最近一次输出按正常行序保存为 PNG。
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        replay::save_display(&self.dispatch.read_display()?, self.size, path)
+    }
+
+    /// 释放会话并检查 Vulkan 验证结果。
+    pub fn close(self) -> Result<()> {
+        Ok(self.dispatch.close()?)
+    }
+}

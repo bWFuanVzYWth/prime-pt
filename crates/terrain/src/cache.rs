@@ -43,14 +43,14 @@ impl SectionCache {
 
     /// 一个坐标只保留最近的完整版本。先安装捕获时新发现的遮挡关系，再尝试复用网格。
     /// 实时调用忽略磁盘写入失败；离线导出要求落盘并逐槽与内存网格比对。
-    pub fn capture(
+    fn resolve(
         &self,
         terrain: &mut Terrain,
         coord: [i32; 3],
         packet: &[u8],
         mask: u64,
         verify: bool,
-    ) -> io::Result<VirtualSection> {
+    ) -> io::Result<(VirtualSection, [u8; 32])> {
         let mut input = super::Reader(packet);
         if input.word().map_err(io::Error::other)? != 0 {
             return Err(io::Error::other("unexpected atlas"));
@@ -62,26 +62,22 @@ impl SectionCache {
         }
         let mut pairs = input.sub().map_err(io::Error::other)?;
         terrain.read_faces(&mut pairs).map_err(io::Error::other)?;
+        let mut hash = self.catalog.clone();
+        hash.update(bytemuck::bytes_of(&coord))
+            .update(&mask.to_le_bytes())
+            .update(input.0);
+        let key = hash.finalize();
         // 空包只有槽号和类型，直接建立空槽比打开磁盘文件更便宜。
         if !verify && input.0.len() == mask.count_ones() as usize * 8 {
             let mut batch = VirtualSection::default();
             terrain
                 .build_sections(input, &mut batch, mask)
                 .map_err(io::Error::other)?;
-            return Ok(batch);
+            return Ok((batch, *key.as_bytes()));
         }
-        let mut hash = self.catalog.clone();
-        hash.update(bytemuck::bytes_of(&coord))
-            .update(&mask.to_le_bytes())
-            .update(input.0);
-        let key = hash.finalize();
-        let [x, y, z] = coord;
-        let dir = self
-            .root
-            .join(format!("r.{}.{}", x.div_euclid(8), z.div_euclid(8)));
-        let path = dir.join(format!("{x}.{y}.{z}.pvs"));
+        let path = section_path(&self.root, coord);
         if let Ok(batch) = VirtualSection::load(&path, key.as_bytes()) {
-            return Ok(batch);
+            return Ok((batch, *key.as_bytes()));
         }
         let mut batch = VirtualSection::default();
         terrain
@@ -94,8 +90,37 @@ impl SectionCache {
                 return Err(io::Error::other("virtual section readback mismatch"));
             }
         }
-        Ok(batch)
+        Ok((batch, *key.as_bytes()))
     }
+    /// 从当前世界捕获更新实时网格，磁盘不可用时直接使用新网格。
+    pub fn capture(
+        &self,
+        terrain: &mut Terrain,
+        coord: [i32; 3],
+        packet: &[u8],
+        mask: u64,
+        verify: bool,
+    ) -> io::Result<VirtualSection> {
+        self.resolve(terrain, coord, packet, mask, verify)
+            .map(|(batch, _)| batch)
+    }
+    /// 同步验证落盘的批次，返回离线索引应持有的源指纹。
+    pub fn export(
+        &self,
+        terrain: &mut Terrain,
+        coord: [i32; 3],
+        packet: &[u8],
+        mask: u64,
+    ) -> io::Result<[u8; 32]> {
+        self.resolve(terrain, coord, packet, mask, true)
+            .map(|(_, key)| key)
+    }
+}
+
+/// 按 virtual section 世界坐标定位磁盘文件，负坐标向下对齐。
+pub fn section_path(root: &Path, [x, y, z]: [i32; 3]) -> PathBuf {
+    root.join(format!("r.{}.{}", x.div_euclid(8), z.div_euclid(8)))
+        .join(format!("{x}.{y}.{z}.pvs"))
 }
 
 impl VirtualSection {

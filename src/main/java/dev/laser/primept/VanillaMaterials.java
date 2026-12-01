@@ -10,7 +10,10 @@ final class VanillaMaterials {
     }
 
     static void capture(Minecraft mc, LiveNative gpu) throws Throwable {
-        var packet = new TerrainPacket(true);
+        gpu.presets(capture(mc, true).bytes());
+    }
+    static TerrainPacket capture(Minecraft mc, boolean direct) {
+        var packet = new TerrainPacket(direct);
         for (var location :
              new Identifier[] {TextureAtlas.LOCATION_BLOCKS, TextureAtlas.LOCATION_ITEMS}) {
             var atlas = atlas(mc, location);
@@ -26,22 +29,26 @@ final class VanillaMaterials {
                     continue;
                 var image = id.withPath(path -> "textures/" + path + ".png");
                 var resource = mc.getResourceManager().getResource(image);
-                if (resource.isEmpty() || !resource.get().sourcePackId().equals("vanilla"))
+                if (resource.isEmpty())
                     continue;
                 var metadata =
                     mc.getResourceManager().getResource(image.withPath(path -> path + ".mcmeta"));
-                if (metadata.isPresent() && !metadata.get().sourcePackId().equals("vanilla"))
+                boolean vanilla =
+                    resource.get().sourcePackId().equals("vanilla") &&
+                    (metadata.isEmpty() || metadata.get().sourcePackId().equals("vanilla"));
+                // 资源包覆盖的方块仍发布 sprite 位置，供原生端识别介质；MERS 只匹配原版。
+                if (!vanilla && !location.equals(TextureAtlas.LOCATION_BLOCKS))
                     continue;
                 packet.integer(Math.round(sprite.getU0() * w));
                 packet.integer(Math.round(sprite.getV0() * h));
                 packet.integer(contents.width());
                 packet.integer(contents.height());
-                packet.string(id.toString());
+                packet.string(vanilla ? id.toString() : id + "#optical");
                 count++;
             }
             packet.patch(countAt, count);
         }
-        gpu.presets(packet.bytes());
+        return packet;
     }
     static long ticks(Minecraft mc) {
         long block = ((AtlasClock)atlas(mc, TextureAtlas.LOCATION_BLOCKS)).primePtTicks();

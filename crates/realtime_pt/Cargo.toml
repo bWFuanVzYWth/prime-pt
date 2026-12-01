@@ -9,6 +9,7 @@ mc_rt_surface = { path = "../mc_rt_surface" }
 laser_engine = { workspace = true, features = ["vulkan"] }
 
 [build-dependencies]
+offline_pt = { path = "../../../laser-engine/crates/offline_pt" }
 mers = { path = "../mers" }
 laser_engine = { workspace = true, features = ["shader-build"] }
 mc_rt_surface = { path = "../mc_rt_surface", features = ["build"] }

@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+glam = "0.30"
+mers = { path = "../mers" }
+prime_renderer = { path = "../renderer" }
+terrain = { path = "../terrain" }

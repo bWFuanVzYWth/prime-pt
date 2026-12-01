@@ -90,6 +90,12 @@ final class SectionExport {
                 append(snapshot.newParts);
                 append(snapshot.newFaces);
                 writePacket(out);
+                // 与静止在首帧的 MERS 预设共用同一图集布局。
+                var pixels = atlasPixels(VanillaMaterials.atlas(mc, TextureAtlas.LOCATION_BLOCKS));
+                out.writeInt(pixels.length);
+                out.write(pixels);
+                packet.append(VanillaMaterials.capture(mc, false).bytes());
+                writePacket(out);
                 snapshot.newStates.clear();
                 snapshot.newParts.clear();
                 long total = 0;
@@ -116,6 +122,31 @@ final class SectionExport {
             process.destroy();
             Files.deleteIfExists(index);
         }
+    }
+
+    private static byte[] atlasPixels(TextureAtlas atlas) {
+        int width = atlas.getTexture().getWidth(0), height = atlas.getTexture().getHeight(0);
+        byte[] pixels = new byte[Math.multiplyExact(Math.multiplyExact(width, height), 4)];
+        for (var sprite : atlas.sprites) {
+            var contents = sprite.contents();
+            var image = contents.byMipLevel[0];
+            int w = contents.width(), h = contents.height();
+            int frame = contents.isAnimated() ? contents.getUniqueFrames().getInt(0) : 0;
+            int columns = image.getWidth() / w;
+            int sx = (frame % columns) * w, sy = (frame / columns) * h;
+            int left = Math.round(sprite.getU0() * width), top =
+                                                               Math.round(sprite.getV0() * height);
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    int color = image.getPixel(sx + x, sy + y);
+                    int at = 4 * ((top + y) * width + left + x);
+                    pixels[at] = (byte)(color >> 16);
+                    pixels[at + 1] = (byte)(color >> 8);
+                    pixels[at + 2] = (byte)color;
+                    pixels[at + 3] = (byte)(color >>> 24);
+                }
+        }
+        return pixels;
     }
 
     private void append(TerrainPacket part) {

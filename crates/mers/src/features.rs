@@ -11,13 +11,16 @@ pub const INTERPOLATED: u32 = 1 << 7;
 pub const SCALED: u32 = 1 << 8;
 pub const NATIVE_EMISSION: u32 = 1 << 9;
 pub const STATIC_GEOMETRY: u32 = 1 << 10;
+pub const DIELECTRIC: u32 = 1 << 11;
+/// 仅供 CPU 区分纯介质和混合表面。
+pub const NON_DIELECTRIC: u32 = 1 << 30;
 /// 可传入命中着色器的全部材质解码能力。静态几何由建网方另外证明。
-pub const ALL_DECODE: u32 = STATIC_GEOMETRY - 1;
+pub const ALL_DECODE: u32 = (STATIC_GEOMETRY - 1) | DIELECTRIC;
 
 /// 仅在 CPU 上判断薄层 SSS 是否可达，建好命中键后丢弃。
 pub const NONMETAL: u32 = 1 << 31;
 /// 未知纹素的保守可达集合，同时覆盖 CPU 的薄层判定。
-pub const ALL: u32 = ALL_DECODE | NONMETAL;
+pub const ALL: u32 = ALL_DECODE | NONMETAL | NON_DIELECTRIC;
 
 /// 帧目录给出动画所能访问的最大帧号，静态预设只含首帧。
 pub(super) fn preset(bytes: &[u8]) -> u32 {

@@ -1,0 +1,213 @@
+//! 从一次完整地形导出构建离屏场景。进程只读取缓存，失效时由导出器从存档重建。
+use clap::Parser;
+use glam::DVec3;
+use prime_renderer::{OffscreenPt, ReplayRegion, ReplayScene, Result, SequenceOptions};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section_path};
+
+#[derive(Parser)]
+#[command(about = "Render exported Minecraft terrain with Realtime PT")]
+struct Args {
+    /// Export directory containing scene.bin, catalog.bin and section meshes
+    cache: PathBuf,
+    #[arg(short, long, default_value = "terrain.png")]
+    output: PathBuf,
+    #[arg(long,default_value_t=1920,value_parser=clap::value_parser!(u32).range(1..))]
+    width: u32,
+    #[arg(long,default_value_t=1080,value_parser=clap::value_parser!(u32).range(1..))]
+    height: u32,
+    /// Accumulation budget in milliseconds, excluding setup, warmup and PNG
+    #[arg(long,default_value_t=500,value_parser=clap::value_parser!(u64).range(1..))]
+    ms: u64,
+    /// Use an exact frame count and equally spaced poses for repeatable comparisons
+    #[arg(long, conflicts_with = "ms")]
+    frames: Option<std::num::NonZeroU32>,
+    /// Camera position in world blocks (X,Y,Z)
+    #[arg(long,value_parser=point,allow_hyphen_values=true,requires="target")]
+    eye: Option<DVec3>,
+    /// Look-at point in world blocks (X,Y,Z)
+    #[arg(long,value_parser=point,allow_hyphen_values=true,requires="eye")]
+    target: Option<DVec3>,
+    /// Horizontal load radius around the look-at point in blocks
+    #[arg(long,default_value_t=512,value_parser=clap::value_parser!(u32).range(1..))]
+    radius: u32,
+    /// Vertical field of view in degrees
+    #[arg(long, default_value_t = 55.)]
+    fov: f64,
+    /// Reuse matching terrain and sky history across frames
+    #[arg(long)]
+    reproject: bool,
+    /// Start offset in blocks along the final camera's right axis
+    #[arg(
+        long,
+        default_value_t = 0.,
+        allow_hyphen_values = true,
+        requires = "reproject"
+    )]
+    strafe: f32,
+    /// Starting yaw offset around world Y in degrees
+    #[arg(
+        long,
+        default_value_t = 0.,
+        allow_hyphen_values = true,
+        requires = "reproject"
+    )]
+    yaw: f32,
+    /// CyclesPure power-of-two group size, or 0 for independent PCG
+    #[arg(long, default_value_t = SequenceOptions::default().sample_group)]
+    sample_group: u32,
+    #[arg(long, default_value_t = 0)]
+    seed: u32,
+    #[arg(long,default_value_t=SequenceOptions::default().roulette_start,value_parser=clap::value_parser!(u32).range(1..=64))]
+    roulette_start: u32,
+    /// Start primary rays in water for a submerged camera
+    #[arg(long)]
+    underwater: bool,
+    /// Enable Vulkan validation
+    #[arg(long)]
+    validate: bool,
+}
+
+fn point(s: &str) -> std::result::Result<DVec3, String> {
+    let xyz: Vec<f64> = s
+        .split(',')
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| "expected X,Y,Z")?;
+    let point = DVec3::from_array(xyz.try_into().map_err(|_| "expected three coordinates")?);
+    if !point.is_finite() {
+        return Err("coordinates must be finite".into());
+    }
+    Ok(point)
+}
+
+fn default_target(resources: &ExportResources) -> Result<DVec3> {
+    // 在水平包围盒中心附近选一个实际存在的列，从该列最高的非空批次取景。
+    let mut lo = [i32::MAX; 2];
+    let mut hi = [i32::MIN; 2];
+    for &([x, _, z], _) in &resources.sections {
+        for (i, c) in [x, z].into_iter().enumerate() {
+            lo[i] = lo[i].min(c);
+            hi[i] = hi[i].max(c);
+        }
+    }
+    let center = std::array::from_fn::<_, 2, _>(|i| (f64::from(lo[i]) + f64::from(hi[i])) * 0.5);
+    let distance = |[x, _, z]: [i32; 3]| (f64::from(x) - center[0]).hypot(f64::from(z) - center[1]);
+    let (coord, _) = resources
+        .sections
+        .iter()
+        .min_by(|(a, _), (b, _)| distance(*a).total_cmp(&distance(*b)).then(b[1].cmp(&a[1])))
+        .ok_or("empty terrain export")?;
+    Ok(DVec3::from_array(coord.map(|c| f64::from(c) * 64. + 32.)))
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    if !(0.0 < args.fov && args.fov < 179.) {
+        return Err("field of view must be between 0 and 179 degrees".into());
+    }
+    let start = Instant::now();
+    let catalog = fs::read(args.cache.join("catalog.bin"))?;
+    let export = ExportResources::load(&args.cache, &catalog)?;
+    let mut terrain = Terrain::default();
+    terrain.enable_pbr();
+    terrain.apply(&catalog, &mut VirtualSection::default(), 0)?;
+    let atlas = mers::material_resources(&export.presets)?;
+    let target = match args.target {
+        Some(p) => p,
+        None => default_target(&export)?,
+    };
+    let eye = args.eye.unwrap_or(target + DVec3::new(-150., 140., 180.));
+    let forward = (target - eye)
+        .try_normalize()
+        .ok_or("invalid view direction")?;
+    let up_axis = if forward.y.abs() > 0.9999 {
+        DVec3::NEG_Z
+    } else {
+        DVec3::Y
+    };
+    let right = forward.cross(up_axis).normalize();
+    let up = right.cross(forward);
+    let scale = (args.fov.to_radians() * 0.5).tan();
+    let aspect = f64::from(args.width) / f64::from(args.height);
+    let mut camera = [DVec3::ZERO, forward, right * (scale * aspect), up * scale]
+        .map(|v| v.as_vec3().extend(0.).to_array());
+    camera[0][3] = f32::from(args.underwater);
+    let mut regions = Vec::new();
+    let mut packer = RectanglePacker::default();
+    let mut quads = 0usize;
+    for (coord, key) in export.sections {
+        let origin = DVec3::from_array(coord.map(|c| f64::from(c) * 64.));
+        let radius = f64::from(args.radius);
+        if origin.x > target.x + radius
+            || origin.x + 64. < target.x - radius
+            || origin.z > target.z + radius
+            || origin.z + 64. < target.z - radius
+        {
+            continue;
+        }
+        let path = section_path(&args.cache, coord);
+        let section = VirtualSection::load(&path, &key)
+            .map_err(|e| format!("{}: {e}; refresh the world export", path.display()))?;
+        let (positions, attributes, _, emission) = section.pack_over(None, &terrain, &mut packer);
+        if positions.is_empty() {
+            continue;
+        }
+        quads += positions.len();
+        regions.push(ReplayRegion {
+            positions,
+            attributes,
+            emission,
+            offset: (origin - eye).as_vec3().to_array(),
+        });
+    }
+    if regions.is_empty() {
+        return Err("no terrain in requested area".into());
+    }
+    eprintln!(
+        "Loaded {} regions, {quads} quads in {:.3}s; eye={eye}, target={target}",
+        regions.len(),
+        start.elapsed().as_secs_f64()
+    );
+    let scene = ReplayScene {
+        sun: [-0.45, 0.8, 0.35],
+        camera,
+        extent: [args.width, args.height],
+        atlas_size: atlas.block_size(),
+        atlas: export.rgba,
+        regions,
+    };
+    let mut session = OffscreenPt::new(scene, &atlas, args.validate)?;
+    let options = SequenceOptions {
+        reproject: args.reproject,
+        strafe_blocks: args.strafe,
+        yaw_degrees: args.yaw,
+        sample_group: args.sample_group,
+        seed: args.seed,
+        roulette_start: args.roulette_start,
+    };
+    let stats = match args.frames {
+        Some(frames) => session.render_frames(options, frames)?,
+        None => session.render(options, Duration::from_millis(args.ms))?,
+    };
+    session.save(&args.output)?;
+    session.close()?;
+    let limit = match args.frames {
+        Some(n) => format!("{n} frames"),
+        None => format!("{} ms budget", args.ms),
+    };
+    println!(
+        "{}x{}  {} spp  {:.2} ms accumulation ({limit})  {:.3}s total  {}",
+        args.width,
+        args.height,
+        stats.samples,
+        stats.elapsed.as_secs_f64() * 1000.,
+        start.elapsed().as_secs_f64(),
+        args.output.display()
+    );
+    Ok(())
+}

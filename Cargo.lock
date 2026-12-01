@@ -152,6 +152,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "glam",
+ "mers",
+ "prime_renderer",
+ "terrain",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -665,6 +676,7 @@ dependencies = [
  "color",
  "glam",
  "shader_build",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1053,6 +1065,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "drt",
  "light_tree",
  "pipeline_build",
  "scopeguard",
@@ -1584,6 +1597,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "offline_pt"
+version = "0.1.0"
+dependencies = [
+ "sampling",
+ "shader_build",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1934,6 +1955,7 @@ dependencies = [
  "laser_engine",
  "mc_rt_surface",
  "mers",
+ "offline_pt",
 ]
 
 [[package]]

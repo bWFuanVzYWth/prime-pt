@@ -14,7 +14,7 @@ impl Instances {
         let block = renderer.hit_record(prime_renderer::DecodeKey::BLOCK)?;
         let particle = renderer.hit_record(prime_renderer::DecodeKey::PARTICLE)?;
         let bone = renderer.hit_record(prime_renderer::DecodeKey::BONE)?;
-        let mut builder = renderer.dispatch()?.begin_templates();
+        let (mut builder, atlas) = renderer.begin_templates()?;
         let one = 1f32.to_bits();
         let billboard = [[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]];
         let attributes = mode.quad_attributes(
@@ -36,14 +36,21 @@ impl Instances {
             let emitting = emits[id as usize];
             key.clear();
             key.push(u32::from(emitting));
-            for (points, flags, indices, level) in catalog.untinted_quads(id)? {
+            let quads = catalog.untinted_quads(id, atlas)?;
+            for (points, flags, indices, level) in quads.clone() {
                 key.extend_from_slice(bytemuck::cast_slice::<_, u32>(points));
                 key.extend([flags, indices[0], indices[1], u32::from(level)]);
             }
             let (slot, gain) = match templates.get(&key) {
                 Some(&known) => known,
                 None => {
-                    let entry = block_template(&mut builder, mode, catalog, id, emitting)?;
+                    let entry = block_template(
+                        &mut builder,
+                        mode,
+                        catalog.uses_opacity(),
+                        quads,
+                        emitting,
+                    )?;
                     builder.set_hit_record(entry.0, block)?;
                     templates.insert(std::mem::take(&mut key), entry);
                     entry
@@ -119,14 +126,13 @@ impl Instances {
     }
 }
 
-fn block_template(
+fn block_template<'a>(
     dispatch: &mut laser_engine::vulkan::TemplateBuilder,
     mode: prime_renderer::Renderer,
-    catalog: &Terrain,
-    id: u32,
+    uses_opacity: bool,
+    quads: impl ExactSizeIterator<Item = (&'a [[f32; 5]; 4], u32, [u32; 2], u8)>,
     emits: bool,
 ) -> Result<(u32, f32)> {
-    let quads = catalog.untinted_quads(id)?;
     let count = quads.len();
     let mut positions = Vec::with_capacity(count);
     let mut attr = vec![0; 1 + count];
@@ -134,12 +140,12 @@ fn block_template(
     attr.reserve(8 * count);
     let mut indices = Vec::new();
     let mut gains = Vec::with_capacity(count);
-    if catalog.uses_opacity() {
+    if uses_opacity {
         indices.reserve_exact(2 * count);
     }
     for (i, (points, flags, maps, light_level)) in quads.enumerate() {
         gains.push(Terrain::emission_strength(light_level));
-        if catalog.uses_opacity() {
+        if uses_opacity {
             indices.extend(maps);
         }
         positions.push(points.map(|v| [v[0], v[1], v[2]]));

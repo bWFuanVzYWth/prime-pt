@@ -2,7 +2,9 @@ use super::{
     Renderer, Result, empty_scene,
     geometry::{CUTOUT, OVERLAY, TILED, TRANSLUCENT},
 };
+use laser_engine::vulkan::{DisplayProgram, RayOutput};
 use laser_engine::vulkan::{RayDispatch, RayFeatures, Translation};
+use std::time::Duration;
 use std::{collections::BTreeMap, fs, path::Path};
 use winit::dpi::PhysicalSize;
 
@@ -101,6 +103,56 @@ pub fn replay_with_presets(
     let height = u32::try_from(
         u64::from(width) * u64::from(capture.extent[1]) / u64::from(capture.extent[0]),
     )?;
+    let (mut dispatch, uniforms) = prepare(
+        mode,
+        capture,
+        [width, height],
+        validate,
+        requested,
+        atlas,
+        ticks,
+        false,
+    )?;
+    dispatch.submit(uniforms.bytes())?;
+    let path = output.join(match mode {
+        Renderer::RealtimePt => "path-trace.png",
+        Renderer::VanillaRt => "first-hit.png",
+    });
+    write_image(dispatch, [width, height], &path)
+}
+
+/// 固定视角的完整采样数与围栏确认的累积耗时。建场、预热、读回和编码单独进行。
+pub struct RenderStats {
+    pub samples: u32,
+    pub elapsed: Duration,
+}
+
+/// 以完整的每像素样本推进生产 Realtime PT，在 GPU 线性浮点图像上累积。
+/// 根据已完成的样本耗时决定是否还能提交下一样本，至少渲染一遍。
+pub fn render_accumulated(
+    capture: ReplayScene,
+    atlas: &mers::Atlas,
+    budget: Duration,
+    validate: bool,
+    output: &Path,
+) -> Result<RenderStats> {
+    let mut session = super::OffscreenPt::new(capture, atlas, validate)?;
+    let stats = session.render(Default::default(), budget)?;
+    session.save(output)?;
+    session.close()?;
+    Ok(stats)
+}
+
+pub(super) fn prepare(
+    mode: Renderer,
+    capture: ReplayScene,
+    [width, height]: [u32; 2],
+    validate: bool,
+    requested: RayFeatures,
+    atlas: Option<&mers::Atlas>,
+    ticks: [u32; 2],
+    accumulate: bool,
+) -> Result<(RayDispatch, super::Uniforms)> {
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
@@ -128,7 +180,16 @@ pub fn replay_with_presets(
         empty_scene(),
         &[],
         mode.uniform_bytes(),
-        laser_engine::vulkan::RayOutput::Rgba8,
+        if accumulate {
+            RayOutput::Hdr(Some(DisplayProgram {
+                spirv: laser_engine::drt::DisplayTransform::Clamp.spirv(),
+                entry: c"display_main",
+                workgroup: [std::num::NonZeroU32::new(8).unwrap(); 2],
+                debug_info: laser_engine::drt::DISPLAY_DEBUG_INFO,
+            }))
+        } else {
+            RayOutput::Rgba8
+        },
         requested,
         mode.program(RayFeatures::default()).0.debug_info,
         |enabled| {
@@ -136,7 +197,13 @@ pub fn replay_with_presets(
                 "Ray tracing features: OMM={}, SER={}",
                 enabled.opacity_micromap, enabled.shader_reorder
             );
-            let (program, any_hit) = mode.program(enabled);
+            let (mut program, any_hit) = mode.program(enabled);
+            if accumulate {
+                program.raygen = realtime_pt::accumulated_raygen(
+                    enabled.opacity_micromap,
+                    enabled.shader_reorder,
+                );
+            }
             (
                 program
                     .with_hit_constants(&constants)
@@ -227,24 +294,25 @@ pub fn replay_with_presets(
         p.has_materials = 1;
         p.atlas_ticks = ticks;
     }
-    dispatch.submit(uniforms.bytes())?;
+    Ok((dispatch, uniforms))
+}
+
+fn write_image(mut dispatch: RayDispatch, [width, height]: [u32; 2], path: &Path) -> Result<()> {
     let pixels = dispatch.read_display()?;
     dispatch.close()?;
+    save_display(&pixels, [width, height], path)
+}
+
+pub(super) fn save_display(pixels: &[u8], [width, height]: [u32; 2], path: &Path) -> Result<()> {
     let stride = width as usize * 4;
     let png = pixels
         .rchunks_exact(stride)
         .flatten()
         .copied()
         .collect::<Vec<_>>();
-    fs::create_dir_all(output)?;
-    laser_engine::capture::write_png(
-        &output.join(match mode {
-            Renderer::RealtimePt => "path-trace.png",
-            Renderer::VanillaRt => "first-hit.png",
-        }),
-        width as usize,
-        height as usize,
-        &png,
-    )?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    laser_engine::capture::write_png(path, width as usize, height as usize, &png)?;
     Ok(())
 }

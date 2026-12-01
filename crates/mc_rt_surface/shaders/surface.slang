@@ -13,7 +13,7 @@ struct Skin {
 // 2 供可选的显示转换阶段使用。
 [[vk::binding(3, 0)]] ByteAddressBuffer frameData;
 [[vk::binding(4, 0)]] StructuredBuffer<InstanceGeometry> geometries;
-[[vk::binding(6, 0)]] Texture2D<float4> blockAtlas;
+[[vk::binding(6, 0)]] public Texture2D<float4> blockAtlas;
 [[vk::binding(7, 0)]] Texture2D<float4> particleAtlas;
 [[vk::binding(8, 0)]] Texture2D<float4> itemAtlas;
 
@@ -38,6 +38,7 @@ public struct Face {
     public uint first_quad;
     public uint count;
     public uint alpha_bounds;
+    public bool check_dielectric;
     public uint *rectangle() {
         return words + 1 + 6 * quad;
     }
@@ -57,7 +58,7 @@ public func load_face(instance : uint, primitive : uint) -> Face {
     let fixedRect = (words[0] >> 31) != 0;
     return {words,     quad,  fixedRect ? words[1 + 6 * quad] : words[1 + quad],
             fixedRect, first, words[0] & 0x7fffffffu,
-            0};
+            0,         true};
 }
 
 // 固定帧头含粒子、骨骼、末尾、动态实例起点。静态面只需读帧头。
@@ -88,7 +89,8 @@ func hit_face<let coverage_only : bool>(uint instance, uint primitive, bool stat
     -> Face {
     var words = geometries[instance].words;
     let quad = primitive >> 1;
-    uint first = 0, count, coverage = 0;
+    // 动态模板没有静态段描述，保守允许按实际纹素识别介质。
+    uint first = 0, count, coverage = 1u << 23;
     bool uniform_flags = false;
     if (static_geometry || TEXTURE_SOURCE == uint(TextureSource.Tile) || words[0] == 0xffffffffu) {
         let desc = loadAligned<4>((uint4 *)(words + 4 + 4 * GeometryIndex()));
@@ -107,10 +109,17 @@ func hit_face<let coverage_only : bool>(uint instance, uint primitive, bool stat
     uint flags;
     [branch] if (uniform_flags) flags = coverage;
     else flags = FIXED_RECT ? words[1 + 6 * quad] : words[1 + quad];
-    return {words, quad, flags, FIXED_RECT, first, count, coverage & 65535u};
+    return {words,
+            quad,
+            flags,
+            FIXED_RECT,
+            first,
+            count,
+            coverage & 65535u,
+            (coverage & (1u << 23)) != 0};
 }
 
-/// 用 GeometryIndex 定位命中属性，first_quad 用于恢复全局灯号和覆盖种子。
+/// 用 GeometryIndex 定位命中属性，first_quad 用于恢复全局灯号。
 public func load_hit_face(uint instance, uint primitive, bool static_geometry = false) -> Face {
     return hit_face<false>(instance, primitive, static_geometry);
 }
@@ -124,18 +133,6 @@ func fixed_rect_pixel(Face face, uint primitive, float2 bary) -> int2 {
     let r = face.rectangle();
     let tile = tile_position(uint2(r[2], r[3]), primitive, bary);
     return rectangle_texel(r[1], r[4], r[5], tile.uv);
-}
-
-// 只在原版跨帧 alpha 界可决定本条射线时提前结束。留一格余量覆盖 UNORM 舍入。
-public func stochastic_alpha(Face face, uint primitive, float2 bary, float u) -> bool {
-    let bounds = face.rectangle()[1];
-    let lo = (bounds >> 8) & 255;
-    let hi = 255 - ((bounds >> 16) & 255);
-    if (u < (float(lo) - 1.) / 255.)
-        return true;
-    if (u >= (float(hi) + 1.) / 255.)
-        return false;
-    return u < blockAtlas.Load(int3(fixed_rect_pixel(face, primitive, bary), 0)).a;
 }
 
 public struct SurfaceSample {
@@ -351,7 +348,7 @@ public func classify_candidate(flags : uint, alpha_layers : uint) -> Candidate {
     return (flags & alpha_layers) == 0 ? Candidate.Accept : Candidate.SampleAlpha;
 }
 
-// 两侧各留一个量化单位，与随机覆盖的保守区间一致。
+// 两侧各留一个量化单位以覆盖 UNORM 舍入。
 public func cutout_covered<let attribute_words : uint>(Face face, uint instance, uint primitive,
                                                        float2 bary) -> bool {
     if (face.fixedRect) {

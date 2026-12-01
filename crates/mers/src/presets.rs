@@ -14,7 +14,7 @@ fn word(input: &mut Cursor<&[u8]>) -> Result<u32> {
 /// 包含方块与物品两张图集，数据与目录在一次上传中发布。
 pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
     let mut input = Cursor::new(packet);
-    let mut words = vec![0; 7];
+    let mut words = vec![0; 8];
     let mut features_by_preset = std::collections::BTreeMap::new();
     let mut block_size = [0; 2];
     let mut matched = [0; 2];
@@ -27,6 +27,7 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
             block_size = [width, height];
         }
         let mut rectangles = Vec::new();
+        let mut boundaries = Vec::new();
         let mut alignment = width | height;
         for _ in 0..count {
             let (x, y, w, h) = (
@@ -44,7 +45,19 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
             if w == 0 || h == 0 || w > width || h > height || x > width - w || y > height - h {
                 return Err("invalid sprite extent".into());
             }
-            if let Ok(index) = INDEX.binary_search_by_key(&std::str::from_utf8(id)?, |v| v.0) {
+            let name = std::str::from_utf8(id)?;
+            let sprite = name.trim_end_matches("#optical");
+            if slot == 1
+                && let Some(block) = sprite.strip_prefix("minecraft:block/")
+            {
+                let water = matches!(block, "water_still" | "water_flow" | "water_overlay");
+                if water || block.ends_with("glass") || block.ends_with("glass_pane_top") {
+                    let center = (x + w / 2) | ((y + h / 2) << 16);
+                    boundaries.push((x, y, w, h, center | if water { 1 << 31 } else { 1 << 30 }));
+                    alignment |= x | y | w | h;
+                }
+            }
+            if let Ok(index) = INDEX.binary_search_by_key(&name, |v| v.0) {
                 rectangles.push((x, y, w, h, INDEX[index].1));
                 alignment |= x | y | w | h;
             }
@@ -55,6 +68,17 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
         let grid = words.len();
         words[slot..slot + 3].copy_from_slice(&[u32::try_from(grid)?, stride, shift]);
         words.resize(grid + (stride * (height >> shift)) as usize, 0);
+        if slot == 1 && !boundaries.is_empty() {
+            let optics = words.len();
+            words[7] = u32::try_from(optics)?;
+            words.resize(optics + (stride * (height >> shift)) as usize, 0);
+            for (x, y, w, h, entry) in boundaries {
+                for row in (y >> shift)..((y + h) >> shift) {
+                    let start = optics + (row * stride + (x >> shift)) as usize;
+                    words[start..start + (w >> shift) as usize].fill(entry);
+                }
+            }
+        }
         for (x, y, w, h, preset) in rectangles {
             let index = u32::try_from(words.len())?;
             // 游戏原版图集与预设逐纹素对应。零标志允许 GPU 略过两次整数除法。
@@ -133,8 +157,15 @@ impl Atlas {
         let [end_x, end_y] = cell(hi);
         let mut mask = 0;
         for row in y..=end_y {
-            let at = (base + row * stride) as usize;
-            for &entry in &self.directory[at + x as usize..=at + end_x as usize] {
+            for column in x..=end_x {
+                let offset = row * stride + column;
+                let entry = self.directory[(base + offset) as usize];
+                let optics = self.directory[7];
+                mask |= if optics != 0 && self.directory[(optics + offset) as usize] != 0 {
+                    crate::features::DIELECTRIC
+                } else {
+                    crate::features::NON_DIELECTRIC
+                };
                 mask |= if entry == 0 {
                     crate::features::FALLBACK
                 } else {
