@@ -15,18 +15,24 @@ impl App {
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::new 的契约并存活到 App 销毁。
-    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Result<Self> {
+    pub unsafe fn new(
+        host: BorrowedDevice,
+        mode: Renderer,
+        cache_root: std::path::PathBuf,
+    ) -> Result<Self> {
         let renderer = unsafe { LiveRenderer::new(host, mode) };
         Ok(Self {
             instances: Default::default(),
-            world: World::new(renderer),
+            world: World::new(renderer, cache_root),
         })
     }
 
     /// 在资源目录发布前交接同代图集所有动画帧的覆盖范围。
     pub fn opacity(&mut self, extent: [u32; 2], bytes: &[u8]) -> Result<()> {
-        self.world
-            .stage_opacity(mc_opacity::Catalog::from_packet(extent, bytes)?)
+        self.world.stage_opacity(
+            mc_opacity::Catalog::from_packet(extent, bytes)?,
+            terrain::SectionCache::digest(bytes),
+        )
     }
     /// 暂存与下一次模型目录一起发布的原版 sprite 布局。
     pub fn presets(&mut self, packet: &[u8]) -> Result<()> {

@@ -109,9 +109,22 @@ public final class ClientSession {
 
     /** 在交接世界绘制前完成选中管线、纹理目录与模型模板的创建。 */
     public static synchronized boolean prepare() {
+        var mc = Minecraft.getInstance();
+        String source = System.getProperty("primept.exportSave");
+        if (source != null && mc.level != null && mc.player != null) {
+            System.clearProperty("primept.exportSave");
+            try {
+                SectionExport.run(mc, Path.of(source),
+                                  Path.of(System.getProperty("primept.exportOutput")),
+                                  System.getProperty("primept.exportWriter"));
+                mc.stop();
+            } catch (Exception e) {
+                throw new IllegalStateException("section export failed", e);
+            }
+            return false;
+        }
         if (OPTION.get() == Mode.OFF || failed)
             return false;
-        var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null)
             return false;
         if (dynamic != null && dynamic.matches(mc))

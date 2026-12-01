@@ -43,6 +43,19 @@ Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕�
 
 Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹理颜色。主世界顶面、南北面、东西面和底面的亮度系数分别为 1.0、0.8、0.6 和 0.5。方块优先采用模型指定的着色方向。每面沿用原有属性字中的三位，建网时无需邻域亮度采样。水和半透明材质按图集 alpha 从前向后合成，每条相机射线最多处理 16 层可见表面，剩余透射率降至 1/255 时提前结束。粒子和生物保持首命中裁切。
 
+## Virtual section 缓存与导出
+
+开发客户端使用 `output/virtual-sections/<存档目录名>/`。安装版默认使用游戏目录下的 `prime-pt-cache`，可用 JVM 属性 `primept.cacheRoot` 指定根目录。每个 `.pvs` 保存一个 64³ 批次的 CPU 网格、合并用格子及各槽的可用状态。完整捕获时先读取当前世界与邻域，再核对模型目录、渲染模式、透明度目录和捕获内容的指纹。命中时跳过 CPU 建网。版本、输入或校验和有变化时重新建网并原子替换，局部编辑继续按脏槽更新。缓存可以删除。
+
+在项目根目录运行以下命令可只读导出 26.3 存档目录内的主世界地形，历史版本的列在内存中经 Minecraft DataFixer 转换。
+
+```powershell
+.\gradlew.bat runClient "-PexportSave=run/saves/采葛LLYSH终"
+.\gradlew.bat runClient "-PexportSave=run/saves/GNLXC_main_v1.0.1"
+```
+
+导出器在独立游戏目录加载模型，使用 Realtime PT、软件 alpha（OMM 关闭）和客户端的树叶、生物群系混合设置。缺失列只向邻域采样提供空气与默认生物群系。输出保留包含非空气方块的全部批次，包括没有可见面的实心 section。每个新文件回读后逐槽核对。导出成功后 `sections.tsv` 列出本次有效批次的 X、Y、Z 和十六进制非空槽掩码，槽号为 `x + 4*z + 16*y`。同目录的 `catalog.bin` 是构建这些网格的模型目录。
+
 ## Nsight Graphics 抓帧
 
 在项目根目录用 PowerShell 7 运行准备脚本。它默认构建带 Slang 源码调试信息的 `nsight` 档位，并输出 Nsight 的三个启动字段。

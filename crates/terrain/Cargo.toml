@@ -10,3 +10,8 @@ mc_opacity = { path = "../mc_opacity" }
 laser_engine.workspace = true
 bytemuck.workspace = true
 rayon = "1.11"
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
+blake3 = "1"
+zstd = "0.13"
+tempfile = "3"

@@ -12,7 +12,7 @@ fn status(result: prime_pt::Result<()>) -> i32 {
 
 /// 新建会话，返回由 prime_reset 消费的独占句柄。
 /// # Safety
-/// 宿主须满足 App::new 的设备约束。
+/// 宿主须满足 App::new 的设备约束，cache_dir 为本次调用有效的 UTF-8 C 字符串。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_device(
     instance: u64,
@@ -23,7 +23,11 @@ pub unsafe extern "C" fn prime_device(
     vanilla_rt: i32,
     omm: i32,
     ser: i32,
+    cache_dir: *const std::ffi::c_char,
 ) -> *mut App {
+    let Ok(path) = unsafe { std::ffi::CStr::from_ptr(cache_dir) }.to_str() else {
+        return std::ptr::null_mut();
+    };
     match unsafe {
         App::new(
             BorrowedDevice {
@@ -40,6 +44,7 @@ pub unsafe extern "C" fn prime_device(
             } else {
                 prime_pt::Renderer::VanillaRt
             },
+            path.into(),
         )
     } {
         Ok(app) => Box::into_raw(Box::new(app)),

@@ -1,4 +1,6 @@
 //! 消费一次性捕获的 section 与邻域状态。原版模型部件、状态对遮挡规则和图集按资源世代共享。
+mod cache;
+pub use cache::SectionCache;
 mod fluid;
 mod rectangle;
 pub use rectangle::RectanglePacker;
@@ -78,7 +80,7 @@ impl ModelQuad {
     }
 }
 /// 与 BLAS 图元顺序一致的三列。每个 quad 的四个 xyz 共 48 B，属性保留原始 UV 与 RGB8。
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Mesh {
     emission: Vec<u8>,
     fluid_uv: Vec<[u32; 9]>,
@@ -321,12 +323,7 @@ impl Terrain {
         Ok(())
     }
     /// 解码资源增量并重建快照涉及的 section。
-    pub fn apply(
-        &mut self,
-        packet: &[u8],
-        batch: &mut VirtualSection,
-        mut mask: u64,
-    ) -> Result<()> {
+    pub fn apply(&mut self, packet: &[u8], batch: &mut VirtualSection, mask: u64) -> Result<()> {
         let mut r = Reader(packet);
         let width = r.word()?;
         if width != 0 {
@@ -393,10 +390,22 @@ impl Terrain {
             block.rules = self.rules.prepare(&block.model, &self.parts);
         }
         let mut faces = r.sub()?;
+        self.read_faces(&mut faces)?;
+        self.build_sections(r, batch, mask)
+    }
+    fn read_faces(&mut self, faces: &mut Reader<'_>) -> Result<()> {
         while !faces.0.is_empty() {
             self.faces
                 .insert((faces.word()?, faces.word()?), faces.word()?);
         }
+        Ok(())
+    }
+    fn build_sections(
+        &mut self,
+        mut r: Reader<'_>,
+        batch: &mut VirtualSection,
+        mut mask: u64,
+    ) -> Result<()> {
         let mut sections = Vec::new();
         while !r.0.is_empty() {
             let slot = r.word()? as usize;

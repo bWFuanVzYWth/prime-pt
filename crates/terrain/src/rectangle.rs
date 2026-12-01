@@ -407,7 +407,7 @@ fn contains(model: &Model, id: u32) -> bool {
 // 最高位标识 section 局部的流体 UV，发布时按批次统一编号。
 pub(super) const FLUID: u32 = 1 << 31;
 pub(super) const OVERLAY: u32 = 1 << 27;
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(super) struct Cell {
     pub(super) emission: u8,
     rule: u32,

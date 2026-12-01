@@ -1,8 +1,9 @@
 //! 一个世界网格对齐的 4×4×4 section BLAS 发布单位。
 use super::Mesh;
+use serde::{Deserialize, Serialize};
 
-#[derive(Default)]
-enum Section {
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+pub(super) enum Section {
     #[default]
     Unavailable,
     Empty,
@@ -10,8 +11,9 @@ enum Section {
 }
 
 /// 保留组成批次的各 section 网格。静态可见面合批打包，渲染器按材质键分组构建 BLAS。空批次无需 TLAS 槽。
+#[derive(PartialEq)]
 pub struct VirtualSection {
-    sections: [Section; 64],
+    pub(super) sections: [Section; 64],
 }
 impl Default for VirtualSection {
     fn default() -> Self {

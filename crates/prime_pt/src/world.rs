@@ -4,7 +4,8 @@ use laser_engine::chunk_manager::{
 };
 use prime_renderer::{LiveRenderer, RayGeometry, Result};
 use std::collections::HashMap;
-use terrain::{Terrain, VirtualSection};
+use std::path::PathBuf;
+use terrain::{SectionCache, Terrain, VirtualSection};
 
 /// 静态地形更新的准入事件。只有整列安装和实际移除会改变邻域就绪状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +64,9 @@ struct PartialBatch {
     center: [i64; 3],
 }
 pub(super) struct World {
-    pending_opacity: Option<mc_opacity::Catalog>,
+    pending_opacity: Option<(mc_opacity::Catalog, [u8; 32])>,
+    cache_root: PathBuf,
+    cache: Option<SectionCache>,
     pending_presets: Option<Vec<u8>>,
     packer: terrain::RectanglePacker,
     partial: Option<PartialBatch>,
@@ -86,9 +89,11 @@ fn config() -> Config {
 }
 
 impl World {
-    pub(super) fn new(renderer: LiveRenderer) -> Self {
+    pub(super) fn new(renderer: LiveRenderer, cache_root: PathBuf) -> Self {
         Self {
             pending_opacity: None,
+            cache_root,
+            cache: None,
             pending_presets: None,
             packer: Default::default(),
             renderer,
@@ -401,11 +406,15 @@ impl World {
         Ok(())
     }
 
-    pub(super) fn stage_opacity(&mut self, catalog: mc_opacity::Catalog) -> Result<()> {
+    pub(super) fn stage_opacity(
+        &mut self,
+        catalog: mc_opacity::Catalog,
+        digest: [u8; 32],
+    ) -> Result<()> {
         if !matches!(self.capture, Some(Capture::Catalog)) || self.pending_opacity.is_some() {
             return Err("unexpected opacity atlas".into());
         }
-        self.pending_opacity = Some(catalog);
+        self.pending_opacity = Some((catalog, digest));
         Ok(())
     }
 
@@ -417,6 +426,11 @@ impl World {
     ) -> Result<()> {
         let (build, mask) = match self.capture.take().ok_or("unexpected capture response")? {
             Capture::Catalog if missing == 0 && remaining == 0 => {
+                let mut cache = SectionCache::new(
+                    self.cache_root.clone(),
+                    packet,
+                    self.pending_presets.is_some(),
+                );
                 if self.pending_presets.is_some() {
                     self.catalog.enable_pbr();
                 }
@@ -433,14 +447,16 @@ impl World {
                 self.renderer
                     .prepare_materials(self.catalog.material_keys(key_atlas)?)?;
                 self.renderer.install_material_atlas(atlas)?;
-                if let Some(mut opacity) = self.pending_opacity.take() {
+                if let Some((mut opacity, digest)) = self.pending_opacity.take() {
                     let gpu = self.renderer.dispatch()?;
                     let limits = gpu
                         .micromap_limits()
                         .ok_or("opacity micromaps unavailable")?;
+                    cache.opacity(digest, limits);
                     self.catalog.prepare_opacity(&mut opacity, limits)?;
                     prime_renderer::upload_opacity(gpu, opacity.maps())?;
                 }
+                self.cache = Some(cache);
                 return Ok(());
             }
             Capture::Sections(build, mask)
@@ -464,7 +480,19 @@ impl World {
             .take()
             .map(|partial| partial.batch)
             .unwrap_or_default();
-        self.catalog.apply(packet, &mut batch, mask)?;
+        if mask == u64::MAX
+            && let Some(cache) = &self.cache
+        {
+            batch = cache.capture(
+                &mut self.catalog,
+                build.chunk.coord.map(|c| c as i32),
+                packet,
+                mask,
+                false,
+            )?;
+        } else {
+            self.catalog.apply(packet, &mut batch, mask)?;
+        }
         if remaining != 0 {
             self.partial = Some(PartialBatch {
                 build,
@@ -545,7 +573,7 @@ mod tests {
 
     #[test]
     fn four_captures_share_one_coverage_publication() {
-        let mut world = World::new(LiveRenderer::default());
+        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
         world.regions =
             State::new(config().with_bounds(Some(Bounds::new([0; 3], [2, 1, 2]).unwrap())));
         world.settings = Some(0);
@@ -572,7 +600,7 @@ mod tests {
 
     #[test]
     fn missing_halo_sleeps_until_last_column_returns() {
-        let mut world = World::new(LiveRenderer::default());
+        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
         let bounds = Bounds::new([0; 3], [1; 3]).unwrap();
         world.regions = State::new(config().with_bounds(Some(bounds)));
         world.settings = Some(0);
@@ -605,7 +633,7 @@ mod tests {
 
     #[test]
     fn partial_capture_revisits_edited_slots_before_publication() {
-        let mut world = World::new(LiveRenderer::default());
+        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
         world.regions =
             State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
         world.settings = Some(0);
@@ -634,7 +662,7 @@ mod tests {
 
     #[test]
     fn vertical_motion_reuses_overlap_and_edits_capture_one_slot() {
-        let mut world = World::new(LiveRenderer::default());
+        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
         let bounds = Bounds::new([0, -1, 0], [1, 12, 1]).unwrap();
         world.regions = State::new(config().with_bounds(Some(bounds)));
         world.settings = Some(0);

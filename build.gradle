@@ -44,15 +44,25 @@ tasks.named('processResources') {
     inputs.property('modVersion', project.version)
     filesMatching('fabric.mod.json') { expand(modVersion: project.version) }
 }
+def exportSave = providers.gradleProperty('exportSave').map { file(it).canonicalFile }
+def cacheRoot = file('output/virtual-sections')
+def exportGame = file("build/section-export/${exportSave.orNull?.name}/game")
+def exportWriter = new File(cargoTarget, 'release/examples/section_export.exe')
 loom {
     accessWidenerPath = file("src/main/resources/prime_pt.accesswidener")
     runs {
         client {
             client()
-            runDir 'run'
+            runDir exportSave.isPresent() ? exportGame.absolutePath : 'run'
+            vmArgs "-Dprimept.cacheRoot=${cacheRoot.absolutePath}"
             vmArgs '--enable-native-access=ALL-UNNAMED'
             programArgs '--graphicsBackend', 'VULKAN'
-            if (providers.gradleProperty('world').isPresent()) {
+            if (exportSave.isPresent()) {
+                vmArgs "-Dprimept.exportSave=${exportSave.get()}",
+                       "-Dprimept.exportOutput=${new File(cacheRoot, exportSave.get().name)}",
+                       "-Dprimept.exportWriter=${exportWriter.absolutePath}", '-Xmx8G'
+                programArgs '--quickPlaySingleplayer', 'host'
+            } else if (providers.gradleProperty('world').isPresent()) {
                 programArgs '--quickPlaySingleplayer', providers.gradleProperty('world').get()
             }
         }
@@ -62,7 +72,32 @@ loom {
 // 让 Fabric 从发布 JAR 发现模组，开发客户端也走相同的 DLL 加载路径。
 tasks.named('runClient') {
     dependsOn tasks.named('jar')
+    if (exportSave.isPresent()) {
+        dependsOn 'buildSectionExporter'
+        doFirst {
+            // 只给隔离宿主复制维度及注册表配置。源世界地形仅由导出器读取。
+            def source = exportSave.get()
+            if (!new File(source,'dimensions/minecraft/overworld/region').isDirectory())
+                throw new GradleException("Missing overworld regions in ${source}")
+            copy {
+                from source
+                include 'level.dat', 'data/minecraft/world_gen_settings.dat', 'datapacks/**'
+                into new File(exportGame,'saves/host')
+            }
+            copy {
+                from file('run')
+                include 'options.txt', 'resourcepacks/**'
+                into exportGame
+            }
+        }
+    }
     setClasspath(files(classpath.files - sourceSets.main.output.files + tasks.jar.archiveFile.get().asFile))
+}
+
+tasks.register('buildSectionExporter', Exec) {
+    workingDir rootDir
+    environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath
+    commandLine 'cargo', 'build', '--locked', '--release', '-p', 'terrain', '--example', 'section_export'
 }
 
 publishing {
