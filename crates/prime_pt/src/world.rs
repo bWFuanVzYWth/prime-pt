@@ -73,6 +73,8 @@ struct CapturedBuild {
 }
 
 struct PreparedBuild {
+    #[cfg(feature = "upload-bench")]
+    stages: [std::time::Duration; 4],
     batch: VirtualSection,
     rectangles: terrain::RectangleCache,
     geometry: Option<prime_renderer::PreparedSection>,
@@ -86,17 +88,31 @@ impl CapturedBuild {
         materials: prime_renderer::SectionMaterials<'_>,
     ) -> Result<Option<PreparedBuild>> {
         let mut batch = std::mem::take(&mut self.batch);
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
         catalog.build_captured(&self.slots, &mut batch, self.mask)?;
         if previous.is_some_and(|old| !batch.retain_changes(&old.batch)) {
             return Ok(None);
         }
+        #[cfg(feature = "upload-bench")]
+        let meshed = std::time::Instant::now();
+        let mut packer = terrain::RectanglePacker::default();
         let ((v, a, i, e), rectangles) = batch.pack_update(
             previous.map(|r| (&r.batch, &r.rectangles)),
             catalog,
-            &mut Default::default(),
+            &mut packer,
         );
+        #[cfg(feature = "upload-bench")]
+        let packed = std::time::Instant::now();
         let geometry = materials.prepare(v, a, i, e, catalog.worker_pool())?;
         Ok(Some(PreparedBuild {
+            #[cfg(feature = "upload-bench")]
+            stages: [
+                meshed - start,
+                packer.merge_time,
+                (packed - meshed).saturating_sub(packer.merge_time),
+                packed.elapsed(),
+            ],
             batch,
             rectangles,
             geometry,
@@ -104,11 +120,21 @@ impl CapturedBuild {
     }
 }
 
+#[cfg(feature = "upload-bench")]
+#[derive(Default)]
+pub(super) struct UploadTimings {
+    pub upload: std::time::Duration,
+    pub stages: [std::time::Duration; 4],
+    pub batch: std::time::Duration,
+    pub material: [std::time::Duration; 4],
+    pub counts: [u64; 3],
+}
+
 pub(super) struct World {
     #[cfg(feature = "upload-bench")]
     pub(super) bench_bounds: Option<Bounds>,
     #[cfg(feature = "upload-bench")]
-    pub(super) bench_upload: std::time::Duration,
+    pub(super) timings: UploadTimings,
     pending_opacity: Option<mc_opacity::Catalog>,
     pending_presets: Option<Vec<u8>>,
     captures: Vec<CapturedBuild>,
@@ -137,7 +163,7 @@ impl World {
             #[cfg(feature = "upload-bench")]
             bench_bounds: None,
             #[cfg(feature = "upload-bench")]
-            bench_upload: Default::default(),
+            timings: Default::default(),
             pending_opacity: None,
             pending_presets: None,
             captures: Vec::new(),
@@ -575,6 +601,8 @@ impl World {
             return Ok(());
         }
         self.catalog.prepare_workers()?;
+        #[cfg(feature = "upload-bench")]
+        let batch_start = std::time::Instant::now();
         let catalog = &self.catalog;
         let pool = catalog.worker_pool().expect("prepared section workers");
         let (materials, mut gpu) = self.renderer.section_upload();
@@ -606,6 +634,18 @@ impl World {
                 let (handle, prepared) = prepared?;
                 let region = if let Some(prepared) = prepared {
                     #[cfg(feature = "upload-bench")]
+                    if let Some(mesh) = &prepared.geometry {
+                        for (peak, time) in
+                            self.timings.material.iter_mut().zip(mesh.material_times)
+                        {
+                            *peak = (*peak).max(time);
+                        }
+                        for (sum, value) in self.timings.counts.iter_mut().zip(mesh.bench_counts())
+                        {
+                            *sum += value;
+                        }
+                    }
+                    #[cfg(feature = "upload-bench")]
                     let start = std::time::Instant::now();
                     let geometry = match prepared.geometry {
                         Some(mesh) => Some(
@@ -615,7 +655,10 @@ impl World {
                     };
                     #[cfg(feature = "upload-bench")]
                     {
-                        self.bench_upload += start.elapsed();
+                        self.timings.upload += start.elapsed();
+                        for (peak, stage) in self.timings.stages.iter_mut().zip(prepared.stages) {
+                            *peak = (*peak).max(stage);
+                        }
                     }
                     Some(Region {
                         batch: prepared.batch,
@@ -630,6 +673,10 @@ impl World {
             }
             Ok(())
         });
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings.batch += batch_start.elapsed();
+        }
         if let Err(error) = result {
             for (_, _, region) in ready {
                 if let Some(id) = region.and_then(|r| r.geometry) {

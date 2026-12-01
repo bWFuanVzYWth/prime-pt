@@ -53,8 +53,9 @@ fn light_quad(index: usize, vertices: Quad, emission: f32, flags: u32) -> Option
     })
 }
 
-struct Face {
-    index: usize,
+// 段内每面使用相同的分桶和透明度处理；UV 规则地址和纹理坐标仍逐面保留。
+struct FaceRun {
+    range: std::ops::Range<usize>,
     key: DecodeKey,
     single: bool,
     dielectric: bool,
@@ -68,7 +69,7 @@ fn visit_faces(
     cull_back: bool,
     atlas: Option<&mers::Atlas>,
     emission: &[f32],
-    mut visit: impl FnMut(Face),
+    mut visit: impl FnMut(FaceRun),
 ) -> Result<()> {
     if words.first() != Some(&u32::try_from(n)?) || words.len() < 1 + 9 * n {
         return Err("invalid static quad columns".into());
@@ -89,9 +90,10 @@ fn decode_faces(
     cull_back: bool,
     atlas: Option<&mers::Atlas>,
     emission: &[f32],
-    mut visit: impl FnMut(Face),
+    mut visit: impl FnMut(FaceRun),
 ) -> Result<()> {
     let mut last = None;
+    let mut pending: Option<FaceRun> = None;
     for (local, (&flags, uv)) in flags.iter().zip(records.as_chunks::<8>().0).enumerate() {
         let index = base + local;
         let (key, rule_len, mask, overlay_light) = if flags & TILED == 0 {
@@ -132,14 +134,27 @@ fn decode_faces(
         };
         let dielectric = flags & TRANSLUCENT != 0 || mask & mers::features::DIELECTRIC != 0;
         let mixed = flags & TRANSLUCENT == 0 && mask & mers::features::NON_DIELECTRIC != 0;
-        visit(Face {
-            index,
+        let single = cull_back && flags & SINGLE_SIDED != 0;
+        if let Some(run) = pending.as_mut()
+            && (run.key, run.single, run.dielectric, run.mixed, run.rule_len)
+                == (key, single, dielectric, mixed, rule_len)
+        {
+            run.range.end = index + 1;
+            continue;
+        }
+        if let Some(run) = pending.replace(FaceRun {
+            range: index..index + 1,
             key,
-            single: cull_back && flags & SINGLE_SIDED != 0,
+            single,
             dielectric,
             mixed,
             rule_len,
-        });
+        }) {
+            visit(run);
+        }
+    }
+    if let Some(run) = pending {
+        visit(run);
     }
     Ok(())
 }
@@ -271,45 +286,48 @@ impl Mesh {
             .collect()
     }
     // 一个命中记录内保留原图元顺序，压紧属性列，只复制该组使用的规则。
-    fn select(&self, faces: &[Face]) -> Self {
+    fn select(&self, faces: &[FaceRun]) -> Self {
         let n = self.positions.len();
         let (records, rules) = self.words[1 + n..].split_at(8 * n);
-        let mut positions = Vec::with_capacity(faces.len());
-        let mut words = Vec::with_capacity(1 + 9 * faces.len());
+        let count = faces.iter().map(|run| run.range.len()).sum();
+        let mut positions = Vec::with_capacity(count);
+        let mut words = Vec::with_capacity(1 + 9 * count);
         let mut indices = Vec::new();
         let mut emission = Vec::new();
-        words.push(faces.len() as u32);
-        for face in faces {
-            let i = face.index;
-            positions.push(self.positions[i]);
-            words.push(self.words[1 + i]);
+        words.push(count as u32);
+        for run in faces {
+            let (start, end) = (run.range.start, run.range.end);
+            positions.extend_from_slice(&self.positions[start..end]);
+            words.extend_from_slice(&self.words[1 + start..1 + end]);
             if !self.indices.is_empty() {
-                indices.extend_from_slice(&self.indices[2 * i..2 * i + 2]);
+                indices.extend_from_slice(&self.indices[2 * start..2 * end]);
             }
             if !self.emission.is_empty() {
-                emission.push(self.emission[i]);
+                emission.extend_from_slice(&self.emission[start..end]);
             }
         }
         let mut table = Vec::new();
         let mut last = None;
         for face in faces {
-            let uv = &records[8 * face.index..8 * face.index + 8];
+            let span = &records[8 * face.range.start..8 * face.range.end];
             if face.rule_len == 0 {
-                words.extend_from_slice(uv);
+                words.extend_from_slice(span);
                 continue;
             }
-            let address = uv[0] as usize;
-            let local = match last {
-                Some((previous, local)) if previous == address => local,
-                _ => {
-                    let local = table.len() as u32;
-                    table.extend_from_slice(&rules[address..address + face.rule_len]);
-                    last = Some((address, local));
-                    local
-                }
-            };
-            words.push(local);
-            words.extend_from_slice(&uv[1..]);
+            for uv in span.chunks_exact(8) {
+                let address = uv[0] as usize;
+                let local = match last {
+                    Some((previous, local)) if previous == address => local,
+                    _ => {
+                        let local = table.len() as u32;
+                        table.extend_from_slice(&rules[address..address + face.rule_len]);
+                        last = Some((address, local));
+                        local
+                    }
+                };
+                words.push(local);
+                words.extend_from_slice(&uv[1..]);
+            }
         }
         words.extend(table);
         Self {
@@ -325,6 +343,7 @@ impl Mesh {
         &self,
         mode: Renderer,
         direct_atlas: Option<&mers::Atlas>,
+        prefix_words: usize,
     ) -> (Vec<u32>, u32) {
         let n = self.positions.len();
         let flags = &self.words[1..=n];
@@ -334,8 +353,10 @@ impl Mesh {
         } else {
             0
         };
-        let mut packed =
-            Vec::with_capacity(1 + n * (6 + attributes + 2 * usize::from(direct_atlas.is_some())));
+        let mut packed = Vec::with_capacity(
+            prefix_words + 1 + n * (6 + attributes + 2 * usize::from(direct_atlas.is_some())),
+        );
+        packed.resize(prefix_words, 0);
         packed.push(n as u32 | 0x80000000);
         let mut lowest_alpha = 255;
         let mut lowest_inverse_max = 255;
@@ -362,8 +383,9 @@ impl Mesh {
         mode: Renderer,
         has_micromaps: bool,
         hardware_cull: bool,
-        group: &[Face],
+        group: &[FaceRun],
         atlas: Option<&mers::Atlas>,
+        prefix_words: usize,
     ) -> Result<PackedGroup> {
         let face = &group[0];
         let n = self.positions.len();
@@ -385,11 +407,16 @@ impl Mesh {
         let words = if face.key.fixed_rectangle() {
             let direct_atlas =
                 atlas.filter(|_| mode == Renderer::RealtimePt && face.key.direct_mers());
-            let (words, bounds) = self.pack_fixed_rectangles(mode, direct_atlas);
+            let (words, bounds) = self.pack_fixed_rectangles(mode, direct_atlas, prefix_words);
             coverage |= bounds;
             words
         } else {
-            mode.quad_attributes(&self.positions, self.words, &self.emission)?
+            mode.quad_attributes_prefixed(
+                &self.positions,
+                self.words,
+                &self.emission,
+                prefix_words,
+            )?
         };
         Ok(PackedGroup {
             positions: self.positions,
@@ -419,10 +446,39 @@ struct PackedGroup {
     coverage: u32,
 }
 
+const SINGLE_HEADER: usize = 8;
+
 // 每个虚拟 section 一个 TLAS 实例，材质由 BLAS 的 GeometryIndex 在 SBT 中选取。
 // 远端灯光持有整组 quad 号，直接映射回该段的局部属性与 UV 规则。
-fn pack_groups(hardware_cull: bool, groups: Vec<(u32, PackedGroup)>) -> Result<PreparedSection> {
+fn pack_groups(
+    hardware_cull: bool,
+    mut groups: Vec<(u32, PackedGroup)>,
+) -> Result<PreparedSection> {
     let first = groups[0].0;
+    if groups.len() == 1 {
+        let (_, mut group) = groups.pop().unwrap();
+        let n = u32::try_from(group.positions.len())?;
+        group.words[..SINGLE_HEADER].copy_from_slice(&[
+            u32::MAX,
+            0,
+            0,
+            0,
+            SINGLE_HEADER as u32,
+            0,
+            group.coverage,
+            n,
+        ]);
+        return Ok(PreparedSection {
+            #[cfg(feature = "upload-bench")]
+            material_times: Default::default(),
+            positions: group.positions,
+            words: group.words,
+            ranges: vec![(n, group.opaque, group.indices)],
+            first,
+            hardware_cull,
+            lights: group.lights,
+        });
+    }
     let span = (groups.last().unwrap().0 - first + 1) as usize;
     let mut ranges: Vec<_> = (0..span).map(|_| (0, false, Vec::new())).collect();
     let count = groups.iter().map(|(_, g)| g.positions.len()).sum::<usize>();
@@ -430,14 +486,13 @@ fn pack_groups(hardware_cull: bool, groups: Vec<(u32, PackedGroup)>) -> Result<P
     let n_lights = groups.iter().map(|(_, g)| g.lights.len()).sum();
     let mut lights = Vec::with_capacity(n_lights);
     // 每个实际 GeometryIndex 直接索引四字描述符。只有多段 BLAS 需要按全局 quad 反查段号。
-    let multi = groups.len() > 1;
     let map = 4 + 4 * span;
-    let header_words = map + if multi { count } else { 0 };
+    let header_words = map + count;
     let mut words =
         Vec::with_capacity(header_words + groups.iter().map(|(_, g)| g.words.len()).sum::<usize>());
     words.resize(header_words, 0);
     words[0] = u32::MAX;
-    words[1] = if multi { u32::try_from(map)? } else { 0 };
+    words[1] = u32::try_from(map)?;
     for (record, g) in groups {
         let slot = (record - first) as usize;
         let base = positions.len();
@@ -450,9 +505,7 @@ fn pack_groups(hardware_cull: bool, groups: Vec<(u32, PackedGroup)>) -> Result<P
             u32::try_from(n)?,
         ];
         words[4 + 4 * slot..8 + 4 * slot].copy_from_slice(&descriptor);
-        if multi {
-            words[map + base..map + base + n].fill(slot as u32);
-        }
+        words[map + base..map + base + n].fill(slot as u32);
         words.extend_from_slice(&g.words);
         positions.extend_from_slice(&g.positions);
         for light in &g.lights {
@@ -465,6 +518,8 @@ fn pack_groups(hardware_cull: bool, groups: Vec<(u32, PackedGroup)>) -> Result<P
         }
     }
     Ok(PreparedSection {
+        #[cfg(feature = "upload-bench")]
+        material_times: Default::default(),
         positions,
         words,
         ranges,
@@ -525,6 +580,9 @@ pub struct SectionMaterials<'a> {
 
 /// 已完成 CPU 材质分组的单区块。仅由持有对应 Vulkan 资源代的调用者提交。
 pub struct PreparedSection {
+    /// 材质解码、分桶、各段编码和 BLAS 属性拼装的墙钟时间，供区块基准采样。
+    #[cfg(feature = "upload-bench")]
+    pub material_times: [std::time::Duration; 4],
     positions: Vec<Quad>,
     words: Vec<u32>,
     ranges: Vec<(u32, bool, Vec<u32>)>,
@@ -533,6 +591,16 @@ pub struct PreparedSection {
     lights: Vec<LightQuad>,
 }
 impl PreparedSection {
+    /// 面数、非空材质段数和最终着色属性字节数，用于验证前后负载。
+    #[cfg(feature = "upload-bench")]
+    pub fn bench_counts(&self) -> [u64; 3] {
+        [
+            self.positions.len() as u64,
+            self.ranges.iter().filter(|r| r.0 != 0).count() as u64,
+            self.words.len() as u64 * 4,
+        ]
+    }
+
     /// 在拥有同代设备的渲染线程录制该区块的 BLAS 和光源。
     pub fn upload(self, gpu: &mut RayDispatch) -> Result<RayGeometry> {
         let Self {
@@ -542,6 +610,7 @@ impl PreparedSection {
             first,
             hardware_cull,
             lights,
+            ..
         } = self;
         let ranges: Vec<_> = ranges
             .iter()
@@ -592,6 +661,8 @@ impl SectionMaterials<'_> {
         if !indices.is_empty() && indices.len() != 2 * n {
             return Err("invalid static quad opacity indices".into());
         }
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
         let optical = atlas.filter(|_| mode == Renderer::RealtimePt);
         const FACE_BLOCK: usize = 1024;
         let blocks = if let Some(pool) = pool.filter(|_| n > FACE_BLOCK) {
@@ -607,7 +678,7 @@ impl SectionMaterials<'_> {
                     .enumerate()
                     .map(|(block, flags)| {
                         let start = block * FACE_BLOCK;
-                        let mut faces = Vec::with_capacity(flags.len());
+                        let mut faces = Vec::new();
                         decode_faces(
                             start,
                             flags,
@@ -623,7 +694,7 @@ impl SectionMaterials<'_> {
                     .collect::<Result<Vec<_>>>()
             })?
         } else {
-            let mut faces = Vec::with_capacity(n);
+            let mut faces = Vec::new();
             visit_faces(n, &attributes, mapped, optical, &emission, |face| {
                 faces.push(face)
             })?;
@@ -632,8 +703,10 @@ impl SectionMaterials<'_> {
         if n == 0 {
             return Ok(None);
         }
+        #[cfg(feature = "upload-bench")]
+        let decoded = std::time::Instant::now();
         // SBT 槽位已经给定全序。按槽追加一次，同时保留各段内部的原始面顺序。
-        let mut buckets: Vec<Vec<Face>> = (0..keys.len()).map(|_| Vec::new()).collect();
+        let mut buckets: Vec<Vec<FaceRun>> = (0..keys.len()).map(|_| Vec::new()).collect();
         let mut last = None;
         let mut hardware_cull = true;
         for mut face in blocks.into_iter().flatten() {
@@ -651,21 +724,23 @@ impl SectionMaterials<'_> {
             };
             face.key = keys[slot];
             if mode == Renderer::RealtimePt && face.dielectric {
-                let flags = &mut attributes[1 + face.index];
                 face.single = false;
-                let maps = indices.get_mut(2 * face.index..2 * face.index + 2);
-                if face.mixed {
-                    // 已烘焙的 alpha 微图可能剔除透明玻璃，混合面必须按可见纹素判定。
-                    if let Some(maps) = maps {
-                        if maps.iter().any(|&v| v != mc_opacity::OPAQUE) {
-                            *flags |= CUTOUT;
+                for index in face.range.clone() {
+                    let flags = &mut attributes[1 + index];
+                    let maps = indices.get_mut(2 * index..2 * index + 2);
+                    if face.mixed {
+                        // 已烘焙的 alpha 微图可能剔除透明玻璃，混合面必须按可见纹素判定。
+                        if let Some(maps) = maps {
+                            if maps.iter().any(|&v| v != mc_opacity::OPAQUE) {
+                                *flags |= CUTOUT;
+                            }
+                            maps.fill(mc_opacity::UNKNOWN);
                         }
-                        maps.fill(mc_opacity::UNKNOWN);
-                    }
-                } else {
-                    *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
-                    if let Some(maps) = maps {
-                        maps.fill(mc_opacity::OPAQUE);
+                    } else {
+                        *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
+                        if let Some(maps) = maps {
+                            maps.fill(mc_opacity::OPAQUE);
+                        }
                     }
                 }
             }
@@ -683,18 +758,20 @@ impl SectionMaterials<'_> {
             .enumerate()
             .filter(|(_, g)| !g.is_empty())
             .collect();
+        #[cfg(feature = "upload-bench")]
+        let routed = std::time::Instant::now();
         let groups = if active.len() == 1 {
             let (slot, group) = active.pop().unwrap();
             vec![(
                 u32::try_from(slot)?,
-                mesh.prepare(mode, mapped, hardware_cull, &group, atlas)?,
+                mesh.prepare(mode, mapped, hardware_cull, &group, atlas, SINGLE_HEADER)?,
             )]
         } else {
-            let prepare = |(slot, group): (usize, Vec<Face>)| -> Result<_> {
+            let prepare = |(slot, group): (usize, Vec<FaceRun>)| -> Result<_> {
                 Ok((
                     u32::try_from(slot)?,
                     mesh.select(&group)
-                        .prepare(mode, mapped, hardware_cull, &group, atlas)?,
+                        .prepare(mode, mapped, hardware_cull, &group, atlas, 0)?,
                 ))
             };
             if let Some(pool) = pool {
@@ -712,7 +789,20 @@ impl SectionMaterials<'_> {
                     .collect::<Result<Vec<_>>>()?
             }
         };
-        pack_groups(hardware_cull, groups).map(Some)
+        #[cfg(feature = "upload-bench")]
+        let encoded = std::time::Instant::now();
+        let prepared = pack_groups(hardware_cull, groups)?;
+        #[cfg(feature = "upload-bench")]
+        let prepared = PreparedSection {
+            material_times: [
+                decoded - start,
+                routed - decoded,
+                encoded - routed,
+                encoded.elapsed(),
+            ],
+            ..prepared
+        };
+        Ok(Some(prepared))
     }
 }
 
@@ -814,8 +904,8 @@ mod tests {
 
     #[test]
     fn split_preserves_winding_micromaps_and_relocates_only_used_rules() {
-        let flags = [TILED, 0, TILED | SINGLE_SIDED, TILED];
-        let offsets = [0, 0, 4, 4];
+        let flags = [TILED, 0, TILED | SINGLE_SIDED, TILED | SINGLE_SIDED];
+        let offsets = [0, 0, 4, 0];
         let mut words = vec![4];
         words.extend(flags);
         for address in offsets {
@@ -840,16 +930,27 @@ mod tests {
             }
         })
         .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].range, 2..4);
         let single = mesh.select(&selected);
-        assert_eq!(single.positions, [mesh.positions[2]]);
-        assert_eq!(single.indices, [4, 5]);
-        assert_eq!(single.emission, [0.25]);
+        assert_eq!(single.positions, mesh.positions[2..4]);
+        assert_eq!(single.indices, [4, 5, 6, 7]);
+        assert_eq!(single.emission, [0.25, 1.]);
         assert_eq!(
             single.words,
             [
-                1,
+                2,
+                TILED | SINGLE_SIDED,
                 TILED | SINGLE_SIDED,
                 0,
+                1,
+                1,
+                0,
+                1,
+                10,
+                11,
+                12,
+                4,
                 1,
                 1,
                 0,
@@ -860,7 +961,11 @@ mod tests {
                 0,
                 2,
                 10,
-                20
+                20,
+                0,
+                2,
+                0,
+                4
             ]
         );
     }

@@ -51,8 +51,19 @@ impl Renderer {
     pub fn quad_attributes(
         self,
         points: &[[[f32; 3]; 4]],
-        mut words: Vec<u32>,
+        words: Vec<u32>,
         emission: &[f32],
+    ) -> Result<Vec<u32>> {
+        self.quad_attributes_prefixed(points, words, emission, 0)
+    }
+
+    // 单段静态 BLAS 直接在最终属性缓冲中预留段头。
+    fn quad_attributes_prefixed(
+        self,
+        points: &[[[f32; 3]; 4]],
+        words: Vec<u32>,
+        emission: &[f32],
+        prefix_words: usize,
     ) -> Result<Vec<u32>> {
         if self == Self::RealtimePt {
             let n = points.len();
@@ -63,13 +74,21 @@ impl Renderer {
             {
                 return Err("invalid quad attributes".into());
             }
-            let mut packed = Vec::with_capacity(words.len() + PT_ATTRIBUTE_WORDS * n);
+            let mut packed =
+                Vec::with_capacity(prefix_words + words.len() + PT_ATTRIBUTE_WORDS * n);
+            packed.resize(prefix_words, 0);
             packed.extend_from_slice(&words[..end]);
             append_pt_attributes(&mut packed, points, emission);
             packed.extend_from_slice(&words[end..]);
-            words = packed;
+            return Ok(packed);
         }
-        Ok(words)
+        if prefix_words == 0 {
+            return Ok(words);
+        }
+        let mut packed = Vec::with_capacity(prefix_words + words.len());
+        packed.resize(prefix_words, 0);
+        packed.extend(words);
+        Ok(packed)
     }
 
     fn program(

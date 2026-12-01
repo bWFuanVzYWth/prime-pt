@@ -21,8 +21,8 @@ public final class UploadBench {
         /** 返回本会话的上传测量。 */
         UploadBench uploadBench();
     }
-    private record Frame(int published, long capture, long nativeFrame, long hostUpload, long gap) {
-    }
+    private record Frame(int published, long capture, long nativeFrame, long[] stages, long workers,
+                         long gap) {}
     private final ArrayList<Frame> frames = new ArrayList<>();
     private final LevelChunk[] columns = new LevelChunk[16 * 16];
     private final LevelChunk air;
@@ -31,7 +31,8 @@ public final class UploadBench {
     private final MethodHandle visible;
     private final MemorySegment app, timing;
     private final long seed = Long.getLong("primept.benchSeed", 227);
-    private long hostUpload;
+    private long[] stages;
+    private long captureWorkers;
     private long stones, requested, start, frameStart, captureEnd, drawStart, drawTime, drain,
         finish;
     private int warmFrames, count;
@@ -40,7 +41,7 @@ public final class UploadBench {
     /** 在正式捕获前填充原版区块容器，预热和创建输入的时间不计入测量。 */
     public UploadBench(Arena arena, Path dll, MemorySegment app) throws Throwable {
         this.app = app;
-        timing = arena.allocate(JAVA_LONG);
+        timing = arena.allocate(JAVA_LONG, 14);
         var library = SymbolLookup.libraryLookup(dll, arena);
         var linker = Linker.nativeLinker();
         var domain = linker.downcallHandle(
@@ -115,24 +116,37 @@ public final class UploadBench {
         if (start == 0)
             start = now;
         if (frameStart != 0)
-            frames.add(
-                new Frame(count, captureEnd - frameStart, drawTime, hostUpload, now - frameStart));
+            frames.add(new Frame(count, captureEnd - frameStart, drawTime, stages, captureWorkers,
+                                 now - frameStart));
         if (finish != 0) {
             if (requested != -1L)
                 throw new IllegalStateException("incomplete capture set");
             var lines = new ArrayList<String>();
             lines.add("seed\tstones\tvisible\ttotal_ns\tdrain_ns");
             lines.add(seed + "\t" + stones + "\t" + count + "\t" + (finish - start) + "\t" + drain);
-            lines.add("visible\tcapture_ns\tnative_frame_ns\thost_upload_ns\tgap_ns");
+            lines.add(String.join("\t", "visible", "capture_ns", "native_frame_ns",
+                                  "host_upload_ns", "mesh_peak_ns", "merge_peak_ns",
+                                  "assemble_peak_ns", "material_peak_ns", "batch_ns",
+                                  "fence_wait_ns", "decode_peak_ns", "route_peak_ns",
+                                  "encode_peak_ns", "concat_peak_ns", "quads", "groups",
+                                  "attribute_bytes", "capture_workers_ns", "gap_ns"));
             for (var f : frames)
                 lines.add(f.published + "\t" + f.capture + "\t" + f.nativeFrame + "\t" +
-                          f.hostUpload + "\t" + f.gap);
+                          java.util.Arrays.stream(f.stages)
+                              .mapToObj(Long::toString)
+                              .collect(java.util.stream.Collectors.joining("\t")) +
+                          "\t" + f.workers + "\t" + f.gap);
             Files.write(Minecraft.getInstance().gameDirectory.toPath().resolve("upload.tsv"),
                         lines);
             saved = true;
             Minecraft.getInstance().execute(Minecraft.getInstance()::stop);
         }
         frameStart = now;
+        captureWorkers = 0;
+    }
+    /** 记录游戏线程调用单槽任务或等待本次并行快照的墙钟时间。 */
+    public void recordWorkers(long elapsed) {
+        captureWorkers += elapsed;
     }
     /** FFM 捕获交接完成，随后由原生帧排空建网与发布工作。 */
     public void endCapture() {
@@ -153,7 +167,7 @@ public final class UploadBench {
             return;
         }
         count = (int)visible.invokeExact(app, 0, timing);
-        hostUpload = timing.get(JAVA_LONG, 0);
+        stages = timing.toArray(JAVA_LONG);
         if (count < 0 || count > 64)
             throw new IllegalStateException("invalid visibility");
         if (count == 64 && finish == 0) {

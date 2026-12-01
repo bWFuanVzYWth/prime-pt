@@ -3,6 +3,9 @@ name = "terrain"
 version.workspace = true
 edition.workspace = true
 
+[features]
+upload-bench = []
+
 [dependencies]
 mers = { path = "../mers" }
 mc_rt_surface = { path = "../mc_rt_surface" }

@@ -125,6 +125,8 @@ impl VirtualSection {
         catalog: &super::Terrain,
         packer: &mut super::RectanglePacker,
     ) -> (PackedGeometry, RectangleCache) {
+        #[cfg(feature = "upload-bench")]
+        let merge_start = std::time::Instant::now();
         let meshes = self
             .sections
             .iter()
@@ -186,6 +188,10 @@ impl VirtualSection {
                 .iter_mut()
                 .enumerate()
                 .for_each(|band| build(&mut packer.scratch, band));
+        }
+        #[cfg(feature = "upload-bench")]
+        {
+            packer.merge_time = merge_start.elapsed();
         }
         let bands = next.bands.iter().enumerate().filter_map(|(i, b)| {
             if inherited & (1 << i) != 0 {

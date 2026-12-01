@@ -56,6 +56,8 @@ python scripts/bench_upload.py --baseline output/benchmarks/baseline.json --outp
 
 默认 `--seed 227 --budget 2`。JSON 保留逐帧采样、帧间隔 P50/P95/P99/最大值、发布吞吐量和末帧 fence 等待。总耗时从第一次捕获计到末帧 GPU 完成。帧间隔从本帧进入捕获计到下一帧进入捕获。`host_upload_ms` 是渲染线程录制区块几何及光源上传的耗时，已包含在调用它的阶段内。对比时保持设备、驱动、后台负载与参数一致。`--max-regression-pct` 可为总耗时和帧间隔 P95 设置回归容许涨幅，超出时脚本以非零状态退出。
 
+`stages_ms` 的分位数摘要覆盖槽建网、矩形合并、几何列拼装、材质准备和提交前的 fence 等待。材质准备内再记录解码、按 SBT 记录分段、段内属性编码和最终缓冲拼装。`*_peak_ns` 取同一帧内单个虚拟 section 的最大耗时，各阶段可属于不同区块。`batch_ns` 记录渲染线程收齐整批并录制上传的墙钟时间。`geometry` 给出累计四边形数、非空 SBT 段数和着色属性字节数。原始样本在 `frames` 中，时间单位为纳秒。`capture_workers_ns` 是游戏线程执行单槽快照或等待并行槽任务的墙钟时间，包含在 `capture_ns` 中。
+
 ## Virtual section 离线导出
 
 实时客户端在内存中构建 64³ 虚拟 section。局部更新只捕获脏槽，并复用已发布的其余网格。显式导出会将网格写入 `output/virtual-sections/<存档目录名>/`。

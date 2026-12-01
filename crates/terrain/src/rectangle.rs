@@ -523,6 +523,9 @@ impl Mesh {
 /// 一个发布者在各法向层段间分配独立暂存，每次只打包一个虚拟区块。
 #[derive(Default)]
 pub struct RectanglePacker {
+    /// 最近一次各层并行矩形合并的墙钟时间。
+    #[cfg(feature = "upload-bench")]
+    pub merge_time: std::time::Duration,
     pub(super) scratch: Option<BandScratch>,
 }
 

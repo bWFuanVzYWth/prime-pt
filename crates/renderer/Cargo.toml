@@ -3,6 +3,9 @@ name = "prime_renderer"
 version.workspace = true
 edition.workspace = true
 
+[features]
+upload-bench = []
+
 [dependencies]
 rayon = "1.11"
 mers = { path = "../mers" }

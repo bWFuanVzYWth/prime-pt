@@ -66,6 +66,10 @@ def run(args):
             "host_upload_ms": distribution([f["host_upload_ns"] for f in frames]),
             "capture_ms": distribution([f["capture_ns"] for f in frames]),
             "native_frame_ms": distribution([f["native_frame_ns"] for f in frames]),
+            "stages_ms": {name: distribution([f[name + "_ns"] for f in frames])
+                          for name in ("mesh_peak", "merge_peak", "assemble_peak", "material_peak", "batch", "fence_wait",
+                                       "decode_peak", "route_peak", "encode_peak", "concat_peak", "capture_workers")},
+            "geometry": {k: sum(f[k] for f in frames) for k in ("quads", "groups", "attribute_bytes")},
             "frames": frames,
         }
 

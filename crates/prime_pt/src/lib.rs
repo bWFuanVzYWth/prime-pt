@@ -27,11 +27,18 @@ impl App {
 
     /// 查询已发布到静态实例前缀的 BLAS 数量。最终采样可等待本会话帧 fence。
     #[cfg(feature = "upload-bench")]
-    pub fn bench_visible(&mut self, drain: bool, host_upload_ns: &mut u64) -> Result<usize> {
+    pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64; 14]) -> Result<usize> {
         if drain {
             self.world.renderer.dispatch()?.wait_for_frame()?;
         }
-        *host_upload_ns = std::mem::take(&mut self.world.bench_upload).as_nanos() as u64;
+        let ns = |d: std::time::Duration| d.as_nanos() as u64;
+        let times = std::mem::take(&mut self.world.timings);
+        sample[0] = ns(times.upload);
+        sample[1..5].copy_from_slice(&times.stages.map(ns));
+        sample[5] = ns(times.batch);
+        sample[6] = ns(self.world.renderer.dispatch()?.take_fence_wait());
+        sample[7..11].copy_from_slice(&times.material.map(ns));
+        sample[11..].copy_from_slice(&times.counts);
         Ok(self.world.static_count)
     }
 

@@ -218,8 +218,8 @@ pub unsafe extern "C" fn prime_bench_domain(app: &mut App, x: i32, y: i32, z: i3
 pub unsafe extern "C" fn prime_bench_visible(
     app: &mut App,
     drain: i32,
-    host_upload_ns: &mut u64,
+    sample: &mut [u64; 14],
 ) -> i32 {
-    app.bench_visible(drain != 0, host_upload_ns)
+    app.bench_visible(drain != 0, sample)
         .map_or(-1, |n| n as i32)
 }

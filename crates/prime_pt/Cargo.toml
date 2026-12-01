@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-upload-bench = []
+upload-bench = ["laser_engine/vulkan-frame-timing", "terrain/upload-bench", "prime_renderer/upload-bench"]
 
 [dependencies]
 rayon = "1.11"

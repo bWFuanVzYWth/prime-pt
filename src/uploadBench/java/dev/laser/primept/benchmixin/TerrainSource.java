@@ -14,6 +14,35 @@ import org.spongepowered.asm.mixin.injection.callback.*;
 @Mixin(targets = "dev.laser.primept.TerrainBatch", remap = false)
 abstract class TerrainSource {
     @Unique private UploadBench measurement;
+    @Unique private long workerStart;
+    @Unique
+    private static final String PARALLEL_CAPTURE =
+        "Ljava/util/concurrent/ForkJoinPool;invokeAll(Ljava/util/Collection;)Ljava/util/List;";
+    @Unique
+    private static final String SINGLE_CAPTURE =
+        "Ljava/util/concurrent/Callable;call()Ljava/lang/Object;";
+
+    @Inject(method = "advance", at =
+                                {
+                                    @At(value = "INVOKE", target = PARALLEL_CAPTURE)
+                                    , @At(value = "INVOKE", target = SINGLE_CAPTURE)
+                                })
+    private void
+    startCapture(CallbackInfoReturnable<Boolean> ci) {
+        workerStart = System.nanoTime();
+    }
+
+    @Inject(method = "advance",
+            at =
+            {
+                @At(value = "INVOKE", target = PARALLEL_CAPTURE, shift = At.Shift.AFTER)
+                , @At(value = "INVOKE", target = SINGLE_CAPTURE, shift = At.Shift.AFTER)
+            })
+    private void
+    stopCapture(CallbackInfoReturnable<Boolean> ci) {
+        measurement.recordWorkers(System.nanoTime() - workerStart);
+    }
+
     @Inject(method = "update", at = @At("HEAD"))
     private void begin(Minecraft mc, @Coerce Object gpu, BlockPos player, int budget,
                        CallbackInfoReturnable<Integer> result) throws IOException {
