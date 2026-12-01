@@ -13,6 +13,9 @@ import materials;
 import labpbr_surface;
 import brdf;
 import camera;
+import atmosphere_sampling;
+import earth;
+import math;
 import color;
 import emitter;
 import dielectric;
@@ -24,10 +27,8 @@ import surface;
 
 #if ACCUMULATE
 import offline_pt;
-[[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]]
-#else
-[[vk::binding(1, 0)]] [[vk::image_format("rgba8")]]
 #endif
+[[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]]
 RWTexture2D<float4> film;
 
 [[vk::constant_id(3)]] const uint HIT_MATERIAL = mers::ALL;
@@ -65,6 +66,7 @@ struct Scatter {
     float3 previous_point;
     float bsdf_over_local;
     float3 origin, outgoing;
+    bool delta;
     lighting::LightSample light;
     float3 shadow_origin, direct, emitted;
 
@@ -150,6 +152,7 @@ struct Scatter {
             throughput *= color;
             pdf = brdf::lambertian_pdf(normal, outgoing);
         }
+        delta = pdf == 0.;
         origin = pt::offset_origin(endpoint, outgoing);
         previous_point = endpoint.position;
         bsdf_over_local = local_p > 0. ? pdf / local_p : 0.;
@@ -245,23 +248,30 @@ struct Scatter {
     IgnoreHit();
 }
 
-func direct_light(float3 origin, lighting::LightSample light, float3 direct, float3 extinction)
-    -> float3 {
-    if (light.t_max == 0.)
-        return 0.;
+func visible(float3 origin, float3 direction, float limit, float t_min) -> bool {
     var shadow : PathPayload = {};
-    RayDesc ray = {origin, 0., light.direction, light.t_max};
+    RayDesc ray = {origin, t_min, direction, limit};
     TraceRay(scene,
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 1, 0, ray, shadow);
-    if (shadow.status != PathStatus.Miss)
+    return shadow.status == PathStatus.Miss;
+}
+
+func direct_light(float3 origin, lighting::LightSample light, float3 direct, float4 medium)
+    -> float3 {
+    if (light.t_max == 0.)
+        return 0.;
+    if (!visible(origin, light.direction, light.t_max, 0.))
         return 0.;
     let contribution = direct * light.radiance();
-    if (!any(extinction > 0.))
+    if (medium.w == 1. && light.instance != lighting::SUN && params.air.settings.w != 0.) {
+        let distance_km = 0.001 * light.t_max * length(light.direction);
+        return contribution * params.air.transmission(exp(-params.air.extinction * distance_km));
+    }
+    if (!any(medium.xyz > 0.))
         return contribution;
-    let distance = light.t_max * length(light.direction);
-    return contribution * exp(-extinction * distance);
+    return contribution * exp(-medium.xyz * (light.t_max * length(light.direction)));
 }
 
 func trace_path(uint2 pixel) -> float3 {
@@ -276,6 +286,7 @@ func trace_path(uint2 pixel) -> float3 {
     var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
     var throughput = float3(1.);
     var medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
+    bool see_disk = true;
     float eta_scale = 1.;
     var previous_point = float3(0.);
     var previous_bsdf_over_local = 0.;
@@ -283,10 +294,55 @@ func trace_path(uint2 pixel) -> float3 {
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         var surface_hit : PathPayload = {};
         trace_material(ray, surface_hit);
-        if (surface_hit.status == PathStatus.Miss) {
+        let miss = surface_hit.status == PathStatus.Miss;
+        let air = params.air;
+        if (air.settings.w != 0. && medium.w == 1. && surface_hit.status != PathStatus.Stop) {
+            // 天空表含整条晴空积分；未命中时只扣除近场被地形遮住的太阳散射。
+            let metres = miss ? 2048. : length(surface_hit.endpoint.position - ray.Origin);
+            let dt = metres * 0.001;
+
+            let u = sampler.sample_1d((bounce << 3) | 6);
+            let point = ray.Origin + ray.Direction * (u * metres);
+            let weight = dt * exp(-air.extinction * (u * dt));
+            float3 scattered = 0.;
+            if (any(air.irradiance > 0.)) {
+                let lit = visible(point, params.sun, lighting::FAR_DISTANCE, 0.001);
+                if (lit != miss) {
+                    let direct = max(air.rgb(air.source(dot(ray.Direction, params.sun)) *
+                                             air.irradiance * weight),
+                                     0.);
+                    scattered = miss ? -direct : direct;
+                }
+            }
+            if (miss) {
+                let sky = air.background(ray.Direction, params.sun);
+                let disk = see_disk && dot(ray.Direction, params.sun) >= air.settings.z
+                               ? max(air.solar_rgb.xyz, 0.) * air.settings.w
+                               : 0.;
+                radiance += throughput * (max(sky + scattered, 0.) + disk);
+                break;
+            }
+            // 天空多次散射照亮有限空气段。均匀立体角采样，几何可见性保留洞内遮挡。
+            let uv = sampler.sample_2d((bounce << 3) | 7);
+            let y = 2. * uv.x - 1.;
+            let r = sqrt(max(1. - y * y, 0.));
+            let wi = float3(r * cos(2. * math::PI * uv.y), y, r * sin(2. * math::PI * uv.y));
+            if (air.settings.y > 0. && visible(point, wi, lighting::FAR_DISTANCE, 0.001)) {
+                let response =
+                    air.rgb(air.source(dot(ray.Direction, wi)) * weight * air.solar_spectrum) /
+                    max(air.rgb(air.solar_spectrum), 1e-12);
+                scattered += 4. * math::PI * max(response, 0.) * air.background(wi, params.sun);
+            }
+            radiance += throughput * scattered;
+            throughput *=
+                air.transmission(atmosphere::segment_transport(air.extinction, dt).transmittance);
+        }
+        if (miss) {
             if (any(medium.xyz > 0.))
                 throughput *= exp(-medium.xyz * ray.TMax);
-            radiance += throughput * lighting::sky_radiance(ray.Direction, params.sun.y);
+            let sky = air.settings.w == 0. ? lighting::sky_radiance(ray.Direction, params.sun.y)
+                                           : air.background(ray.Direction, params.sun);
+            radiance += throughput * sky;
             break;
         }
         if (surface_hit.status == PathStatus.Stop)
@@ -316,11 +372,12 @@ func trace_path(uint2 pixel) -> float3 {
             hit.origin = pt::offset_origin(surface_hit.endpoint, hit.outgoing);
             hit.previous_point = surface_hit.endpoint.position;
             hit.bsdf_over_local = 0.;
+            hit.delta = true;
         } else {
             hit.shade(surface_hit, -ray.Direction, sampler, bounce);
             throughput = hit.throughput;
             radiance +=
-                hit.emitted + direct_light(hit.shadow_origin, hit.light, hit.direct, medium.xyz);
+                hit.emitted + direct_light(hit.shadow_origin, hit.light, hit.direct, medium);
         }
         let depth = bounce + 1;
         if (depth == MAX_BOUNCES || !any(throughput > 0.))
@@ -332,6 +389,7 @@ func trace_path(uint2 pixel) -> float3 {
                 break;
             throughput /= survival;
         }
+        see_disk = hit.delta;
         previous_point = hit.previous_point;
         ray.Origin = hit.origin;
         ray.TMin = 0.;
@@ -397,6 +455,6 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
     else
         offline_pt::accumulate(film, target, uint2(params.history_frames, 0), linear.value());
 #else
-    film[target] = float4(linear.to_bt709().value(), 1.);
+    film[target] = float4(linear.value(), 1.);
 #endif
 }

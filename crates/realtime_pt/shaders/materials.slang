@@ -1,5 +1,6 @@
 module materials;
 import camera;
+import earth;
 import contract_energy_lut;
 import mers;
 import surface;
@@ -16,7 +17,8 @@ public struct Params {
     public uint4 *history_read;
     public Camera previous_camera;
     public uint4 *history_write;
-    public uint use_history, same_camera, history_frames;
+    public uint use_history, same_camera, history_frames, padding;
+    public Air air;
 };
 [[vk::binding(5, 0)]] public ConstantBuffer<Params> params;
 

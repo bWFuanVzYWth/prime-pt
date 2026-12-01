@@ -4,12 +4,13 @@ import brdf;
 import emitter;
 import light_tree;
 import math;
+import materials;
 import pt;
 import sampling;
 import surface;
 
 namespace lighting {
-static const float FAR_DISTANCE = 1e6;
+public static const float FAR_DISTANCE = 1e6;
 #if ACCUMULATE
 public struct PathSampler {
     public sampling::CyclesPure sobol;
@@ -48,7 +49,9 @@ public struct LightSample {
     public float2 bary;
 
     public func radiance() -> float3 {
-        return instance == SUN ? float3(math::PI) : emitter::radiance(instance, primitive, bary);
+        return instance == SUN ? (params.air.settings.w == 0. ? float3(math::PI)
+                                                              : max(params.air.solar_rgb.xyz, 0.))
+                               : emitter::radiance(instance, primitive, bary);
     }
 };
 

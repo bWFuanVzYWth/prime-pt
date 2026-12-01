@@ -113,6 +113,11 @@ impl OffscreenPt {
         })
     }
 
+    /// 设置两个图集动画时钟，用于下一次离屏序列。
+    pub fn set_atlas_ticks(&mut self, ticks: [u32; 2]) {
+        self.base.atlas_ticks = ticks;
+    }
+
     /// 全部时序消费者的唯一失效入口。普通相机运动与局部几何更新保留历史。
     pub fn invalidate_history(&mut self, reason: GlobalReset) {
         self.temporal.invalidate(reason);

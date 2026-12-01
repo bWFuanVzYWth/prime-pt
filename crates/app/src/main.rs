@@ -35,6 +35,9 @@ struct Args {
     /// Horizontal load radius around the look-at point in blocks
     #[arg(long,default_value_t=512,value_parser=clap::value_parser!(u32).range(1..))]
     radius: u32,
+    /// Direction toward the sun in world coordinates
+    #[arg(long, value_parser=point, default_value="-0.45,0.8,0.35",allow_hyphen_values=true)]
+    sun: DVec3,
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
@@ -174,7 +177,8 @@ fn main() -> Result<()> {
         start.elapsed().as_secs_f64()
     );
     let scene = ReplayScene {
-        sun: [-0.45, 0.8, 0.35],
+        world_y: Some(eye.y as f32),
+        sun: args.sun.as_vec3().to_array(),
         camera,
         extent: [args.width, args.height],
         atlas_size: atlas.block_size(),

@@ -2,6 +2,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     mc_rt_surface::compile_ray_programs(
         "shaders/path_trace.slang",
         &[
+            (atmosphere::SHADER_DIR, "atmosphere_sampling"),
             (offline_pt::SHADER_DIR, "offline_pt"),
             (mers::SHADER_DIR, "mers"),
             (laser_engine::openpbr::SHADER_DIR, "api"),

@@ -41,6 +41,7 @@ fn render(
     attributes.extend_from_slice(flags);
     attributes.extend(vec![0.5f32.to_bits(); 8 * flags.len()]);
     let scene = ReplayScene {
+        world_y: None,
         sun: if sky { [0., 1., 0.] } else { [0., -1., 0.] },
         camera,
         extent: [48, 32],

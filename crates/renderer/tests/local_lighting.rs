@@ -71,6 +71,7 @@ fn render(output: &Path, lamp: Lamp, blocked: bool, see_emitter: bool) -> Result
         [[0., 1., 0., 0.], [0., -1., 0., 0.]]
     };
     let scene = ReplayScene {
+        world_y: None,
         sun: [0., -1., 0.],
         camera: [camera[0], camera[1], [0.2, 0., 0., 0.], [0., 0., 0.2, 0.]],
         extent: [48, 32],
@@ -168,8 +169,7 @@ fn night_emitter_lights_receivers_and_casts_shadows() -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
 fn vanilla_materials_drive_animated_emission_and_thin_sheet_transport() -> Result<()> {
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vanilla-materials");
-    let render = |sprite: &str, tick: u32, thin: bool, sun: [f32; 3]| -> Result<Vec<u8>> {
+    let render = |sprite: &str, tick: u32, thin: bool, sun: [f32; 3]| -> Result<Vec<f32>> {
         let mut packet = Vec::new();
         for word in [16u32, 16, 1, 0, 0, 16, 16, sprite.len() as u32] {
             packet.extend(word.to_le_bytes());
@@ -184,6 +184,7 @@ fn vanilla_materials_drive_animated_emission_and_thin_sheet_transport() -> Resul
             attributes.extend([(10.5f32 / 16.).to_bits(), (6.5f32 / 16.).to_bits()]);
         }
         let scene = ReplayScene {
+            world_y: None,
             sun,
             camera: [
                 [0., -1., 0., 0.],
@@ -201,32 +202,34 @@ fn vanilla_materials_drive_animated_emission_and_thin_sheet_transport() -> Resul
                 offset: [0.; 3],
             }],
         };
-        prime_renderer::replay_with_presets(
-            Renderer::RealtimePt,
-            scene,
-            16,
-            true,
-            &out,
-            Default::default(),
-            Some(&atlas),
-            [tick, 0],
-        )?;
-        read_image(&out)
+        let mut session = prime_renderer::OffscreenPt::new(scene, &atlas, true)?;
+        session.set_atlas_ticks([tick, 0]);
+        session.render_frames(Default::default(), std::num::NonZeroU32::new(1).unwrap())?;
+        let hdr = session.read_hdr()?;
+        session.close()?;
+        Ok(hdr
+            .chunks_exact(16)
+            .flat_map(|p| {
+                p[..12]
+                    .chunks_exact(4)
+                    .map(|c| f32::from_ne_bytes(c.try_into().unwrap()))
+            })
+            .collect())
     };
     let fire = "minecraft:block/campfire_fire";
     let night = [0., -1., 0.];
     let dark = render(fire, 10, false, night)?;
     let bright = render(fire, 2, false, night)?;
-    assert!(dark.iter().all(|&x| x == 0));
-    assert!(bright.iter().all(|&x| x > 180));
+    assert!(dark.iter().all(|&x| x == 0.));
+    assert!(bright.iter().all(|&x| x > 0.5));
     assert_eq!(bright, render(fire, 18, false, night)?);
     let leaves = "minecraft:block/oak_leaves";
     let sun = [0., 1., 0.];
-    assert!(render(leaves, 0, false, sun)?.iter().all(|&x| x == 0));
+    assert!(render(leaves, 0, false, sun)?.iter().all(|&x| x == 0.));
     assert!(
         render(leaves, 0, true, sun)?
             .iter()
-            .filter(|&&x| x > 30)
+            .filter(|&&x| x > 0.015)
             .count()
             > 600
     );

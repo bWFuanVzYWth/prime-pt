@@ -2,7 +2,6 @@ use super::{
     Renderer, Result, empty_scene,
     geometry::{CUTOUT, OVERLAY, TILED, TRANSLUCENT},
 };
-use laser_engine::vulkan::{DisplayProgram, RayOutput};
 use laser_engine::vulkan::{RayDispatch, RayFeatures, Translation};
 use std::time::Duration;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -19,6 +18,8 @@ pub struct ReplayRegion {
 
 /// 捕获文件解码后的静态场景。图集像素按 RGBA8 紧密排列。
 pub struct ReplayScene {
+    /// Earth 使用绝对相机 Y。None 为光学测试使用的固定半球光源。
+    pub world_y: Option<f32>,
     pub sun: [f32; 3],
     pub camera: [[f32; 4]; 4],
     pub extent: [u32; 2],
@@ -180,16 +181,7 @@ pub(super) fn prepare(
         empty_scene(),
         &[],
         mode.uniform_bytes(),
-        if accumulate {
-            RayOutput::Hdr(Some(DisplayProgram {
-                spirv: laser_engine::drt::DisplayTransform::Clamp.spirv(),
-                entry: c"display_main",
-                workgroup: [std::num::NonZeroU32::new(8).unwrap(); 2],
-                debug_info: laser_engine::drt::DISPLAY_DEBUG_INFO,
-            }))
-        } else {
-            RayOutput::Rgba8
-        },
+        mode.output(),
         requested,
         mode.program(RayFeatures::default()).0.debug_info,
         |enabled| {
@@ -289,9 +281,13 @@ pub(super) fn prepare(
         capture.sun,
         0,
     );
-    if let (Some(atlas), super::Uniforms::Path(p)) = (atlas, &mut uniforms) {
-        (p.materials, p.energy_lut) = super::upload_materials(&mut dispatch, atlas)?;
-        p.has_materials = 1;
+    if let super::Uniforms::Path(p) = &mut uniforms {
+        let sky;
+        (sky, p.materials, p.energy_lut) = super::upload_resources(&mut dispatch, atlas)?;
+        if let Some(y) = capture.world_y {
+            p.air = realtime_pt::Air::earth(sky, y, p.sun);
+        }
+        p.has_materials = u32::from(atlas.is_some());
         p.atlas_ticks = ticks;
     }
     Ok((dispatch, uniforms))

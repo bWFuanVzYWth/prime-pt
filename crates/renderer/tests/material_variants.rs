@@ -74,6 +74,7 @@ fn scene(specialized: bool) -> ReplayScene {
     attributes.extend(uv);
     attributes.extend(rules);
     ReplayScene {
+        world_y: None,
         sun: [0., 1., 0.],
         camera: [
             [0., 1., 0., 0.],
@@ -397,10 +398,23 @@ fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Resul
     let two = NonZeroU32::new(2).unwrap();
     let mut options = SequenceOptions::default();
     session.render_frames(options, two)?;
-    let ordinary = session.read_display()?;
+    let ordinary = session.read_hdr()?;
     options.reproject = true;
     session.render_frames(options, two)?;
-    assert_eq!(session.read_display()?, ordinary);
+    for (a, b) in session
+        .read_hdr()?
+        .chunks_exact(16)
+        .zip(ordinary.chunks_exact(16))
+    {
+        for c in [0, 4, 8] {
+            assert!(
+                (f32::from_le_bytes(a[c..c + 4].try_into()?)
+                    - f32::from_le_bytes(b[c..c + 4].try_into()?))
+                .abs()
+                    < 1e-5
+            );
+        }
+    }
     // 平面上一个方块正好占 16 像素。终点左侧新露出的条带不应读到旧颜色。
     options.strafe_blocks = 1.;
     session.render_frames(options, two)?;

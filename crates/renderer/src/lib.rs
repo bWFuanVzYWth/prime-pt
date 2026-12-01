@@ -34,6 +34,14 @@ fn append_pt_attributes(words: &mut Vec<u32>, points: &[[[f32; 3]; 4]], emission
 }
 
 impl Renderer {
+    fn output(self) -> laser_engine::vulkan::RayOutput<'static> {
+        use laser_engine::{drt::DisplayTransform, vulkan::RayOutput};
+        match self {
+            Self::RealtimePt => RayOutput::AutoExposure(DisplayTransform::PrimeDrt),
+            Self::VanillaRt => RayOutput::Rgba8,
+        }
+    }
+
     /// PT 在 UV 列后为每个 quad 写入四个原始顶点和线性发光强度。空发光列表示全暗。
     pub fn quad_attributes(
         self,
@@ -111,7 +119,8 @@ impl Renderer {
                 use_history: 0,
                 same_camera: 0,
                 history_frames: 0,
-                padding: 0,
+                padding: [0; 3],
+                air: Default::default(),
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
@@ -205,18 +214,28 @@ pub struct LiveRenderer {
     materials: u64,
     energy_lut: u64,
     presets: Option<mers::Atlas>,
+    sky: u64,
 }
 
-fn upload_materials(dispatch: &mut RayDispatch, atlas: &mers::Atlas) -> Result<(u64, u64)> {
-    let mut words = atlas.gpu_words();
-    let offset = (words.len() * 4) as u64;
-    words.extend(
-        laser_engine::openpbr::energy_bytes()
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
-    );
+fn upload_resources(
+    dispatch: &mut RayDispatch,
+    atlas: Option<&mers::Atlas>,
+) -> Result<(u64, u64, u64)> {
+    let mut words: Vec<_> = realtime_pt::sky_resources().collect();
+    let material_offset = (words.len() * 4) as u64;
+    if let Some(atlas) = atlas {
+        words.extend(atlas.gpu_words());
+    }
+    let lut_offset = (words.len() * 4) as u64;
+    if atlas.is_some() {
+        words.extend(
+            laser_engine::openpbr::energy_bytes()
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+        );
+    }
     let address = dispatch.replace_shader_resources(bytemuck::cast_slice(&words))?;
-    Ok((address, address + offset))
+    Ok((address, address + material_offset, address + lut_offset))
 }
 
 impl LiveRenderer {
@@ -270,13 +289,18 @@ impl LiveRenderer {
                     .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
-                laser_engine::vulkan::RayOutput::Rgba8,
+                self.mode.output(),
             )?
         };
         dispatch.prepare_instance_pipeline()?;
         self.materials = 0;
         self.energy_lut = 0;
         self.presets = None;
+        self.sky = if self.mode == Renderer::RealtimePt {
+            upload_resources(&mut dispatch, None)?.0
+        } else {
+            0
+        };
         self.dispatch = Some(dispatch);
         self.invalidate_history(GlobalReset::SceneDomainReplaced);
         eprintln!(
@@ -300,7 +324,10 @@ impl LiveRenderer {
             self.presets = None;
             return Ok(());
         };
-        (self.materials, self.energy_lut) = upload_materials(self.dispatch()?, &presets)?;
+        if self.mode == Renderer::RealtimePt {
+            (self.sky, self.materials, self.energy_lut) =
+                upload_resources(self.dispatch()?, Some(&presets))?;
+        }
         let [blocks, items] = presets.matched();
         eprintln!("Installed vanilla PBR for {blocks} block-atlas and {items} item-atlas sprites");
         self.presets = Some(presets);
@@ -402,6 +429,7 @@ impl LiveRenderer {
             .mode
             .uniforms(basis, camera.face_light, camera.sun, self.frame);
         if let Uniforms::Path(p) = &mut uniforms {
+            p.air = realtime_pt::Air::earth(self.sky, camera.position[1] as f32, p.sun);
             p.has_materials = u32::from(self.presets.is_some());
             p.materials = self.materials;
             p.energy_lut = self.energy_lut;

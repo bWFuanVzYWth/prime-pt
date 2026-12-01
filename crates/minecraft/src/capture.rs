@@ -32,7 +32,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
     }
     let generation = frame.pod::<u64>()?;
     let anchor: [f64; 3] = frame.pod()?;
-    let camera = frame.pod()?;
+    let camera: [[f32; 4]; 4] = frame.pod()?;
     let sun = frame.pod()?;
     frame.take(8 + 16)?; // exposure、海平面、介质
     let [_, emission_gain] = frame.pod::<[f32; 2]>()?;
@@ -140,6 +140,7 @@ pub(crate) fn read(dir: &Path) -> Result<ReplayScene> {
         return Err("unexpected frame trailer".into());
     }
     Ok(ReplayScene {
+        world_y: Some((anchor[1] + f64::from(camera[0][1])) as f32),
         sun,
         camera,
         extent,
