@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     id 'maven-publish'
     id 'net.fabricmc.fabric-loom' version '1.18.1'
@@ -24,6 +26,13 @@ if (nativeLibrary.isPresent()) {
     // 抓帧启动使用独立的构建目录，避免覆盖运行中的开发客户端 JAR。
     layout.buildDirectory.set(layout.projectDirectory.dir("build/nsight/${nativeProfile}"))
 }
+// 基准 JAR 独立于发布包。仅它包含合成数据源、计时探针和测试用 FFM 入口。
+def benchDir = providers.gradleProperty('uploadBenchDir').map { file(it).canonicalFile }
+if (benchDir.isPresent()) {
+    layout.buildDirectory.set(layout.projectDirectory.dir('build/upload-bench'))
+    sourceSets.main.java.srcDir('src/uploadBench/java')
+    sourceSets.main.resources.srcDir('src/uploadBench/resources')
+}
 def nativeDll = nativeLibrary.map { file(it) }.getOrElse(
         new File(cargoTarget, "${nativeProfile}/prime_host_probe.dll"))
 if (nativeLibrary.isPresent() && !nativeDll.isFile()) {
@@ -33,6 +42,7 @@ def buildNative = tasks.register('buildNative', Exec) {
     workingDir rootDir
     environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath
     commandLine 'cargo', 'build', '--locked', '--profile', nativeProfile, '--lib', '-p', 'minecraft'
+    if (benchDir.isPresent()) args '--features', 'minecraft/upload-bench'
 }
 
 tasks.named('processResources') {
@@ -47,10 +57,15 @@ tasks.named('processResources') {
         rename { 'prime_host_probe.dll' }
     }
     inputs.property('modVersion', project.version)
-    filesMatching('fabric.mod.json') { expand(modVersion: project.version) }
+    filesMatching('fabric.mod.json') {
+        expand(modVersion: project.version)
+        if (benchDir.isPresent()) filter { line ->
+            line.replace('"prime_pt.mixins.json"', '"prime_pt.mixins.json", "prime_pt.upload-bench.mixins.json"')
+        }
+    }
 }
 def exportSave = providers.gradleProperty('exportSave').map { file(it).canonicalFile }
-def cacheRoot = file('output/virtual-sections')
+def exportRoot = file('output/virtual-sections')
 def exportGame = file("build/section-export/${exportSave.orNull?.name}/game")
 def exportWriter = new File(cargoTarget, 'release/examples/section_export.exe')
 loom {
@@ -58,13 +73,16 @@ loom {
     runs {
         client {
             client()
-            runDir exportSave.isPresent() ? exportGame.absolutePath : 'run'
-            vmArgs "-Dprimept.cacheRoot=${cacheRoot.absolutePath}"
+            runDir benchDir.isPresent() ? benchDir.get().absolutePath : (exportSave.isPresent() ? exportGame.absolutePath : 'run')
+            if (benchDir.isPresent()) {
+                vmArgs "-Dprimept.benchSeed=${providers.gradleProperty('benchSeed').getOrElse('227')}", '-Xmx4G'
+                programArgs '--quickPlaySingleplayer', 'host', '--gameDir', benchDir.get().absolutePath
+            }
             vmArgs '--enable-native-access=ALL-UNNAMED'
             programArgs '--graphicsBackend', 'VULKAN'
             if (exportSave.isPresent()) {
                 vmArgs "-Dprimept.exportSave=${exportSave.get()}",
-                       "-Dprimept.exportOutput=${new File(cacheRoot, exportSave.get().name)}",
+                       "-Dprimept.exportOutput=${new File(exportRoot, exportSave.get().name)}",
                        "-Dprimept.exportWriter=${exportWriter.absolutePath}", '-Xmx8G'
                 programArgs '--quickPlaySingleplayer', 'host'
             } else if (providers.gradleProperty('world').isPresent()) {
@@ -76,6 +94,7 @@ loom {
 
 // 让 Fabric 从发布 JAR 发现模组，开发客户端也走相同的 DLL 加载路径。
 tasks.named('runClient') {
+    if (benchDir.isPresent()) timeout.set(Duration.ofMinutes(10))
     dependsOn tasks.named('jar')
     if (exportSave.isPresent()) {
         dependsOn 'buildSectionExporter'

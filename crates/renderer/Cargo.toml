@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rayon = "1.11"
 mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
 mc_rt_surface = { path = "../mc_rt_surface" }

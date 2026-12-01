@@ -43,9 +43,22 @@ Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕�
 
 Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹理颜色。主世界顶面、南北面、东西面和底面的亮度系数分别为 1.0、0.8、0.6 和 0.5。方块优先采用模型指定的着色方向。每面沿用原有属性字中的三位，建网时无需邻域亮度采样。水和半透明材质按图集 alpha 从前向后合成，每条相机射线最多处理 16 层可见表面，剩余透射率降至 1/255 时提前结束。粒子和生物保持首命中裁切。
 
-## Virtual section 缓存与导出
+## 区块上传卡顿基准
 
-开发客户端使用 `output/virtual-sections/<存档目录名>/`。安装版默认使用游戏目录下的 `prime-pt-cache`，可用 JVM 属性 `primept.cacheRoot` 指定根目录。每个 `.pvs` 保存一个 64³ 批次的 CPU 网格、合并用格子及各槽的可用状态。完整捕获时先读取当前世界与邻域，再核对模型目录、渲染模式、透明度目录和捕获内容的指纹。命中时跳过 CPU 建网。版本、输入或校验和有变化时重新建网并原子替换，局部编辑继续按脏槽更新。缓存可以删除。
+在项目根目录运行。需要 Python 3、JDK 25、Rust 和支持 Realtime PT 的 Vulkan 设备。`--world` 可指定本机的 26.3 主世界，默认读取 `run/saves/New World` 的世界配置和数据包。客户端在临时目录启动，退出后删除临时存档。
+
+```powershell
+python scripts/bench_upload.py --output output/benchmarks/baseline.json
+python scripts/bench_upload.py --baseline output/benchmarks/baseline.json --output output/benchmarks/current.json
+```
+
+基准用固定种子填充 4×4×4 个相邻的 64³ 虚拟 section。16,777,216 个位置各以 50% 概率放置石头，其余和域外一圈为空气。数据源是原版 `LevelChunk`，经过游戏捕获、FFM、Rayon 建网、材质打包、Vulkan 上传、BLAS 构建、TLAS 发布和实际绘制。夹具生成、资源目录安装和三帧绘制预热在计时前完成。运行时验证 64 个互不重复的完整请求和最终可见的 64 个静态实例。
+
+默认 `--seed 227 --budget 2`。JSON 保留逐帧采样、帧间隔 P50/P95/P99/最大值、发布吞吐量和末帧 fence 等待。总耗时从第一次捕获计到末帧 GPU 完成。帧间隔从本帧进入捕获计到下一帧进入捕获。`host_upload_ms` 是渲染线程录制区块几何及光源上传的耗时，已包含在调用它的阶段内。对比时保持设备、驱动、后台负载与参数一致。`--max-regression-pct` 可为总耗时和帧间隔 P95 设置回归容许涨幅，超出时脚本以非零状态退出。
+
+## Virtual section 离线导出
+
+实时客户端在内存中构建 64³ 虚拟 section。局部更新只捕获脏槽，并复用已发布的其余网格。显式导出会将网格写入 `output/virtual-sections/<存档目录名>/`。
 
 在项目根目录运行以下命令可只读导出 26.3 存档目录内的主世界地形，历史版本的列在内存中经 Minecraft DataFixer 转换。
 
@@ -56,7 +69,7 @@ Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹�
 
 导出器在独立游戏目录加载模型，使用 Realtime PT、软件 alpha（OMM 关闭）和客户端的树叶、生物群系混合设置。缺失列只向邻域采样提供空气与默认生物群系。输出保留包含非空气方块的全部批次，包括没有可见面的实心 section。每个新文件回读后逐槽核对。导出成功后 `sections.tsv` 列出本次有效批次的 X、Y、Z 和十六进制非空槽掩码，槽号为 `x + 4*z + 16*y`。同目录的 `catalog.bin` 是构建这些网格的模型目录。
 
-## 从地形缓存离屏渲染
+## 从导出地形离屏渲染
 
 `app` 直接读取导出的网格，使用游戏的 Realtime PT 管线、方块颜色图集和 MERS 预设。运行时需要支持 Vulkan 光线追踪的显卡。导出完成后场景目录中会出现 `scene.bin`，其中记录静态图集和每个区块的指纹。旧导出可重跑上节命令补齐。相机只绘制静态地形，动画纹理固定到首帧。
 

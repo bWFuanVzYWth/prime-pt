@@ -1,4 +1,4 @@
-//! 缓存只加速从捕获输入到 CPU 网格的转换。格式、建网语义或状态对协议改变时递增版本。
+//! 离线地形导出与校验。格式或建网语义改变时递增版本。
 use super::{Terrain, VirtualSection};
 use bincode::Options;
 use std::{
@@ -9,13 +9,13 @@ use std::{
 const FORMAT: &[u8; 8] = b"PTVS\x01\0\0\0";
 const MAX_BYTES: usize = 512 << 20;
 
-/// 一次模型目录安装期间的缓存。路径仅定位候选项，命中须同时验证资源、坐标与完整捕获。
-pub struct SectionCache {
+/// 离线导出的目标目录和源资源指纹。
+pub struct SectionExporter {
     root: PathBuf,
     catalog: blake3::Hasher,
 }
 
-impl SectionCache {
+impl SectionExporter {
     /// 绑定当前资源目录以及影响建网的渲染模式。目录内容在首次写入时创建。
     pub fn new(root: PathBuf, catalog: &[u8], physical: bool) -> Self {
         let mut hash = blake3::Hasher::new();
@@ -28,29 +28,14 @@ impl SectionCache {
         }
     }
 
-    /// 混入 OMM 输入与设备细分上限，防止复用不同硬件映射表的索引。
-    pub fn opacity(&mut self, digest: [u8; 32], limits: [u32; 2]) {
-        self.catalog
-            .update(b"OMM")
-            .update(&digest)
-            .update(bytemuck::bytes_of(&limits));
-    }
-
-    /// 对资源代附属数据取摘要，避免一直持有原始透明度图集。
-    pub fn digest(bytes: &[u8]) -> [u8; 32] {
-        *blake3::hash(bytes).as_bytes()
-    }
-
-    /// 一个坐标只保留最近的完整版本。先安装捕获时新发现的遮挡关系，再尝试复用网格。
-    /// 实时调用忽略磁盘写入失败；离线导出要求落盘并逐槽与内存网格比对。
-    fn resolve(
+    /// 从当前捕获重建一个区块，写入文件并逐槽回读核验，返回索引用的指纹。
+    pub fn export(
         &self,
         terrain: &mut Terrain,
         coord: [i32; 3],
         packet: &[u8],
         mask: u64,
-        verify: bool,
-    ) -> io::Result<(VirtualSection, [u8; 32])> {
+    ) -> io::Result<[u8; 32]> {
         let mut input = super::Reader(packet);
         if input.word().map_err(io::Error::other)? != 0 {
             return Err(io::Error::other("unexpected atlas"));
@@ -62,58 +47,23 @@ impl SectionCache {
         }
         let mut pairs = input.sub().map_err(io::Error::other)?;
         terrain.read_faces(&mut pairs).map_err(io::Error::other)?;
+        terrain.prepare_workers().map_err(io::Error::other)?;
+        let slots = input.0;
         let mut hash = self.catalog.clone();
         hash.update(bytemuck::bytes_of(&coord))
             .update(&mask.to_le_bytes())
-            .update(input.0);
+            .update(slots);
         let key = hash.finalize();
-        // 空包只有槽号和类型，直接建立空槽比打开磁盘文件更便宜。
-        if !verify && input.0.len() == mask.count_ones() as usize * 8 {
-            let mut batch = VirtualSection::default();
-            terrain
-                .build_sections(input, &mut batch, mask)
-                .map_err(io::Error::other)?;
-            return Ok((batch, *key.as_bytes()));
-        }
         let path = section_path(&self.root, coord);
-        if let Ok(batch) = VirtualSection::load(&path, key.as_bytes()) {
-            return Ok((batch, *key.as_bytes()));
-        }
         let mut batch = VirtualSection::default();
         terrain
-            .build_sections(input, &mut batch, mask)
+            .build_captured(slots, &mut batch, mask)
             .map_err(io::Error::other)?;
-        let stored = batch.save(&path, key.as_bytes());
-        if verify {
-            stored?;
-            if batch != VirtualSection::load(&path, key.as_bytes())? {
-                return Err(io::Error::other("virtual section readback mismatch"));
-            }
+        batch.save(&path, key.as_bytes())?;
+        if batch != VirtualSection::load(&path, key.as_bytes())? {
+            return Err(io::Error::other("virtual section readback mismatch"));
         }
-        Ok((batch, *key.as_bytes()))
-    }
-    /// 从当前世界捕获更新实时网格，磁盘不可用时直接使用新网格。
-    pub fn capture(
-        &self,
-        terrain: &mut Terrain,
-        coord: [i32; 3],
-        packet: &[u8],
-        mask: u64,
-        verify: bool,
-    ) -> io::Result<VirtualSection> {
-        self.resolve(terrain, coord, packet, mask, verify)
-            .map(|(batch, _)| batch)
-    }
-    /// 同步验证落盘的批次，返回离线索引应持有的源指纹。
-    pub fn export(
-        &self,
-        terrain: &mut Terrain,
-        coord: [i32; 3],
-        packet: &[u8],
-        mask: u64,
-    ) -> io::Result<[u8; 32]> {
-        self.resolve(terrain, coord, packet, mask, true)
-            .map(|(_, key)| key)
+        Ok(*key.as_bytes())
     }
 }
 
@@ -147,7 +97,7 @@ impl VirtualSection {
         tmp.persist(path)?;
         Ok(())
     }
-    /// 校验版本、输入指纹与载荷后恢复全部槽；任一读取错误均可按未命中处理。
+    /// 校验版本、输入指纹与载荷后恢复全部槽。
     pub fn load(path: &Path, key: &[u8; 32]) -> io::Result<Self> {
         let mut file = fs::File::open(path)?;
         let mut header = [0; 80];
@@ -176,6 +126,11 @@ impl VirtualSection {
                 .deserialize_from(&mut input)
                 .map_err(io::Error::other)?;
         }
+        for slot in &mut batch.sections {
+            if let super::virtual_section::Section::Geometry(mesh) = slot {
+                mesh.index_cells();
+            }
+        }
         if !input.is_empty() {
             return Err(io::Error::other("trailing virtual section bytes"));
         }
@@ -189,7 +144,7 @@ mod tests {
     use crate::Mesh;
 
     #[test]
-    fn cache_preserves_unavailable_empty_and_geometry_bitwise() {
+    fn export_preserves_unavailable_empty_and_geometry_bitwise() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("mesh.pvs");
         let mut original = VirtualSection::default();
@@ -221,51 +176,5 @@ mod tests {
             original.save(&path, &key).unwrap();
             assert!(original == VirtualSection::load(&path, &key).unwrap());
         }
-    }
-
-    #[test]
-    fn capture_reuses_current_input_and_replaces_stale_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut terrain = Terrain::default();
-        let root = dir.path().to_path_buf();
-        let coord = [-1, 0, 0];
-        let path = root.join("r.-1.0/-1.0.0.pvs");
-        let cache = SectionCache::new(root.clone(), b"resources", true);
-        let packet = |slot: u32| [0u32, 0, 0, 0, slot, 0];
-        let first = packet(1);
-        let a = cache
-            .capture(&mut terrain, coord, bytemuck::bytes_of(&first), 2, true)
-            .unwrap();
-        let initial = fs::read(&path).unwrap();
-        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000_000);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        let b = cache
-            .capture(&mut terrain, coord, bytemuck::bytes_of(&first), 2, true)
-            .unwrap();
-        assert!(a == b);
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
-        let c = cache
-            .capture(&mut terrain, coord, bytemuck::bytes_of(&packet(2)), 4, true)
-            .unwrap();
-        assert!(a != c);
-        assert_ne!(fs::read(&path).unwrap(), initial);
-        let cache = SectionCache::new(root, b"new atlas", true);
-        cache
-            .capture(&mut terrain, coord, bytemuck::bytes_of(&first), 2, true)
-            .unwrap();
-        let current = fs::read(&path).unwrap();
-        assert_ne!(current, initial);
-        let mut previous = current.clone();
-        previous[4] = 0;
-        fs::write(&path, previous).unwrap();
-        cache
-            .capture(&mut terrain, coord, bytemuck::bytes_of(&first), 2, true)
-            .unwrap();
-        assert_eq!(fs::read(&path).unwrap(), current);
     }
 }

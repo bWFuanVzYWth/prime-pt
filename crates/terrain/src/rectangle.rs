@@ -421,6 +421,11 @@ pub(super) struct Cell {
     xy: [u8; 2],
 }
 impl Cell {
+    // 两个可合并格子的 dir 和 seed_layer 必须相等。切分法向层不切割切向平面。
+    fn band(&self) -> usize {
+        usize::from(self.dir) * 4 + self.seed_layer.clamp(0, 63) as usize / 16
+    }
+
     pub(super) fn with_emission(mut self, level: u8) -> Self {
         self.emission = level;
         self
@@ -493,13 +498,40 @@ pub(super) fn combine_layers(cells: &mut Vec<Cell>, start: usize) {
         i += 1;
     }
 }
-/// 一个发布者复用一份分解暂存。每个格子只属于所属批次，更新沿用未变 section 的候选面。
+pub(super) const BAND_COUNT: usize = 24;
+
+impl Mesh {
+    pub(super) fn index_cells(&mut self) {
+        if !self.cells.is_sorted_by_key(Cell::band) {
+            self.cells.sort_by_key(Cell::band);
+        }
+    }
+
+    pub(super) fn band_cells(&self, band: usize) -> &[Cell] {
+        let first = self.cells.partition_point(|c| c.band() < band);
+        let rest = &self.cells[first..];
+        &rest[..rest.partition_point(|c| c.band() == band)]
+    }
+
+    pub(super) fn same_band(&self, other: &Mesh, band: usize) -> bool {
+        let cells = self.band_cells(band);
+        cells == other.band_cells(band)
+            && (self.fluid_uv == other.fluid_uv || !cells.iter().any(|c| c.rule & FLUID != 0))
+    }
+}
+
+/// 一个发布者在各法向层段间分配独立暂存，每次只打包一个虚拟区块。
+#[derive(Default)]
 pub struct RectanglePacker {
+    pub(super) scratch: Option<BandScratch>,
+}
+
+pub(super) struct BandScratch {
     scratch: Box<SparseOptimalScratch64>,
     cells: Vec<Cell>,
     leaves: Vec<QuadLeaf64>,
 }
-impl Default for RectanglePacker {
+impl Default for BandScratch {
     fn default() -> Self {
         Self {
             scratch: Box::new(SparseOptimalScratch64::new()),
@@ -508,10 +540,10 @@ impl Default for RectanglePacker {
         }
     }
 }
-impl RectanglePacker {
+impl BandScratch {
     pub(super) fn merge<'a>(
         &mut self,
-        meshes: impl Iterator<Item = &'a Mesh> + Clone,
+        meshes: impl Iterator<Item = (&'a Mesh, &'a [Cell])> + Clone,
         rules: &Rules,
         world: [i32; 3],
         out: &mut Mesh,
@@ -519,12 +551,18 @@ impl RectanglePacker {
         self.cells.clear();
         let mut fluid: Vec<_> = meshes
             .clone()
-            .flat_map(|m| m.fluid_uv.iter().copied())
+            .filter(|(m, _)| !m.fluid_uv.is_empty())
+            .flat_map(|(m, cells)| {
+                cells
+                    .iter()
+                    .filter(|c| c.rule & FLUID != 0)
+                    .map(|c| m.fluid_uv[(c.rule & !FLUID) as usize])
+            })
             .collect();
         fluid.sort_unstable();
         fluid.dedup();
-        for mesh in meshes {
-            self.cells.extend(mesh.cells.iter().copied().map(|mut c| {
+        for (mesh, cells) in meshes {
+            self.cells.extend(cells.iter().copied().map(|mut c| {
                 if c.rule & FLUID != 0 {
                     let uv = &mesh.fluid_uv[(c.rule & !FLUID) as usize];
                     c.rule = FLUID | fluid.binary_search(uv).unwrap() as u32;
@@ -741,7 +779,12 @@ mod tests {
             meshes[usize::from(i != 0)].cells.push(cell);
         }
         let mut out = Mesh::default();
-        let words = RectanglePacker::default().merge(meshes.iter(), &rules, [-64, 0, 0], &mut out);
+        let words = BandScratch::default().merge(
+            meshes.iter().map(|m| (m, m.cells.as_slice())),
+            &rules,
+            [-64, 0, 0],
+            &mut out,
+        );
         assert_eq!(out.positions.len(), 2);
         let i = out.positions.iter().position(|p| p[0][0] == 15.).unwrap();
         assert_eq!(out.positions[i][2], [17., 1., 0.1]);
@@ -758,6 +801,55 @@ mod tests {
             &node[node[5] as usize..][..4],
             &rules.leaf(parts[1].quads[0].tile.unwrap().uv)
         );
+    }
+
+    #[test]
+    fn partial_band_update_matches_rebuild_after_rejection_and_transfer() {
+        use crate::{Terrain, VirtualSection};
+        let mut catalog = Terrain::default();
+        catalog.rules.atlas_size = [16, 16];
+        catalog.rules.words.push(vec![0, 2, 0, 0x100010]);
+        let face = quad(0.1, 0, 0).tile.unwrap();
+        let mesh = |x, layer, fluid: Option<u32>| {
+            let mut mesh = Mesh::default();
+            let rule = if let Some(flags) = fluid {
+                mesh.fluid_uv.push([flags, 0, 0, 0, 0, 0, 0, 0, 0]);
+                FLUID
+            } else {
+                0
+            };
+            mesh.cells.push(
+                face.cell([x, 0., layer], rule, [0; 2], 0xffffff, [0; 3])
+                    .unwrap(),
+            );
+            mesh
+        };
+        let mut old = VirtualSection::default();
+        old.replace(0, mesh(15., 0., None));
+        old.replace(1, mesh(16., 0., None));
+        old.replace(4, mesh(15., 16., Some(0)));
+        let mut packer = RectanglePacker::default();
+        let (baseline, mut cache) = old.pack_update(None, &catalog, &mut packer);
+        assert_eq!(baseline.0.len(), 2);
+        catalog.prepare_workers().unwrap();
+        let mut edit = VirtualSection::default();
+        edit.replace(4, mesh(15., 16., Some(8)));
+        assert!(edit.retain_changes(&old));
+        let (candidate, rejected) = edit.pack_update(Some((&old, &cache)), &catalog, &mut packer);
+        assert_ne!(candidate.1, baseline.1);
+        assert_eq!(candidate, edit.pack_over(Some(&old), &catalog, &mut packer));
+        drop(rejected);
+        assert_eq!(baseline, old.pack_over(None, &catalog, &mut packer));
+        let (retry, mut accepted) = edit.pack_update(Some((&old, &cache)), &catalog, &mut packer);
+        assert_eq!(candidate, retry);
+        accepted.inherit(&mut cache);
+        edit.inherit_unchanged(&mut old);
+        let mut remove = VirtualSection::default();
+        remove.replace(1, Mesh::default());
+        let (last, _) = remove.pack_update(Some((&edit, &accepted)), &catalog, &mut packer);
+        assert_eq!(last, remove.pack_over(Some(&edit), &catalog, &mut packer));
+        assert_ne!(last.0, retry.0);
+        assert_eq!(last.0.len(), 2);
     }
 
     #[test]
@@ -789,7 +881,12 @@ mod tests {
             }
         }
         let mut out = Mesh::default();
-        RectanglePacker::default().merge(std::iter::once(&mesh), &rules, [-31, 15, 0], &mut out);
+        BandScratch::default().merge(
+            std::iter::once((&mesh, mesh.cells.as_slice())),
+            &rules,
+            [-31, 15, 0],
+            &mut out,
+        );
         let mut seen = [[false; 7]; 5];
         let mut sizes = 0;
         assert_eq!(out.opacity.len(), out.positions.len());

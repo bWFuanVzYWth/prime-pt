@@ -3,9 +3,9 @@ use laser_engine::chunk_manager::{
     self, Bounds, Budget, Build, Chunk, Config, Handle, Plan, State, Target, Ticket, VisibleChange,
 };
 use prime_renderer::{LiveRenderer, RayGeometry, Result};
+use rayon::prelude::*;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use terrain::{SectionCache, Terrain, VirtualSection};
+use terrain::{Terrain, VirtualSection};
 
 /// 静态地形更新的准入事件。只有整列安装和实际移除会改变邻域就绪状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ fn block_regions(pos: [i32; 3], mut visit: impl FnMut([i64; 3], u64)) {
 }
 
 struct Region {
+    rectangles: terrain::RectangleCache,
     batch: VirtualSection,
     geometry: Option<RayGeometry>,
     dirty: u64,
@@ -63,12 +64,54 @@ struct PartialBatch {
     batch: VirtualSection,
     center: [i64; 3],
 }
+/// 宿主复用 FFM 缓冲，故仅保存目录后方的槽数据。请求由区块管理器独占至帧末。
+struct CapturedBuild {
+    build: Build,
+    mask: u64,
+    slots: Vec<u8>,
+    batch: VirtualSection,
+}
+
+struct PreparedBuild {
+    batch: VirtualSection,
+    rectangles: terrain::RectangleCache,
+    geometry: Option<prime_renderer::PreparedSection>,
+}
+
+impl CapturedBuild {
+    fn prepare(
+        &mut self,
+        previous: Option<&Region>,
+        catalog: &Terrain,
+        materials: prime_renderer::SectionMaterials<'_>,
+    ) -> Result<Option<PreparedBuild>> {
+        let mut batch = std::mem::take(&mut self.batch);
+        catalog.build_captured(&self.slots, &mut batch, self.mask)?;
+        if previous.is_some_and(|old| !batch.retain_changes(&old.batch)) {
+            return Ok(None);
+        }
+        let ((v, a, i, e), rectangles) = batch.pack_update(
+            previous.map(|r| (&r.batch, &r.rectangles)),
+            catalog,
+            &mut Default::default(),
+        );
+        let geometry = materials.prepare(v, a, i, e, catalog.worker_pool())?;
+        Ok(Some(PreparedBuild {
+            batch,
+            rectangles,
+            geometry,
+        }))
+    }
+}
+
 pub(super) struct World {
-    pending_opacity: Option<(mc_opacity::Catalog, [u8; 32])>,
-    cache_root: PathBuf,
-    cache: Option<SectionCache>,
+    #[cfg(feature = "upload-bench")]
+    pub(super) bench_bounds: Option<Bounds>,
+    #[cfg(feature = "upload-bench")]
+    pub(super) bench_upload: std::time::Duration,
+    pending_opacity: Option<mc_opacity::Catalog>,
     pending_presets: Option<Vec<u8>>,
-    packer: terrain::RectanglePacker,
+    captures: Vec<CapturedBuild>,
     partial: Option<PartialBatch>,
     center: [i64; 3],
     pub(super) renderer: LiveRenderer,
@@ -89,13 +132,15 @@ fn config() -> Config {
 }
 
 impl World {
-    pub(super) fn new(renderer: LiveRenderer, cache_root: PathBuf) -> Self {
+    pub(super) fn new(renderer: LiveRenderer) -> Self {
         Self {
+            #[cfg(feature = "upload-bench")]
+            bench_bounds: None,
+            #[cfg(feature = "upload-bench")]
+            bench_upload: Default::default(),
             pending_opacity: None,
-            cache_root,
-            cache: None,
             pending_presets: None,
-            packer: Default::default(),
+            captures: Vec::new(),
             renderer,
             origin: [0; 3],
             partial: None,
@@ -114,6 +159,17 @@ impl World {
     fn dirty(&mut self, handle: Handle, mask: u64) {
         if mask == 0 {
             return;
+        }
+        if !self.captures.is_empty()
+            && let Some(i) = self
+                .captures
+                .iter()
+                .position(|c| Some(c.build.chunk) == self.regions.chunk(handle))
+        {
+            let capture = self.captures.remove(i);
+            self.regions
+                .cancel(capture.build.ticket)
+                .expect("queued capture");
         }
         if let Some(partial) = &mut self.partial {
             if self.regions.chunk(handle) == Some(partial.build.chunk) {
@@ -229,7 +285,14 @@ impl World {
         if self.capture.is_some() {
             return Err("missing capture response".into());
         }
-        self.center = pos.map(|v| i64::from(v.div_euclid(64)));
+        let new_center = pos.map(|v| i64::from(v.div_euclid(64)));
+        if reload || self.settings != Some(settings) {
+            // 域或目录换代时后面的 State 将整体替换；队列中还没有 GPU 资源。
+            self.captures.clear();
+        } else if !allow_build || new_center != self.center {
+            self.finish_captures()?;
+        }
+        self.center = new_center;
         if let Some(partial) = self.partial.take_if(|partial| {
             reload || self.settings != Some(settings) || partial.center != self.center
         }) {
@@ -242,6 +305,8 @@ impl World {
                 [i32::MIN.into(), low, i32::MIN.into()],
                 [i32::MAX.into(), high, i32::MAX.into()],
             )?;
+            #[cfg(feature = "upload-bench")]
+            let bounds = self.bench_bounds.unwrap_or(bounds);
             self.renderer
                 .clear_geometry(prime_renderer::GlobalReset::SceneDomainReplaced)?;
             self.static_count = 0;
@@ -277,6 +342,8 @@ impl World {
             &mut self.output,
         );
         for canceled in self.output.coverage.cancellations() {
+            self.captures
+                .retain(|work| work.build.ticket != canceled.ticket);
             self.partial
                 .take_if(|partial| partial.build.ticket == canceled.ticket);
             if self
@@ -315,7 +382,12 @@ impl World {
             return Ok((build.chunk.coord.map(|v| (v * 4) as i32), mask));
         }
         let build = match self.output.builds.requests() {
-            [] => return Ok(([0; 3], 0)),
+            [] => {
+                if allow_build {
+                    self.finish_captures()?;
+                }
+                return Ok(([0; 3], 0));
+            }
             &[build] => build,
             _ => return Err("single capture plan exceeded its request budget".into()),
         };
@@ -391,7 +463,10 @@ impl World {
             self.static_generation = self.static_generation.wrapping_add(1);
             self.origin = origin;
         }
-        publication.commit_with(|old, next| next.batch.inherit_unchanged(&mut old.batch));
+        publication.commit_with(|old, next| {
+            next.batch.inherit_unchanged(&mut old.batch);
+            next.rectangles.inherit(&mut old.rectangles);
+        });
         Ok(())
     }
 
@@ -407,15 +482,11 @@ impl World {
         Ok(())
     }
 
-    pub(super) fn stage_opacity(
-        &mut self,
-        catalog: mc_opacity::Catalog,
-        digest: [u8; 32],
-    ) -> Result<()> {
+    pub(super) fn stage_opacity(&mut self, catalog: mc_opacity::Catalog) -> Result<()> {
         if !matches!(self.capture, Some(Capture::Catalog)) || self.pending_opacity.is_some() {
             return Err("unexpected opacity atlas".into());
         }
-        self.pending_opacity = Some((catalog, digest));
+        self.pending_opacity = Some(catalog);
         Ok(())
     }
 
@@ -425,13 +496,12 @@ impl World {
         missing: u64,
         remaining: u64,
     ) -> Result<()> {
+        // 目录可含已有状态的覆盖。先结束依赖旧目录的任务，纯槽包共享同一只读代。
+        if !self.captures.is_empty() && self.catalog.changes_captured_rules(packet)? {
+            self.finish_captures()?;
+        }
         let (build, mask) = match self.capture.take().ok_or("unexpected capture response")? {
             Capture::Catalog if missing == 0 && remaining == 0 => {
-                let mut cache = SectionCache::new(
-                    self.cache_root.clone(),
-                    packet,
-                    self.pending_presets.is_some(),
-                );
                 if self.pending_presets.is_some() {
                     self.catalog.enable_pbr();
                 }
@@ -448,16 +518,14 @@ impl World {
                 self.renderer
                     .prepare_materials(self.catalog.material_keys(key_atlas)?)?;
                 self.renderer.install_material_atlas(atlas)?;
-                if let Some((mut opacity, digest)) = self.pending_opacity.take() {
+                if let Some(mut opacity) = self.pending_opacity.take() {
                     let gpu = self.renderer.dispatch()?;
                     let limits = gpu
                         .micromap_limits()
                         .ok_or("opacity micromaps unavailable")?;
-                    cache.opacity(digest, limits);
                     self.catalog.prepare_opacity(&mut opacity, limits)?;
                     prime_renderer::upload_opacity(gpu, opacity.maps())?;
                 }
-                self.cache = Some(cache);
                 return Ok(());
             }
             Capture::Sections(build, mask)
@@ -481,20 +549,10 @@ impl World {
             .take()
             .map(|partial| partial.batch)
             .unwrap_or_default();
-        if mask == u64::MAX
-            && let Some(cache) = &self.cache
-        {
-            batch = cache.capture(
-                &mut self.catalog,
-                build.chunk.coord.map(|c| c as i32),
-                packet,
-                mask,
-                false,
-            )?;
-        } else {
-            self.catalog.apply(packet, &mut batch, mask)?;
-        }
+        let slots = self.catalog.install_catalog_delta(packet)?;
         if remaining != 0 {
+            self.catalog.prepare_workers()?;
+            self.catalog.build_captured(slots, &mut batch, mask)?;
             self.partial = Some(PartialBatch {
                 build,
                 remaining,
@@ -503,38 +561,120 @@ impl World {
             });
             return Ok(());
         }
-        let handle = self
-            .regions
-            .find(build.chunk)
-            .ok_or("capture lost its region")?;
-        let previous = self.regions.resource(handle).map(|region| &region.batch);
-        if previous.is_some_and(|old| batch.matches_previous(old)) {
-            if self.regions.complete_unchanged(build.ticket)? {
-                self.regions
-                    .resource_mut(handle)
-                    .expect("visible refresh")
-                    .dirty = 0;
-            }
+        self.captures.push(CapturedBuild {
+            build,
+            mask,
+            slots: slots.to_vec(),
+            batch,
+        });
+        Ok(())
+    }
+
+    fn finish_captures(&mut self) -> Result<()> {
+        if self.captures.is_empty() {
             return Ok(());
         }
-        let (vertices, attributes, indices, emission) =
-            batch.pack_over(previous, &self.catalog, &mut self.packer);
-        let geometry = if vertices.is_empty() {
-            None
-        } else {
-            self.renderer
-                .build_static_section(vertices, attributes, indices, emission)?
-        };
-        let region = Region {
-            batch,
-            geometry,
-            dirty: 0,
-        };
-        if let Err(rejected) = self.regions.complete(build.ticket, region) {
-            if let Some(id) = rejected.resource.geometry {
-                self.renderer.dispatch()?.release_geometry(id)?;
+        self.catalog.prepare_workers()?;
+        let catalog = &self.catalog;
+        let pool = catalog.worker_pool().expect("prepared section workers");
+        let (materials, mut gpu) = self.renderer.section_upload();
+        let regions = &self.regions;
+        let captures = &mut self.captures;
+        let mut ready = Vec::with_capacity(captures.len());
+        // 渲染线程在池外消费。发送者随并行遍历结束而关闭，队列上限就是本轮请求数。
+        let result: Result<()> = pool.in_place_scope(|scope| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let work = &mut captures[..];
+            scope.spawn(move |_| {
+                let _ = work
+                    .par_iter_mut()
+                    .enumerate()
+                    .try_for_each(|(index, job)| {
+                        let prepared = (|| -> Result<_> {
+                            let handle = regions
+                                .find(job.build.chunk)
+                                .ok_or("capture lost its region")?;
+                            Ok((
+                                handle,
+                                job.prepare(regions.resource(handle), catalog, materials)?,
+                            ))
+                        })();
+                        sender.send((index, prepared)).map_err(|_| ())
+                    });
+            });
+            for (index, prepared) in receiver {
+                let (handle, prepared) = prepared?;
+                let region = if let Some(prepared) = prepared {
+                    #[cfg(feature = "upload-bench")]
+                    let start = std::time::Instant::now();
+                    let geometry = match prepared.geometry {
+                        Some(mesh) => Some(
+                            mesh.upload(gpu.as_deref_mut().ok_or("missing material catalog")?)?,
+                        ),
+                        None => None,
+                    };
+                    #[cfg(feature = "upload-bench")]
+                    {
+                        self.bench_upload += start.elapsed();
+                    }
+                    Some(Region {
+                        batch: prepared.batch,
+                        rectangles: prepared.rectangles,
+                        geometry,
+                        dirty: 0,
+                    })
+                } else {
+                    None
+                };
+                ready.push((index, handle, region));
             }
-            return Err(rejected.error.into());
+            Ok(())
+        });
+        if let Err(error) = result {
+            for (_, _, region) in ready {
+                if let Some(id) = region.and_then(|r| r.geometry) {
+                    self.renderer.dispatch()?.release_geometry(id)?;
+                }
+            }
+            for work in captures.drain(..) {
+                self.regions.fail(work.build.ticket)?;
+            }
+            return Err(error);
+        }
+        // 录制顺序由就绪时间决定，覆盖仍按规划的顺序发布。
+        ready.sort_unstable_by_key(|row| row.0);
+        let mut pending = captures.drain(..).zip(ready);
+        while let Some((work, (_, handle, region))) = pending.next() {
+            let ticket = work.build.ticket;
+            let result = if let Some(region) = region {
+                self.regions
+                    .complete(ticket, region)
+                    .map_err(|rejected| (rejected.error, rejected.resource.geometry))
+            } else {
+                self.regions
+                    .complete_unchanged(ticket)
+                    .map(|updated| {
+                        if updated {
+                            self.regions
+                                .resource_mut(handle)
+                                .expect("visible refresh")
+                                .dirty = 0;
+                        }
+                    })
+                    .map_err(|error| (error, None))
+            };
+            if let Err((error, geometry)) = result {
+                if let Some(id) = geometry {
+                    self.renderer.dispatch()?.release_geometry(id)?;
+                }
+                for (job, (_, _, region)) in pending {
+                    if let Some(id) = region.and_then(|r| r.geometry) {
+                        self.renderer.dispatch()?.release_geometry(id)?;
+                    }
+                    self.regions.fail(job.build.ticket)?;
+                }
+                return Err(error.into());
+            }
         }
         Ok(())
     }
@@ -574,7 +714,7 @@ mod tests {
 
     #[test]
     fn four_captures_share_one_coverage_publication() {
-        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
+        let mut world = World::new(LiveRenderer::default());
         world.regions =
             State::new(config().with_bounds(Some(Bounds::new([0; 3], [2, 1, 2]).unwrap())));
         world.settings = Some(0);
@@ -600,8 +740,47 @@ mod tests {
     }
 
     #[test]
+    fn edits_revoke_queued_snapshots_and_failed_batches_release_tickets() {
+        let mut world = World::new(LiveRenderer::default());
+        world.regions =
+            State::new(config().with_bounds(Some(Bounds::new([0; 3], [2, 1, 1]).unwrap())));
+        world.settings = Some(0);
+        let plan = |w: &mut World| w.plan([0; 3], 0, false, [0, 3], true).unwrap();
+        let mut empty = vec![0u32; 4];
+        for slot in 0..64 {
+            empty.extend([slot, 0]);
+        }
+        let (origin, mask) = plan(&mut world);
+        assert_eq!(mask, u64::MAX);
+        world
+            .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+            .unwrap();
+        world.terrain_event(origin.map(|v| v * 16 + 8), TerrainEvent::BlockChanged);
+        assert!(world.captures.is_empty());
+        assert_eq!(plan(&mut world), (origin, mask));
+        world
+            .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+            .unwrap();
+        assert_ne!(plan(&mut world).0, origin);
+        // 只损坏第二个任务。整批 CPU 结果都不能发布，两个 ticket 均可重试。
+        world
+            .respond_slice(bytemuck::cast_slice(&[0u32; 4]), 0, 0)
+            .unwrap();
+        assert!(world.finish_captures().is_err());
+        assert_eq!(world.regions.visible().count(), 0);
+        for _ in 0..2 {
+            assert_eq!(plan(&mut world).1, u64::MAX);
+            world
+                .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+                .unwrap();
+        }
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
+        assert_eq!(world.regions.visible().count(), 2);
+    }
+
+    #[test]
     fn missing_halo_sleeps_until_last_column_returns() {
-        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
+        let mut world = World::new(LiveRenderer::default());
         let bounds = Bounds::new([0; 3], [1; 3]).unwrap();
         world.regions = State::new(config().with_bounds(Some(bounds)));
         world.settings = Some(0);
@@ -634,7 +813,7 @@ mod tests {
 
     #[test]
     fn partial_capture_revisits_edited_slots_before_publication() {
-        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
+        let mut world = World::new(LiveRenderer::default());
         world.regions =
             State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
         world.settings = Some(0);
@@ -663,7 +842,7 @@ mod tests {
 
     #[test]
     fn vertical_motion_reuses_overlap_and_edits_capture_one_slot() {
-        let mut world = World::new(LiveRenderer::default(), PathBuf::new());
+        let mut world = World::new(LiveRenderer::default());
         let bounds = Bounds::new([0, -1, 0], [1, 12, 1]).unwrap();
         world.regions = State::new(config().with_bounds(Some(bounds)));
         world.settings = Some(0);

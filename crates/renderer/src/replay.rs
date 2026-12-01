@@ -269,6 +269,7 @@ pub(super) fn prepare(
             region.attributes,
             indices,
             region.emission,
+            None,
         )?;
         if let Some(geometry) = geometry {
             placements.push(Translation {

@@ -1998,6 +1998,7 @@ dependencies = [
  "mc_opacity",
  "mers",
  "prime_renderer",
+ "rayon",
  "terrain",
 ]
 
@@ -2013,6 +2014,7 @@ dependencies = [
  "mc_rt_surface",
  "mers",
  "png",
+ "rayon",
  "realtime_pt",
  "vanilla_rt",
  "winit",

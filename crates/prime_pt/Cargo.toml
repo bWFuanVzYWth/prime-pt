@@ -3,7 +3,11 @@ name = "prime_pt"
 version.workspace = true
 edition.workspace = true
 
+[features]
+upload-bench = []
+
 [dependencies]
+rayon = "1.11"
 mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
 instances = { path = "../instances" }

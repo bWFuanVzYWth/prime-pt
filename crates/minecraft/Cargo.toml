@@ -11,6 +11,9 @@ crate-type = ["cdylib"]
 name = "prime_pt"
 path = "src/main.rs"
 
+[features]
+upload-bench = ["prime_pt/upload-bench"]
+
 [dependencies]
 prime_pt = { path = "../prime_pt" }
 prime_renderer = { path = "../renderer" }

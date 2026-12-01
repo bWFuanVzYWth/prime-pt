@@ -41,10 +41,10 @@ final class LiveNative implements AutoCloseable {
                        dll, StandardCopyOption.REPLACE_EXISTING);
             var library = SymbolLookup.libraryLookup(dll, arena);
             var linker = Linker.nativeLinker();
-            var bind = linker.downcallHandle(
-                library.findOrThrow("prime_device"),
-                FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT,
-                                      JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+            var bind = linker.downcallHandle(library.findOrThrow("prime_device"),
+                                             FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
+                                                                   JAVA_LONG, JAVA_LONG, JAVA_INT,
+                                                                   JAVA_INT, JAVA_INT, JAVA_INT));
             presets =
                 linker.downcallHandle(library.findOrThrow("prime_presets"),
                                       FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -74,34 +74,15 @@ final class LiveNative implements AutoCloseable {
                                           FunctionDescriptor.ofVoid(ADDRESS));
             camera = buffer(24 + 2 * 64 + 12 * 4);
             origin = buffer(24);
-            var mc = net.minecraft.client.Minecraft.getInstance();
-            var server = mc.getSingleplayerServer();
-            String world =
-                server == null
-                    ? "multiplayer"
-                    : server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                          .toAbsolutePath()
-                          .normalize()
-                          .getFileName()
-                          .toString();
-            Path cache =
-                Path.of(System.getProperty("primept.cacheRoot", FabricLoader.getInstance()
-                                                                    .getGameDir()
-                                                                    .resolve("prime-pt-cache")
-                                                                    .toString()))
-                    .resolve(world);
-            if (!mc.level.dimension().equals(net.minecraft.world.level.Level.OVERWORLD))
-                cache =
-                    cache.resolve(mc.level.dimension().identifier().toString().replace(':', '_'));
-            app = (MemorySegment)bind.invokeExact(
-                device.instance().vkInstance().address(),
-                device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
-                device.graphicsQueue().vkQueue().address(),
-                device.graphicsQueue().queueFamilyIndex(),
-                vanillaRt ? 1
-                : rr      ? 2
-                          : 0,
-                omm ? 1 : 0, ser ? 1 : 0, arena.allocateFrom(cache.toString()));
+            app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
+                                                  device.vkDevice().getPhysicalDevice().address(),
+                                                  device.vkDevice().address(),
+                                                  device.graphicsQueue().vkQueue().address(),
+                                                  device.graphicsQueue().queueFamilyIndex(),
+                                                  vanillaRt ? 1
+                                                  : rr      ? 2
+                                                            : 0,
+                                                  omm ? 1 : 0, ser ? 1 : 0);
             if (app.address() == 0)
                 throw new IllegalStateException("Cannot create ray tracing pipeline");
 

@@ -12,7 +12,7 @@ fn status(result: prime_pt::Result<()>) -> i32 {
 
 /// 新建会话，返回由 prime_reset 消费的独占句柄。
 /// # Safety
-/// 宿主须满足 App::new 的设备约束，cache_dir 为本次调用有效的 UTF-8 C 字符串。
+/// 宿主须满足 App::new 的设备约束。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_device(
     instance: u64,
@@ -23,11 +23,7 @@ pub unsafe extern "C" fn prime_device(
     vanilla_rt: i32,
     omm: i32,
     ser: i32,
-    cache_dir: *const std::ffi::c_char,
 ) -> *mut App {
-    let Ok(path) = unsafe { std::ffi::CStr::from_ptr(cache_dir) }.to_str() else {
-        return std::ptr::null_mut();
-    };
     match unsafe {
         App::new(
             BorrowedDevice {
@@ -44,7 +40,6 @@ pub unsafe extern "C" fn prime_device(
             } else {
                 prime_pt::Renderer::VanillaRt
             },
-            path.into(),
         )
     } {
         Ok(mut app) => {
@@ -204,4 +199,27 @@ pub unsafe extern "C" fn prime_frame(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prime_reset(app: *mut App) {
     drop(unsafe { Box::from_raw(app) });
+}
+
+/// 配置仅用于上传基准的有限规划域。
+/// # Safety
+/// 渲染线程独占有效会话，且尚未安装目录。
+#[cfg(feature = "upload-bench")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_bench_domain(app: &mut App, x: i32, y: i32, z: i32) -> i32 {
+    status(app.set_bench_domain([x, y, z]))
+}
+
+/// 返回真实静态实例数，最终帧可要求等待 GPU 完成。
+/// # Safety
+/// 渲染线程独占有效会话，设备仍存活，输出地址对齐且独占可写。
+#[cfg(feature = "upload-bench")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_bench_visible(
+    app: &mut App,
+    drain: i32,
+    host_upload_ns: &mut u64,
+) -> i32 {
+    app.bench_visible(drain != 0, host_upload_ns)
+        .map_or(-1, |n| n as i32)
 }

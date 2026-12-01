@@ -145,6 +145,7 @@ fn main() -> Result<()> {
         .map(|v| v.as_vec3().extend(0.).to_array());
     camera[0][3] = f32::from(args.underwater);
     let mut regions = Vec::new();
+    terrain.prepare_workers()?;
     let mut packer = RectanglePacker::default();
     let mut quads = 0usize;
     for (coord, key) in export.sections {

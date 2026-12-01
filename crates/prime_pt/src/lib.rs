@@ -14,18 +14,35 @@ pub struct App {
 }
 
 impl App {
+    /// 基准启动时固定 4³ 个虚拟区块，后续请求、捕获和发布沿正常路径执行。
+    #[cfg(feature = "upload-bench")]
+    pub fn set_bench_domain(&mut self, low: [i32; 3]) -> Result<()> {
+        let low = low.map(i64::from);
+        self.world.bench_bounds = Some(laser_engine::chunk_manager::Bounds::new(
+            low,
+            low.map(|v| v + 4),
+        )?);
+        Ok(())
+    }
+
+    /// 查询已发布到静态实例前缀的 BLAS 数量。最终采样可等待本会话帧 fence。
+    #[cfg(feature = "upload-bench")]
+    pub fn bench_visible(&mut self, drain: bool, host_upload_ns: &mut u64) -> Result<usize> {
+        if drain {
+            self.world.renderer.dispatch()?.wait_for_frame()?;
+        }
+        *host_upload_ns = std::mem::take(&mut self.world.bench_upload).as_nanos() as u64;
+        Ok(self.world.static_count)
+    }
+
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::new 的契约并存活到 App 销毁。
-    pub unsafe fn new(
-        host: BorrowedDevice,
-        mode: Renderer,
-        cache_root: std::path::PathBuf,
-    ) -> Result<Self> {
+    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Result<Self> {
         let renderer = unsafe { LiveRenderer::new(host, mode) };
         Ok(Self {
             instances: Default::default(),
-            world: World::new(renderer, cache_root),
+            world: World::new(renderer),
         })
     }
 
@@ -45,10 +62,8 @@ impl App {
 
     /// 在资源目录发布前交接同代图集所有动画帧的覆盖范围。
     pub fn opacity(&mut self, extent: [u32; 2], bytes: &[u8]) -> Result<()> {
-        self.world.stage_opacity(
-            mc_opacity::Catalog::from_packet(extent, bytes)?,
-            terrain::SectionCache::digest(bytes),
-        )
+        self.world
+            .stage_opacity(mc_opacity::Catalog::from_packet(extent, bytes)?)
     }
     /// 暂存与下一次模型目录一起发布的原版 sprite 布局。
     pub fn presets(&mut self, packet: &[u8]) -> Result<()> {
@@ -83,6 +98,7 @@ impl App {
     }
 
     /// 消费本轮唯一的捕获响应。前八字节为小端 6×6 缺列掩码，位号为 z*6+x。
+    /// 返回后宿主可覆盖输入缓冲；完整槽包的建网和错误报告可延后到本帧的汇合点。
     /// 接着的八字节为下帧续捕的槽位。缺列掩码非零时只允许资源目录，保留构建请求直至依赖补齐；重复或未请求的响应返回错误。
     pub fn publish(&mut self, packet: &[u8]) -> Result<()> {
         let (mask, payload) = packet

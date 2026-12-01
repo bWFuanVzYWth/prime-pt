@@ -75,8 +75,25 @@ fn visit_faces(
     }
     let (flags, records) = words[1..].split_at(n);
     let (records, rules) = records.split_at(8 * n);
+    decode_faces(
+        0, flags, records, rules, cull_back, atlas, emission, &mut visit,
+    )
+}
+
+// 一段连续面只依赖局部 UV、只读规则与图集。段首重新解码首条规则即可独立执行。
+fn decode_faces(
+    base: usize,
+    flags: &[u32],
+    records: &[u32],
+    rules: &[u32],
+    cull_back: bool,
+    atlas: Option<&mers::Atlas>,
+    emission: &[f32],
+    mut visit: impl FnMut(Face),
+) -> Result<()> {
     let mut last = None;
-    for (index, (&flags, uv)) in flags.iter().zip(records.as_chunks::<8>().0).enumerate() {
+    for (local, (&flags, uv)) in flags.iter().zip(records.as_chunks::<8>().0).enumerate() {
+        let index = base + local;
         let (key, rule_len, mask, overlay_light) = if flags & TILED == 0 {
             (
                 DecodeKey::BLOCK,
@@ -404,15 +421,10 @@ struct PackedGroup {
 
 // 每个虚拟 section 一个 TLAS 实例，材质由 BLAS 的 GeometryIndex 在 SBT 中选取。
 // 远端灯光持有整组 quad 号，直接映射回该段的局部属性与 UV 规则。
-fn build_groups(
-    gpu: &mut RayDispatch,
-    hardware_cull: bool,
-    groups: Vec<(u32, PackedGroup)>,
-) -> Result<RayGeometry> {
-    use laser_engine::vulkan::QuadGroup;
+fn pack_groups(hardware_cull: bool, groups: Vec<(u32, PackedGroup)>) -> Result<PreparedSection> {
     let first = groups[0].0;
     let span = (groups.last().unwrap().0 - first + 1) as usize;
-    let mut ranges = vec![QuadGroup::default(); span];
+    let mut ranges: Vec<_> = (0..span).map(|_| (0, false, Vec::new())).collect();
     let count = groups.iter().map(|(_, g)| g.positions.len()).sum::<usize>();
     let mut positions = Vec::with_capacity(count);
     let n_lights = groups.iter().map(|(_, g)| g.lights.len()).sum();
@@ -426,15 +438,11 @@ fn build_groups(
     words.resize(header_words, 0);
     words[0] = u32::MAX;
     words[1] = if multi { u32::try_from(map)? } else { 0 };
-    for (record, g) in &groups {
+    for (record, g) in groups {
         let slot = (record - first) as usize;
         let base = positions.len();
         let n = g.positions.len();
-        ranges[slot] = QuadGroup {
-            count: u32::try_from(n)?,
-            opaque: g.opaque,
-            opacity_indices: &g.indices,
-        };
+        ranges[slot] = (u32::try_from(n)?, g.opaque, g.indices);
         let descriptor = [
             u32::try_from(words.len())?,
             u32::try_from(base)?,
@@ -456,20 +464,14 @@ fn build_groups(
             lights.push(light);
         }
     }
-    let id = gpu.build_quad_groups(
-        &positions,
-        bytemuck::cast_slice(&words),
-        &ranges,
+    Ok(PreparedSection {
+        positions,
+        words,
+        ranges,
         first,
         hardware_cull,
-    )?;
-    if !lights.is_empty()
-        && let Err(e) = gpu.set_geometry_lights(id, &lights)
-    {
-        gpu.release_geometry(id)?;
-        return Err(e.into());
-    }
-    Ok(id)
+        lights,
+    })
 }
 
 /// 每个非空虚拟 section 生成一个 BLAS，同一材质段的图元使用同一个 SBT 记录。
@@ -484,7 +486,7 @@ pub fn build_static_quads(
     emission: Vec<f32>,
 ) -> Result<Vec<RayGeometry>> {
     build_static_quads_with_presets(
-        mode, gpu, keys, None, positions, attributes, indices, emission,
+        mode, gpu, keys, None, positions, attributes, indices, emission, None,
     )
     .map(|geometry| geometry.into_iter().collect())
 }
@@ -495,95 +497,223 @@ pub(super) fn build_static_quads_with_presets(
     keys: &[DecodeKey],
     atlas: Option<&mers::Atlas>,
     positions: Vec<Quad>,
-    mut attributes: Vec<u32>,
-    mut indices: Vec<u32>,
+    attributes: Vec<u32>,
+    indices: Vec<u32>,
     emission: Vec<f32>,
+    pool: Option<&rayon::ThreadPool>,
 ) -> Result<Option<RayGeometry>> {
-    let n = positions.len();
-    if !emission.is_empty()
-        && (emission.len() != n || emission.iter().any(|l| !l.is_finite() || *l < 0.))
-    {
-        return Err("invalid quad emission".into());
-    }
-    if !indices.is_empty() && indices.len() != 2 * n {
-        return Err("invalid static quad opacity indices".into());
-    }
-    let mapped = gpu.micromap_limits().is_some();
-    let mut faces = Vec::with_capacity(n);
-    visit_faces(
-        n,
-        &attributes,
-        mapped,
-        atlas.filter(|_| mode == Renderer::RealtimePt),
-        &emission,
-        |face| faces.push(face),
-    )?;
-    if faces.is_empty() {
-        return Ok(None);
-    }
-    // 连续同材质的面只查一次目录。先确定实际 SBT 键，再稳定分组以保留组内图元次序。
-    for run in faces.chunk_by_mut(|a, b| a.key == b.key) {
-        let key = run[0].key;
-        if keys.binary_search(&key).is_err() {
-            let fallback = key.generic();
-            for face in run {
-                face.key = fallback;
-            }
+    let materials = SectionMaterials {
+        mode,
+        keys,
+        atlas,
+        mapped: gpu.micromap_limits().is_some(),
+    };
+    materials
+        .prepare(positions, attributes, indices, emission, pool)?
+        .map(|p| p.upload(gpu))
+        .transpose()
+}
+
+/// 同一资源代内可被多个 CPU 区块任务共享的只读解码目录。
+#[derive(Clone, Copy)]
+pub struct SectionMaterials<'a> {
+    pub(super) mode: Renderer,
+    pub(super) keys: &'a [DecodeKey],
+    pub(super) atlas: Option<&'a mers::Atlas>,
+    pub(super) mapped: bool,
+}
+
+/// 已完成 CPU 材质分组的单区块。仅由持有对应 Vulkan 资源代的调用者提交。
+pub struct PreparedSection {
+    positions: Vec<Quad>,
+    words: Vec<u32>,
+    ranges: Vec<(u32, bool, Vec<u32>)>,
+    first: u32,
+    hardware_cull: bool,
+    lights: Vec<LightQuad>,
+}
+impl PreparedSection {
+    /// 在拥有同代设备的渲染线程录制该区块的 BLAS 和光源。
+    pub fn upload(self, gpu: &mut RayDispatch) -> Result<RayGeometry> {
+        let Self {
+            positions,
+            words,
+            ranges,
+            first,
+            hardware_cull,
+            lights,
+        } = self;
+        let ranges: Vec<_> = ranges
+            .iter()
+            .map(|(count, opaque, indices)| laser_engine::vulkan::QuadGroup {
+                count: *count,
+                opaque: *opaque,
+                opacity_indices: indices,
+            })
+            .collect();
+        let id = gpu.build_quad_groups(
+            &positions,
+            bytemuck::cast_slice(&words),
+            &ranges,
+            first,
+            hardware_cull,
+        )?;
+        if !lights.is_empty()
+            && let Err(e) = gpu.set_geometry_lights(id, &lights)
+        {
+            gpu.release_geometry(id)?;
+            return Err(e.into());
         }
+        Ok(id)
     }
-    if mode == Renderer::RealtimePt {
-        for face in faces.iter_mut().filter(|f| f.dielectric) {
-            let flags = &mut attributes[1 + face.index];
-            face.single = false;
-            let maps = indices.get_mut(2 * face.index..2 * face.index + 2);
-            if face.mixed {
-                // 已烘焙的 alpha 微图可能剔除透明玻璃，混合面必须按可见纹素判定。
-                if let Some(maps) = maps {
-                    if maps.iter().any(|&v| v != mc_opacity::OPAQUE) {
-                        *flags |= CUTOUT;
+}
+impl SectionMaterials<'_> {
+    /// 构造一个独立 BLAS 的 CPU 输入。嵌套并行复用调用者的工作池。
+    pub fn prepare(
+        self,
+        positions: Vec<Quad>,
+        mut attributes: Vec<u32>,
+        mut indices: Vec<u32>,
+        emission: Vec<f32>,
+        pool: Option<&rayon::ThreadPool>,
+    ) -> Result<Option<PreparedSection>> {
+        let Self {
+            mode,
+            keys,
+            atlas,
+            mapped,
+        } = self;
+        let n = positions.len();
+        if !emission.is_empty()
+            && (emission.len() != n || emission.iter().any(|l| !l.is_finite() || *l < 0.))
+        {
+            return Err("invalid quad emission".into());
+        }
+        if !indices.is_empty() && indices.len() != 2 * n {
+            return Err("invalid static quad opacity indices".into());
+        }
+        let optical = atlas.filter(|_| mode == Renderer::RealtimePt);
+        const FACE_BLOCK: usize = 1024;
+        let blocks = if let Some(pool) = pool.filter(|_| n > FACE_BLOCK) {
+            use rayon::prelude::*;
+            if attributes.first() != Some(&u32::try_from(n)?) || attributes.len() < 1 + 9 * n {
+                return Err("invalid static quad columns".into());
+            }
+            let (flags, data) = attributes[1..].split_at(n);
+            let (records, rules) = data.split_at(8 * n);
+            pool.install(|| {
+                flags
+                    .par_chunks(FACE_BLOCK)
+                    .enumerate()
+                    .map(|(block, flags)| {
+                        let start = block * FACE_BLOCK;
+                        let mut faces = Vec::with_capacity(flags.len());
+                        decode_faces(
+                            start,
+                            flags,
+                            &records[8 * start..8 * (start + flags.len())],
+                            rules,
+                            mapped,
+                            optical,
+                            &emission,
+                            |face| faces.push(face),
+                        )?;
+                        Ok(faces)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?
+        } else {
+            let mut faces = Vec::with_capacity(n);
+            visit_faces(n, &attributes, mapped, optical, &emission, |face| {
+                faces.push(face)
+            })?;
+            vec![faces]
+        };
+        if n == 0 {
+            return Ok(None);
+        }
+        // SBT 槽位已经给定全序。按槽追加一次，同时保留各段内部的原始面顺序。
+        let mut buckets: Vec<Vec<Face>> = (0..keys.len()).map(|_| Vec::new()).collect();
+        let mut last = None;
+        let mut hardware_cull = true;
+        for mut face in blocks.into_iter().flatten() {
+            let key = face.key;
+            let slot = match last {
+                Some((k, slot)) if k == key => slot,
+                _ => {
+                    let slot = keys
+                        .binary_search(&key)
+                        .or_else(|_| keys.binary_search(&key.generic()))
+                        .map_err(|_| format!("unregistered terrain decode key {key:?}"))?;
+                    last = Some((key, slot));
+                    slot
+                }
+            };
+            face.key = keys[slot];
+            if mode == Renderer::RealtimePt && face.dielectric {
+                let flags = &mut attributes[1 + face.index];
+                face.single = false;
+                let maps = indices.get_mut(2 * face.index..2 * face.index + 2);
+                if face.mixed {
+                    // 已烘焙的 alpha 微图可能剔除透明玻璃，混合面必须按可见纹素判定。
+                    if let Some(maps) = maps {
+                        if maps.iter().any(|&v| v != mc_opacity::OPAQUE) {
+                            *flags |= CUTOUT;
+                        }
+                        maps.fill(mc_opacity::UNKNOWN);
                     }
-                    maps.fill(mc_opacity::UNKNOWN);
-                }
-            } else {
-                *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
-                if let Some(maps) = maps {
-                    maps.fill(mc_opacity::OPAQUE);
+                } else {
+                    *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
+                    if let Some(maps) = maps {
+                        maps.fill(mc_opacity::OPAQUE);
+                    }
                 }
             }
+            hardware_cull &= face.single;
+            buckets[slot].push(face);
         }
+        let mesh = Mesh {
+            emission,
+            positions,
+            words: attributes,
+            indices,
+        };
+        let mut active: Vec<_> = buckets
+            .into_iter()
+            .enumerate()
+            .filter(|(_, g)| !g.is_empty())
+            .collect();
+        let groups = if active.len() == 1 {
+            let (slot, group) = active.pop().unwrap();
+            vec![(
+                u32::try_from(slot)?,
+                mesh.prepare(mode, mapped, hardware_cull, &group, atlas)?,
+            )]
+        } else {
+            let prepare = |(slot, group): (usize, Vec<Face>)| -> Result<_> {
+                Ok((
+                    u32::try_from(slot)?,
+                    mesh.select(&group)
+                        .prepare(mode, mapped, hardware_cull, &group, atlas)?,
+                ))
+            };
+            if let Some(pool) = pool {
+                use rayon::prelude::*;
+                pool.install(|| {
+                    active
+                        .into_par_iter()
+                        .map(prepare)
+                        .collect::<Result<Vec<_>>>()
+                })?
+            } else {
+                active
+                    .into_iter()
+                    .map(prepare)
+                    .collect::<Result<Vec<_>>>()?
+            }
+        };
+        pack_groups(hardware_cull, groups).map(Some)
     }
-    let hardware_cull = faces.iter().all(|f| f.single);
-    faces.sort_by_key(|f| f.key);
-    let mesh = Mesh {
-        emission,
-        positions,
-        words: attributes,
-        indices,
-    };
-    let record = |face: &Face| -> Result<u32> {
-        let slot = keys
-            .binary_search(&face.key)
-            .map_err(|_| format!("unregistered terrain decode key {:?}", face.key))?;
-        Ok(u32::try_from(slot)?)
-    };
-    let mut groups = Vec::new();
-    if faces[0].key == faces[n - 1].key {
-        let face = &faces[0];
-        groups.push((
-            record(face)?,
-            mesh.prepare(mode, mapped, hardware_cull, &faces, atlas)?,
-        ));
-    } else {
-        for group in faces.chunk_by(|a, b| a.key == b.key) {
-            let face = &group[0];
-            groups.push((
-                record(face)?,
-                mesh.select(group)
-                    .prepare(mode, mapped, hardware_cull, group, atlas)?,
-            ));
-        }
-    }
-    build_groups(gpu, hardware_cull, groups).map(Some)
 }
 
 #[cfg(test)]

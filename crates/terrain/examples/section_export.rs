@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use terrain::{ExportResources, SectionCache, Terrain, VirtualSection};
+use terrain::{ExportResources, SectionExporter, Terrain, VirtualSection};
 fn word(input: &mut impl Read) -> io::Result<i32> {
     let mut bytes = [0; 4];
     input.read_exact(&mut bytes)?;
@@ -28,7 +28,7 @@ fn main() -> io::Result<()> {
     fs::create_dir_all(&root)?;
     let mut input = io::stdin().lock();
     let catalog = packet(&mut input)?;
-    let cache = SectionCache::new(root.clone(), &catalog, true);
+    let exporter = SectionExporter::new(root.clone(), &catalog, true);
     let mut terrain = Terrain::default();
     terrain.enable_pbr();
     terrain
@@ -37,7 +37,7 @@ fn main() -> io::Result<()> {
     let mut resource_file = tempfile::NamedTempFile::new_in(&root)?;
     resource_file.write_all(&catalog)?;
     let mut resources = ExportResources {
-        catalog_hash: SectionCache::digest(&catalog),
+        catalog_hash: *blake3::hash(&catalog).as_bytes(),
         rgba: packet(&mut input)?,
         presets: packet(&mut input)?,
         sections: Vec::new(),
@@ -47,7 +47,7 @@ fn main() -> io::Result<()> {
         let coord = [word(&mut input)?, word(&mut input)?, word(&mut input)?];
         let mut mask = [0; 8];
         input.read_exact(&mut mask)?;
-        let key = cache.export(
+        let key = exporter.export(
             &mut terrain,
             coord,
             &packet(&mut input)?,

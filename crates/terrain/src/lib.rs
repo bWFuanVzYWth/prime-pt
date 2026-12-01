@@ -1,6 +1,6 @@
 //! 消费一次性捕获的 section 与邻域状态。原版模型部件、状态对遮挡规则和图集按资源世代共享。
-mod cache;
-pub use cache::{SectionCache, section_path};
+mod section_file;
+pub use section_file::{SectionExporter, section_path};
 mod export;
 pub use export::ExportResources;
 mod fluid;
@@ -9,7 +9,7 @@ pub use rectangle::RectanglePacker;
 mod model;
 mod opacity;
 mod virtual_section;
-pub use virtual_section::VirtualSection;
+pub use virtual_section::{PackedGeometry, RectangleCache, VirtualSection};
 mod state;
 mod thin;
 mod tint;
@@ -344,6 +344,34 @@ impl Terrain {
     }
     /// 解码资源增量并重建快照涉及的 section。
     pub fn apply(&mut self, packet: &[u8], batch: &mut VirtualSection, mask: u64) -> Result<()> {
+        let slots = self.install_catalog_delta(packet)?;
+        if mask.count_ones() > 1 {
+            self.prepare_workers()?;
+        }
+        self.build_captured(slots, batch, mask)
+    }
+    /// 已捕获的合法槽只能引用已登记的状态对。新增状态对不改变旧任务的输入；
+    /// 覆盖旧遮挡掩码或更换模型则须先排空依赖旧目录的任务。
+    pub fn changes_captured_rules(&self, packet: &[u8]) -> Result<bool> {
+        if packet.starts_with(&[0; 16]) {
+            return Ok(false);
+        }
+        let mut r = Reader(packet);
+        if r.word()? != 0 || !r.sub()?.0.is_empty() || !r.sub()?.0.is_empty() {
+            return Ok(true);
+        }
+        let mut pairs = r.sub()?;
+        while !pairs.0.is_empty() {
+            let key = (pairs.word()?, pairs.word()?);
+            let mask = pairs.word()?;
+            if self.faces.get(&key).is_some_and(|v| *v != mask) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// 顺序安装本次捕获的目录增量。返回的槽数据只借用输入包。
+    pub fn install_catalog_delta<'a>(&mut self, packet: &'a [u8]) -> Result<&'a [u8]> {
         let mut r = Reader(packet);
         let width = r.word()?;
         if width != 0 {
@@ -411,7 +439,7 @@ impl Terrain {
         }
         let mut faces = r.sub()?;
         self.read_faces(&mut faces)?;
-        self.build_sections(r, batch, mask)
+        Ok(r.0)
     }
     fn read_faces(&mut self, faces: &mut Reader<'_>) -> Result<()> {
         while !faces.0.is_empty() {
@@ -420,12 +448,26 @@ impl Terrain {
         }
         Ok(())
     }
-    fn build_sections(
-        &mut self,
-        mut r: Reader<'_>,
+    /// 为单个虚拟区块的建网和矩形合并复用会话独占线程池。
+    pub fn prepare_workers(&mut self) -> Result<()> {
+        if self.workers.is_none() {
+            self.workers = Some(MeshWorkers::new()?);
+        }
+        Ok(())
+    }
+    /// 借出本次区块处理使用的工作池；所有任务须在宿主回调返回前收齐。
+    pub fn worker_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.workers.as_ref()?.pool.as_ref()
+    }
+
+    /// 使用已冻结的目录解码本次请求的全部槽。调用结束后可释放输入。
+    pub fn build_captured(
+        &self,
+        bytes: &[u8],
         batch: &mut VirtualSection,
         mut mask: u64,
     ) -> Result<()> {
+        let mut r = Reader(bytes);
         let mut sections = Vec::new();
         while !r.0.is_empty() {
             let slot = r.word()? as usize;
@@ -444,9 +486,6 @@ impl Terrain {
             return Err("missing section slots");
         }
         let parallel = sections.iter().filter(|(_, s)| s.is_some()).take(2).count() == 2;
-        if parallel && self.workers.is_none() {
-            self.workers = Some(MeshWorkers::new()?);
-        }
         let build = |(slot, snapshot): (usize, Option<Snapshot>)| -> Result<_> {
             let mesh = match snapshot {
                 Some(snapshot) => self.section(snapshot, slot)?,
@@ -454,15 +493,9 @@ impl Terrain {
             };
             Ok((slot, mesh))
         };
-        let meshes: Vec<_> = if parallel {
+        let meshes: Vec<_> = if let Some(pool) = self.worker_pool().filter(|_| parallel) {
             use rayon::prelude::*;
-            self.workers
-                .as_ref()
-                .unwrap()
-                .pool
-                .as_ref()
-                .unwrap()
-                .install(|| sections.into_par_iter().map(build).collect::<Result<_>>())?
+            pool.install(|| sections.into_par_iter().map(build).collect::<Result<_>>())?
         } else {
             sections.into_iter().map(build).collect::<Result<_>>()?
         };

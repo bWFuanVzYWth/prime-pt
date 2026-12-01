@@ -7,7 +7,9 @@ mod offscreen;
 mod projection_tests;
 mod reconstruction;
 mod replay;
-pub use geometry::{build_static_quads, quad_lights, static_decode_keys};
+pub use geometry::{
+    PreparedSection, SectionMaterials, build_static_quads, quad_lights, static_decode_keys,
+};
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
@@ -402,9 +404,23 @@ impl LiveRenderer {
             attributes,
             indices,
             emission,
+            None,
         )
     }
 
+    /// 分借同代只读材质和渲染线程独占的上传设备，允许建网与命令录制重叠。
+    pub fn section_upload(&mut self) -> (SectionMaterials<'_>, Option<&mut RayDispatch>) {
+        let materials = SectionMaterials {
+            mode: self.mode,
+            keys: &self.hit_keys,
+            atlas: self.presets.as_ref(),
+            mapped: self
+                .dispatch
+                .as_ref()
+                .is_some_and(|d| d.micromap_limits().is_some()),
+        };
+        (materials, self.dispatch.as_mut())
+    }
     /// 同时借用动态模板构建器与同代方块光学目录，二者在安装模板前保持有效。
     pub fn begin_templates(
         &mut self,

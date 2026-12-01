@@ -1,5 +1,6 @@
 //! 一个世界网格对齐的 4×4×4 section BLAS 发布单位。
-use super::Mesh;
+use super::{Mesh, rectangle::BAND_COUNT};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -8,6 +9,43 @@ pub(super) enum Section {
     Unavailable,
     Empty,
     Geometry(Box<Mesh>),
+}
+
+/// 顶点、材质属性、微图索引与逐面发光强度。
+pub type PackedGeometry = (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>, Vec<f32>);
+
+struct Band {
+    mesh: Mesh,
+    rules: Vec<u32>,
+}
+
+/// 一个资源代内、一个世界坐标的矩形派生数据。候选版本只拥有重算的层段，
+/// 其余层段借用已发布版本；成功发布时一次移交，撤销候选无需改写旧版本。
+#[derive(Default)]
+pub struct RectangleCache {
+    bands: [Option<Box<Band>>; BAND_COUNT],
+    inherited: u32,
+}
+
+impl RectangleCache {
+    /// 在区块管理器确认替换后移入借用的层段；空层段也按同一掩码发布。
+    pub fn inherit(&mut self, old: &mut Self) {
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            if self.inherited & (1 << i) != 0 {
+                *band = old.bands[i].take();
+            }
+        }
+        self.inherited = 0;
+    }
+}
+
+impl Section {
+    fn mesh(&self) -> Option<&Mesh> {
+        match self {
+            Self::Geometry(m) => Some(m),
+            _ => None,
+        }
+    }
 }
 
 /// 保留组成批次的各 section 网格。静态可见面合批打包，渲染器按材质键分组构建 BLAS。空批次无需 TLAS 槽。
@@ -23,18 +61,20 @@ impl Default for VirtualSection {
     }
 }
 impl VirtualSection {
-    /// 在同一资源代内比较本次捕获的槽；未捕获的槽继续使用已发布版本。
-    pub fn matches_previous(&self, previous: &Self) -> bool {
-        self.sections
-            .iter()
-            .zip(&previous.sections)
-            .all(|(next, old)| match (next, old) {
-                (Section::Unavailable, _) | (Section::Empty, Section::Empty) => true,
-                (Section::Geometry(a), Section::Geometry(b)) => a.as_ref() == b.as_ref(),
-                _ => false,
-            })
+    /// 将本轮确认相同的槽退回借用状态，返回仍需参与发布的槽是否非空。
+    pub fn retain_changes(&mut self, previous: &Self) -> bool {
+        let mut changed = false;
+        for (next, old) in self.sections.iter_mut().zip(&previous.sections) {
+            if *next == *old {
+                *next = Section::Unavailable;
+            }
+            changed |= !matches!(next, Section::Unavailable);
+        }
+        changed
     }
-    pub(crate) fn replace(&mut self, slot: usize, mesh: Mesh) {
+
+    pub(crate) fn replace(&mut self, slot: usize, mut mesh: Mesh) {
+        mesh.index_cells();
         self.sections[slot] = if mesh.positions.is_empty() && mesh.cells.is_empty() {
             Section::Empty
         } else {
@@ -58,30 +98,111 @@ impl VirtualSection {
         previous: Option<&Self>,
         catalog: &super::Terrain,
         packer: &mut super::RectanglePacker,
-    ) -> (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>, Vec<f32>) {
+    ) -> PackedGeometry {
+        self.pack(previous, None, catalog, packer).0
+    }
+
+    /// 刷新同坐标、同模型目录的网格。旧派生数据必须与 previous 配对且已完成发布。
+    /// 返回的候选缓存由调用者随几何一起发布或丢弃。
+    pub fn pack_update(
+        &self,
+        previous: Option<(&Self, &RectangleCache)>,
+        catalog: &super::Terrain,
+        packer: &mut super::RectanglePacker,
+    ) -> (PackedGeometry, RectangleCache) {
+        self.pack(
+            previous.map(|p| p.0),
+            previous.map(|p| p.1),
+            catalog,
+            packer,
+        )
+    }
+
+    fn pack(
+        &self,
+        previous: Option<&Self>,
+        cache: Option<&RectangleCache>,
+        catalog: &super::Terrain,
+        packer: &mut super::RectanglePacker,
+    ) -> (PackedGeometry, RectangleCache) {
         let meshes = self
             .sections
             .iter()
             .enumerate()
-            .filter_map(|(index, next)| {
-                let section = match next {
-                    Section::Unavailable => &previous?.sections[index],
-                    captured => captured,
-                };
-                match section {
-                    Section::Geometry(mesh) => Some(mesh),
-                    _ => None,
-                }
+            .filter_map(|(i, next)| match next {
+                Section::Unavailable => previous?.sections[i].mesh(),
+                _ => next.mesh(),
             });
-        let mut merged = Mesh::default();
         let world = meshes.clone().next().map_or([0; 3], |m| m.world);
-        let extra = packer.merge(
-            meshes.clone().map(Box::as_ref),
-            &catalog.rules,
-            world,
-            &mut merged,
-        );
-        let meshes = meshes.map(Box::as_ref).chain(std::iter::once(&merged));
+        let mut next = RectangleCache::default();
+        if let (Some(old), Some(_)) = (previous, cache) {
+            for i in 0..BAND_COUNT {
+                let same = self.sections.iter().zip(&old.sections).all(|(new, old)| {
+                    if matches!(new, Section::Unavailable) {
+                        return true;
+                    }
+                    match (new.mesh(), old.mesh()) {
+                        (Some(a), Some(b)) => a.same_band(b, i),
+                        (Some(m), None) | (None, Some(m)) => m.band_cells(i).is_empty(),
+                        (None, None) => true,
+                    }
+                });
+                if same {
+                    next.inherited |= 1 << i;
+                }
+            }
+        }
+        let inherited = next.inherited;
+        let build = |scratch: &mut Option<super::rectangle::BandScratch>,
+                     (i, result): (usize, &mut Option<Box<Band>>)| {
+            if inherited & (1 << i) != 0 {
+                return;
+            }
+            let inputs = meshes
+                .clone()
+                .map(|m| (m, m.band_cells(i)))
+                .filter(|(_, c)| !c.is_empty());
+            if inputs.clone().next().is_none() {
+                return;
+            }
+            let mut mesh = Mesh::default();
+            let rules = scratch.get_or_insert_with(Default::default).merge(
+                inputs,
+                &catalog.rules,
+                world,
+                &mut mesh,
+            );
+            *result = Some(Box::new(Band { mesh, rules }));
+        };
+        if let Some(pool) = catalog.worker_pool() {
+            pool.install(|| {
+                next.bands
+                    .par_iter_mut()
+                    .enumerate()
+                    .for_each_init(|| None, build)
+            });
+        } else {
+            next.bands
+                .iter_mut()
+                .enumerate()
+                .for_each(|band| build(&mut packer.scratch, band));
+        }
+        let bands = next.bands.iter().enumerate().filter_map(|(i, b)| {
+            if inherited & (1 << i) != 0 {
+                cache?.bands[i].as_deref()
+            } else {
+                b.as_deref()
+            }
+        });
+        let geometry = Self::assemble(meshes, bands);
+        (geometry, next)
+    }
+
+    fn assemble<'a>(
+        raw: impl Iterator<Item = &'a Mesh> + Clone,
+        bands: impl Iterator<Item = &'a Band> + Clone,
+    ) -> PackedGeometry {
+        let meshes = raw.clone().chain(bands.clone().map(|b| &b.mesh));
         let count: usize = meshes.clone().map(|mesh| mesh.positions.len()).sum();
         let mut vertices = Vec::with_capacity(count);
         let mut emission = Vec::new();
@@ -119,10 +240,21 @@ impl VirtualSection {
             }
             attributes.extend_from_slice(&mesh.colors);
         }
-        for mesh in meshes {
+        for mesh in raw {
             attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
         }
-        attributes.extend(extra);
+        let mut offset = 0;
+        for band in bands.clone() {
+            for uv in &band.mesh.uv {
+                let mut record: [u32; 8] = bytemuck::cast(*uv);
+                record[0] += offset;
+                attributes.extend(record);
+            }
+            offset += band.rules.len() as u32;
+        }
+        for band in bands {
+            attributes.extend_from_slice(&band.rules);
+        }
         (vertices, attributes, indices, emission)
     }
 }
@@ -152,13 +284,13 @@ mod tests {
         let mut capture = VirtualSection::default();
         capture.replace(62, Mesh::default());
         capture.replace(63, mesh(packed, 7));
-        assert!(capture.matches_previous(&published));
+        assert!(!capture.retain_changes(&published));
         capture.replace(63, mesh(packed ^ 1, 7));
-        assert!(!capture.matches_previous(&published));
+        assert!(capture.retain_changes(&published));
         capture.replace(63, mesh(packed, 6));
-        assert!(!capture.matches_previous(&published));
+        assert!(capture.retain_changes(&published));
         capture.replace(63, Mesh::default());
-        assert!(!capture.matches_previous(&published));
+        assert!(capture.retain_changes(&published));
     }
 
     #[test]
