@@ -212,15 +212,19 @@ pub unsafe extern "C" fn prime_bench_domain(app: &mut App, x: i32, y: i32, z: i3
 
 /// 返回真实静态实例数，最终帧可要求等待 GPU 完成。
 /// # Safety
-/// 渲染线程独占有效会话，设备仍存活，输出地址对齐且独占可写。
+/// 渲染线程独占有效会话，设备仍存活。sample 指向对齐且独占可写的 words 个 u64。
 #[cfg(feature = "upload-bench")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn prime_bench_visible(
+pub unsafe extern "C" fn prime_bench_frame(
     app: &mut App,
     drain: i32,
-    sample: &mut [u64; 14],
+    sample: *mut u64,
+    words: u32,
 ) -> i32 {
-    app.bench_visible(drain != 0, sample)
+    if words != 17 || sample.is_null() {
+        return -1;
+    }
+    app.bench_visible(drain != 0, unsafe { &mut *sample.cast() })
         .map_or(-1, |n| n as i32)
 }
 
@@ -242,4 +246,13 @@ pub unsafe extern "C" fn prime_bench_verify_capture(
             std::slice::from_raw_parts(expected, size as usize),
         )
     })
+}
+
+/// 在基准计时区间外排出本轮采样。
+/// # Safety
+/// 渲染线程独占有效会话。
+#[cfg(feature = "upload-bench")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_bench_report(app: &mut App) {
+    app.report_slots();
 }

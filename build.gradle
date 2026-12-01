@@ -75,6 +75,7 @@ loom {
             client()
             runDir benchDir.isPresent() ? benchDir.get().absolutePath : (exportSave.isPresent() ? exportGame.absolutePath : 'run')
             if (benchDir.isPresent()) {
+                if (providers.gradleProperty('benchMixed').isPresent()) vmArgs '-Dprimept.benchMixed=true'
                 vmArgs "-Dprimept.benchSeed=${providers.gradleProperty('benchSeed').getOrElse('227')}", '-Xmx4G'
                 if (providers.gradleProperty('verifyCapture').isPresent()) vmArgs '-Dprimept.verifyCapture=true'
                 programArgs '--quickPlaySingleplayer', 'host', '--gameDir', benchDir.get().absolutePath

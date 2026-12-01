@@ -1,6 +1,40 @@
 //! 从方块注册属性、原版状态和烘焙模型建立可跨 section 复用的规则。
 use super::{Reader, Result, fluid, model::Model, tint::Tint};
 
+/// 原版注册 ID 是连续的；旧资源包允许乱序安装及稀疏 ID。
+#[derive(Default)]
+pub(super) struct States {
+    dense: Vec<Block>,
+    sparse: std::collections::HashMap<u32, Block>,
+}
+impl States {
+    pub(super) fn get(&self, id: u32) -> Option<&Block> {
+        self.dense.get(id as usize).or_else(|| self.sparse.get(&id))
+    }
+    pub(super) fn get_mut(&mut self, id: u32) -> Option<&mut Block> {
+        self.dense
+            .get_mut(id as usize)
+            .or_else(|| self.sparse.get_mut(&id))
+    }
+    pub(super) fn values(&self) -> impl Iterator<Item = &Block> {
+        self.dense.iter().chain(self.sparse.values())
+    }
+    pub(super) fn insert(&mut self, id: u32, block: Block) {
+        if let Some(old) = self.dense.get_mut(id as usize) {
+            *old = block;
+        } else if id as usize == self.dense.len() {
+            self.dense.push(block);
+            while !self.sparse.is_empty()
+                && let Some(next) = self.sparse.remove(&(self.dense.len() as u32))
+            {
+                self.dense.push(next);
+            }
+        } else {
+            self.sparse.insert(id, block);
+        }
+    }
+}
+
 pub(super) struct Block {
     pub emission: u8,
     pub grass_overlay: bool,
@@ -9,6 +43,7 @@ pub(super) struct Block {
     pub rules: std::collections::BTreeMap<u32, Vec<u32>>,
     pub fluid: fluid::State,
     pub model: Model,
+    pub face_cells: Option<Box<super::rectangle::FaceCells>>,
     pub fixed_parts: Option<Vec<u32>>,
     pub leaves: bool,
     pub thin: bool,
@@ -183,6 +218,7 @@ impl Block {
             rules: Default::default(),
             fluid,
             model,
+            face_cells: None,
             fixed_parts,
             leaves,
             seed_delta,

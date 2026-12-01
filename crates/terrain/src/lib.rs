@@ -258,7 +258,7 @@ pub struct Terrain {
     opacity_enabled: bool,
     use_pbr: bool,
     workers: Option<MeshWorkers>,
-    states: HashMap<u32, state::Block>,
+    states: state::States,
     parts: Vec<Part>,
     faces: HashMap<(u32, u32), u32>,
 }
@@ -270,7 +270,7 @@ impl Terrain {
     /// 返回该方块状态自身的光源等级，供下落实例按状态重用烘焙模板。
     pub fn light_level(&self, id: u32) -> Result<u8> {
         self.states
-            .get(&id)
+            .get(id)
             .map(|state| state.emission)
             .ok_or("unknown light state")
     }
@@ -334,7 +334,7 @@ impl Terrain {
     }
     /// 对应 FallingBlockRenderer 的 randomSeedPos。只返回当前可共享的完整模型部件。
     pub fn parts_at(&self, id: u32, pos: [i32; 3], out: &mut Vec<u32>) -> Result<()> {
-        let block = self.states.get(&id).ok_or("unknown block state")?;
+        let block = self.states.get(id).ok_or("unknown block state")?;
         let seed = model::position_seed(std::array::from_fn(|i| {
             pos[i].wrapping_add(block.seed_delta[i])
         }));
@@ -389,7 +389,7 @@ impl Terrain {
             self.rules = Default::default();
             self.opacity_enabled = false;
             self.rules.atlas_size = [width, height];
-            self.states.clear();
+            self.states = Default::default();
             self.parts.clear();
             self.faces.clear();
             self.raw_catalog = None;
@@ -433,7 +433,7 @@ impl Terrain {
             self.parts.push(Part::new(model));
         }
         for id in changed {
-            let block = self.states.get_mut(&id).unwrap();
+            let block = self.states.get_mut(id).unwrap();
             if self.use_pbr && !block.thin {
                 let mut ids = Vec::new();
                 block.model.all_parts(&mut ids);
@@ -444,6 +444,7 @@ impl Terrain {
                 );
             }
             block.rules = self.rules.prepare(&block.model, &self.parts);
+            block.face_cells = rectangle::FaceCells::compile(block, &self.parts);
         }
         let mut faces = r.sub()?;
         if width != 0 && faces.0.starts_with(&u32::MAX.to_le_bytes()) {
@@ -484,7 +485,13 @@ impl Terrain {
         mut mask: u64,
     ) -> Result<()> {
         if let Some(raw) = bytes.strip_prefix(&u32::MAX.to_le_bytes()) {
-            return self.build_raw(raw, batch, mask);
+            return self.build_raw(
+                raw,
+                batch,
+                mask,
+                #[cfg(feature = "upload-bench")]
+                None,
+            );
         }
         let mut r = Reader(bytes);
         let mut sections = Vec::new();
@@ -507,10 +514,10 @@ impl Terrain {
         let parallel = sections.iter().filter(|(_, s)| s.is_some()).take(2).count() == 2;
         let build = |(slot, snapshot): (usize, Option<Snapshot>)| -> Result<_> {
             let mesh = match snapshot {
-                Some(snapshot) => self.section(snapshot, slot, None)?,
+                Some(snapshot) => self.section::<true>(snapshot, slot, None)?,
                 None => Mesh::default(),
             };
-            Ok((slot, mesh))
+            Ok((slot, virtual_section::Section::from_mesh(mesh)))
         };
         let meshes: Vec<_> = if let Some(pool) = self.worker_pool().filter(|_| parallel) {
             use rayon::prelude::*;
@@ -518,8 +525,8 @@ impl Terrain {
         } else {
             sections.into_iter().map(build).collect::<Result<_>>()?
         };
-        for (slot, mesh) in meshes {
-            batch.replace(slot, mesh);
+        for (slot, section) in meshes {
+            batch.sections[slot] = section;
         }
         Ok(())
     }
@@ -534,12 +541,12 @@ impl Terrain {
         for (slot, neighbor) in neighbors.iter_mut().enumerate() {
             let [x, y, z] = [slot % 3, slot / 9, slot / 3 % 3];
             let id = state_id(first + (y * 18 + z) * 18 + x);
-            *neighbor = self.states.get(&id).ok_or("missing fluid neighbor")?.fluid;
+            *neighbor = self.states.get(id).ok_or("missing fluid neighbor")?.fluid;
         }
         Ok(neighbors)
     }
 
-    fn section(
+    fn section<const USE_TEMPLATES: bool>(
         &self,
         snapshot: Snapshot,
         slot: usize,
@@ -564,7 +571,7 @@ impl Terrain {
             let [x, y, z] = at;
             let cell = ((y + 1) * 18 + z + 1) * 18 + x + 1;
             let id = state(cell);
-            let block = self.states.get(&id).ok_or("missing block state")?;
+            let block = self.states.get(id).ok_or("missing block state")?;
             let local = std::array::from_fn(|i| origin[i] + at[i] as f32);
             // 六面均连接同一状态的流体时 FluidRenderer 不会产生任何面。
             if block.fluid.kind != 0
@@ -590,20 +597,6 @@ impl Terrain {
             if matches!(block.model, model::Model::Empty) {
                 continue;
             }
-            let world = std::array::from_fn(|i| absolute[i] + at[i] as i32);
-            let selected = if let Some(fixed) = &block.fixed_parts {
-                fixed
-            } else {
-                let seed =
-                    model::position_seed(std::array::from_fn(|i| world[i] + block.seed_delta[i]));
-                parts.clear();
-                block
-                    .model
-                    .collect(&mut model::LegacyRandom::new(seed), &mut parts);
-                &parts
-            };
-            let shift = model::offset(world, block.horizontal, block.vertical);
-            let offset = std::array::from_fn(|i| local[i] + shift[i]);
             let neighbors = [
                 cell - 324,
                 cell + 324,
@@ -629,6 +622,24 @@ impl Terrain {
                 }
                 mask |= entry.2 & (1 << face);
             }
+            if USE_TEMPLATES && let Some(template) = &block.face_cells {
+                template.emit(local, mask, &mut mesh.cells);
+                continue;
+            }
+            let world = std::array::from_fn(|i| absolute[i] + at[i] as i32);
+            let selected = if let Some(fixed) = &block.fixed_parts {
+                fixed
+            } else {
+                let seed =
+                    model::position_seed(std::array::from_fn(|i| world[i] + block.seed_delta[i]));
+                parts.clear();
+                block
+                    .model
+                    .collect(&mut model::LegacyRandom::new(seed), &mut parts);
+                &parts
+            };
+            let shift = model::offset(world, block.horizontal, block.vertical);
+            let offset = std::array::from_fn(|i| local[i] + shift[i]);
             // ModelBlockRenderer.forceOpaque 对关闭 cutoutLeaves 的树叶禁用 alpha 裁切。
             let first_cell = mesh.cells.len();
             for &part in selected {

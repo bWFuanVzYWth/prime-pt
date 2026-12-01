@@ -14,9 +14,19 @@ impl Catalog {
         let offset = [r.double()?, r.double()?];
         let perm = r.take(256)?.try_into().unwrap();
         let count = r.word()? as usize;
-        let biomes = (0..count)
+        let mut biomes: Vec<[u32; 5]> = (0..count)
             .map(|_| Ok([r.word()?, r.word()?, r.word()?, r.word()?, r.word()?]))
             .collect::<Result<_>>()?;
+        for biome in &mut biomes {
+            match biome[0] {
+                0 | 1 => {}
+                2 => {
+                    biome[1] = 0xff000000 | (((biome[1] & 16711422) + 2634762) >> 1);
+                    biome[0] = 0;
+                }
+                _ => return Err("unknown grass modifier"),
+            }
+        }
         Ok(Self {
             seed,
             offset,
@@ -98,60 +108,87 @@ impl Catalog {
         let y0 = (by - 3) >> 2;
         let side = (((bx + 15 + radius - 2) >> 2) + 2 - x0) as usize;
         let uniform = mask >> 31 != 0;
-        let mut offsets = Vec::new();
-        if !uniform {
-            offsets.extend((0..ids.len()).map(|i| {
-                self.jitter(
+        let width = (16 + radius * 2) as usize;
+        let lookup = |id: u32| self.biomes.get(id as usize).ok_or("invalid biome id");
+        let pixels = out.as_chunks_mut::<4>().0;
+        if uniform {
+            let biome = lookup(ids[0])?;
+            pixels.fill(biome[1..].try_into().unwrap());
+            if biome[0] == 1 {
+                for (i, pixel) in pixels.iter_mut().enumerate() {
+                    pixel[0] = self.swamp(
+                        bx - radius + (i % width) as i32,
+                        bz - radius + (i / width) as i32,
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let candidates: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let offset = self.jitter(
                     x0 + (i % side) as i32,
                     y0 + (i / (side * side)) as i32,
                     z0 + (i / side % side) as i32,
-                )
-            }));
-        }
-        let mut colors = out.chunks_exact_mut(4);
+                );
+                Ok((offset, lookup(id)?))
+            })
+            .collect::<Result<_>>()?;
+        let mut rows = pixels.chunks_exact_mut(width);
+        let mut swamp_colors = Vec::new();
         for y in -1..16 {
             if mask & (1 << (y + 1)) == 0 {
                 continue;
             }
-            for z in bz - radius..bz + 16 + radius {
-                for x in bx - radius..bx + 16 + radius {
-                    let mut best = 0;
-                    if !uniform {
-                        let [px, py, pz] = [x - 2, by + y - 2, z - 2];
-                        let base = ((((py >> 2) - y0) as usize * side + ((pz >> 2) - z0) as usize)
-                            * side)
-                            + ((px >> 2) - x0) as usize;
-                        let mut min = f64::INFINITY;
-                        for n in 0..8 {
-                            let (dx, dy, dz) = (n >> 2, n >> 1 & 1, n & 1);
-                            let i = base + dy * side * side + dz * side + dx;
-                            let [jx, jy, jz] = offsets[i];
-                            let dist = |p: i32, k: usize, j: f64| {
-                                ((p & 3) as f64 / 4. - k as f64 + j).powi(2)
-                            };
-                            let d = dist(pz, dz, jz) + dist(py, dy, jy) + dist(px, dx, jx);
-                            if d < min {
-                                min = d;
-                                best = i;
+            let py = by + y - 2;
+            for iz in 0..width {
+                let z = bz - radius + iz as i32;
+                let pz = z - 2;
+                let row = rows.next().ok_or("invalid biome planes")?;
+                let row_base =
+                    (((py >> 2) - y0) as usize * side + ((pz >> 2) - z0) as usize) * side;
+                // 同一 quart 中的四个 X 共享八个候选及 Y/Z 距离。
+                let mut col = 0;
+                while col < width {
+                    let px = bx - radius + col as i32 - 2;
+                    let base = row_base + ((px >> 2) - x0) as usize;
+                    let first = (px & 3) as usize;
+                    let count = (4 - first).min(width - col);
+                    let mut nearest = [f64::INFINITY; 4];
+                    let mut best = [base; 4];
+                    for n in 0..8 {
+                        let (dx, dy, dz) = (n >> 2, n >> 1 & 1, n & 1);
+                        let i = base + dy * side * side + dz * side + dx;
+                        let [jx, jy, jz] = candidates[i].0;
+                        let yz = ((pz & 3) as f64 * 0.25 - dz as f64 + jz).powi(2)
+                            + ((py & 3) as f64 * 0.25 - dy as f64 + jy).powi(2);
+                        for k in 0..4 {
+                            let d = yz + (k as f64 * 0.25 - dx as f64 + jx).powi(2);
+                            if d < nearest[k] {
+                                nearest[k] = d;
+                                best[k] = i;
                             }
                         }
                     }
-                    let biome = self
-                        .biomes
-                        .get(ids[best] as usize)
-                        .ok_or("invalid biome id")?;
-                    let pixel = colors.next().ok_or("invalid biome planes")?;
-                    pixel.copy_from_slice(&biome[1..]);
-                    pixel[0] = match biome[0] {
-                        0 => biome[1],
-                        1 => self.swamp(x, z),
-                        2 => 0xff000000 | (((biome[1] & 16711422) + 2634762) >> 1),
-                        _ => return Err("unknown grass modifier"),
-                    };
+                    for k in 0..count {
+                        let biome = candidates[best[first + k]].1;
+                        let pixel = &mut row[col + k];
+                        *pixel = biome[1..].try_into().unwrap();
+                        if biome[0] == 1 {
+                            if swamp_colors.is_empty() {
+                                swamp_colors.resize(width * width, 0);
+                            }
+                            let cached = &mut swamp_colors[iz * width + col + k];
+                            if *cached == 0 {
+                                *cached = self.swamp(bx - radius + (col + k) as i32, z);
+                            }
+                            pixel[0] = *cached;
+                        }
+                    }
+                    col += count;
                 }
-            }
-            if uniform {
-                break;
             }
         }
         Ok(())

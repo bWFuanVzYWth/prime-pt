@@ -15,6 +15,8 @@ pub(super) enum Section {
 pub type PackedGeometry = (Vec<[[f32; 3]; 4]>, Vec<u32>, Vec<u32>, Vec<f32>);
 
 struct Band {
+    #[cfg(feature = "upload-bench")]
+    timings: [u64; 3],
     mesh: Mesh,
     rules: Vec<u32>,
 }
@@ -40,6 +42,14 @@ impl RectangleCache {
 }
 
 impl Section {
+    pub(super) fn from_mesh(mut mesh: Mesh) -> Self {
+        if mesh.positions.is_empty() && mesh.cells.is_empty() {
+            Self::Empty
+        } else {
+            mesh.index_cells();
+            Self::Geometry(Box::new(mesh))
+        }
+    }
     fn mesh(&self) -> Option<&Mesh> {
         match self {
             Self::Geometry(m) => Some(m),
@@ -73,13 +83,9 @@ impl VirtualSection {
         changed
     }
 
-    pub(crate) fn replace(&mut self, slot: usize, mut mesh: Mesh) {
-        mesh.index_cells();
-        self.sections[slot] = if mesh.positions.is_empty() && mesh.cells.is_empty() {
-            Section::Empty
-        } else {
-            Section::Geometry(Box::new(mesh))
-        };
+    #[cfg(test)]
+    pub(super) fn replace(&mut self, slot: usize, mesh: Mesh) {
+        self.sections[slot] = Section::from_mesh(mesh);
     }
     /// 替换正式发布时，从旧批次移入未重新捕获的槽。显式捕获为空的槽保留为空。
     /// 调用前须已结束旧 CPU 网格的读取。此操作不分配，也不访问 GPU。
@@ -168,13 +174,14 @@ impl VirtualSection {
                 return;
             }
             let mut mesh = Mesh::default();
-            let rules = scratch.get_or_insert_with(Default::default).merge(
-                inputs,
-                &catalog.rules,
-                world,
-                &mut mesh,
-            );
-            *result = Some(Box::new(Band { mesh, rules }));
+            let scratch = scratch.get_or_insert_with(Default::default);
+            let rules = scratch.merge(inputs, &catalog.rules, world, &mut mesh);
+            *result = Some(Box::new(Band {
+                mesh,
+                rules,
+                #[cfg(feature = "upload-bench")]
+                timings: scratch.timings,
+            }));
         };
         if let Some(pool) = catalog.worker_pool() {
             pool.install(|| {
@@ -192,6 +199,7 @@ impl VirtualSection {
         #[cfg(feature = "upload-bench")]
         {
             packer.merge_time = merge_start.elapsed();
+            packer.band_times = next.bands.iter().flatten().map(|b| b.timings).collect();
         }
         let bands = next.bands.iter().enumerate().filter_map(|(i, b)| {
             if inherited & (1 << i) != 0 {
@@ -200,67 +208,77 @@ impl VirtualSection {
                 b.as_deref()
             }
         });
-        let geometry = Self::assemble(meshes, bands);
+        let geometry = Self::assemble(meshes, bands, catalog.worker_pool());
         (geometry, next)
     }
 
     fn assemble<'a>(
-        raw: impl Iterator<Item = &'a Mesh> + Clone,
-        bands: impl Iterator<Item = &'a Band> + Clone,
+        raw: impl Iterator<Item = &'a Mesh> + Clone + Send + Sync,
+        bands: impl Iterator<Item = &'a Band> + Clone + Send + Sync,
+        pool: Option<&rayon::ThreadPool>,
     ) -> PackedGeometry {
         let meshes = raw.clone().chain(bands.clone().map(|b| &b.mesh));
         let count: usize = meshes.clone().map(|mesh| mesh.positions.len()).sum();
-        let mut vertices = Vec::with_capacity(count);
-        let mut emission = Vec::new();
-        let emits = meshes
-            .clone()
-            .any(|mesh| mesh.emission.iter().any(|&level| level > 0));
-        if emits {
-            emission.reserve_exact(count);
-        }
-        let mut attributes = Vec::with_capacity(1 + count * 9);
-        attributes.push(count as u32);
-        let has_maps = meshes.clone().any(|mesh| !mesh.opacity.is_empty());
-        let mut indices = if has_maps {
-            Vec::with_capacity(count * 2)
-        } else {
-            Vec::new()
+        // 两列输出只读同一批网格，可以独立填充；小网格就地完成。
+        let vertex_columns = || {
+            let mut vertices = Vec::with_capacity(count);
+            let emits = meshes
+                .clone()
+                .any(|mesh| mesh.emission.iter().any(|&level| level != 0));
+            let mut emission = Vec::with_capacity(if emits { count } else { 0 });
+            let has_maps = meshes.clone().any(|mesh| !mesh.opacity.is_empty());
+            let mut indices = Vec::with_capacity(if has_maps { count * 2 } else { 0 });
+            for mesh in meshes.clone() {
+                vertices.extend_from_slice(&mesh.positions);
+                if emits {
+                    emission.extend(
+                        mesh.emission
+                            .iter()
+                            .map(|&level| super::Terrain::emission_strength(level)),
+                    );
+                }
+                if has_maps {
+                    let base = indices.len();
+                    for flags in &mesh.colors {
+                        indices.extend([super::opacity::plain_index(flags >> 24); 2]);
+                    }
+                    for &(quad, pair) in &mesh.opacity {
+                        indices[base + quad * 2..base + quad * 2 + 2].copy_from_slice(&pair);
+                    }
+                }
+            }
+            (vertices, indices, emission)
         };
-        for mesh in meshes.clone() {
-            if has_maps {
-                let base = indices.len();
-                for flags in &mesh.colors {
-                    indices.extend([super::opacity::plain_index(flags >> 24); 2]);
+        let attribute_column = || {
+            let extra: usize = bands.clone().map(|b| b.rules.len()).sum();
+            let mut attributes = Vec::with_capacity(1 + count * 9 + extra);
+            attributes.push(count as u32);
+            for mesh in meshes.clone() {
+                attributes.extend_from_slice(&mesh.colors);
+            }
+            for mesh in raw.clone() {
+                attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
+            }
+            let mut offset = 0;
+            for band in bands.clone() {
+                for uv in &band.mesh.uv {
+                    let mut record: [u32; 8] = bytemuck::cast(*uv);
+                    record[0] += offset;
+                    attributes.extend(record);
                 }
-                for &(quad, pair) in &mesh.opacity {
-                    indices[base + 2 * quad..base + 2 * quad + 2].copy_from_slice(&pair);
-                }
+                offset += band.rules.len() as u32;
             }
-            vertices.extend_from_slice(&mesh.positions);
-            if emits {
-                emission.extend(
-                    mesh.emission
-                        .iter()
-                        .map(|&level| super::Terrain::emission_strength(level)),
-                );
+            for band in bands.clone() {
+                attributes.extend_from_slice(&band.rules);
             }
-            attributes.extend_from_slice(&mesh.colors);
-        }
-        for mesh in raw {
-            attributes.extend_from_slice(bytemuck::cast_slice(&mesh.uv));
-        }
-        let mut offset = 0;
-        for band in bands.clone() {
-            for uv in &band.mesh.uv {
-                let mut record: [u32; 8] = bytemuck::cast(*uv);
-                record[0] += offset;
-                attributes.extend(record);
-            }
-            offset += band.rules.len() as u32;
-        }
-        for band in bands {
-            attributes.extend_from_slice(&band.rules);
-        }
+            attributes
+        };
+        let ((vertices, indices, emission), attributes) =
+            if let Some(pool) = pool.filter(|_| count >= 4096) {
+                pool.install(|| rayon::join(vertex_columns, attribute_column))
+            } else {
+                (vertex_columns(), attribute_column())
+            };
         (vertices, attributes, indices, emission)
     }
 }

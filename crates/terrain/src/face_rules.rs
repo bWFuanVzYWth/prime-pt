@@ -1,7 +1,6 @@
 //! Minecraft 26.3 Block.shouldRenderFace：先判满面和方块的 skipRendering，再测试形状之差。
 //! 状态和形状仅在资源安装时构造，捕获任务按状态 ID 直接索引只读表。
 use super::{Reader, Result, state};
-use std::collections::HashMap;
 
 struct Block {
     family: u32,
@@ -9,6 +8,8 @@ struct Block {
     needs_tint: bool,
     flags: u32,
     shapes: [usize; 6],
+    open_opposite: u32,
+    partial_opposite: u32,
 }
 pub(super) struct Rules {
     blocks: Vec<Block>,
@@ -82,7 +83,7 @@ impl Footprint {
     }
 }
 impl Rules {
-    pub(super) fn read(r: &mut Reader, states: &HashMap<u32, state::Block>) -> Result<Self> {
+    pub(super) fn read(r: &mut Reader, states: &state::States) -> Result<Self> {
         let count = r.word()? as usize;
         let mut blocks = Vec::new();
         for id in 0..count {
@@ -96,15 +97,20 @@ impl Rules {
                 *s = r.word()? as usize;
             }
             let state = states
-                .get(&(id as u32))
+                .get(id as u32)
                 .ok_or("missing raw state definition")?;
             let fluid = state.fluid.kind;
             let needs_tint = fluid == 1 || !matches!(state.tint, super::tint::Tint::Constant(_));
+            let opposite_mask = |matches: fn(usize) -> bool| {
+                (0..6).fold(0, |m, d| m | (u32::from(matches(shapes[d ^ 1])) << d))
+            };
             blocks.push(Block {
                 family,
                 fluid,
                 needs_tint,
                 flags,
+                open_opposite: opposite_mask(|s| s == 0),
+                partial_opposite: opposite_mask(|s| s > 1),
                 shapes,
             });
         }
@@ -162,15 +168,14 @@ impl Rules {
             5 if a.fluid != 0 && a.fluid == b.fluid => 63,
             _ => 0,
         };
-        let mut mask = 0;
-        for d in 0..6 {
+        let mut mask = b.open_opposite & !skip;
+        let mut partial = b.partial_opposite & !skip;
+        while partial != 0 {
+            let d = partial.trailing_zeros() as usize;
+            partial &= partial - 1;
             let left = a.shapes[d];
             let right = b.shapes[d ^ 1];
-            if right == 1 || skip & (1 << d) != 0 {
-                continue;
-            }
-            if right == 0
-                || left == 0
+            if left == 0
                 || (left != right && !self.shapes[left][d / 2].covered(&self.shapes[right][d / 2]))
             {
                 mask |= 1 << d;

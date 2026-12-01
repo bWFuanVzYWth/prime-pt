@@ -431,6 +431,84 @@ impl Cell {
         self
     }
 }
+/// 只有每个模型分支在六个剔除方向生成完全相同的格子时，才能共用此模板。
+pub(super) struct FaceCells([Cell; 6]);
+impl FaceCells {
+    pub(super) fn compile(block: &super::state::Block, parts: &[super::Part]) -> Option<Box<Self>> {
+        if block.horizontal != 0.
+            || block.vertical != 0.
+            || block.force_cutout
+            || block.wire
+            || block.grass_overlay
+            || block.thin
+            || block.leaves
+        {
+            return None;
+        }
+        fn variant(
+            model: &Model,
+            block: &super::state::Block,
+            parts: &[super::Part],
+        ) -> Option<[Cell; 6]> {
+            match model {
+                Model::Weighted { entries, .. } => {
+                    let mut iter = entries.iter().map(|(_, m)| variant(m, block, parts));
+                    let first = iter.next()??;
+                    iter.all(|v| v == Some(first)).then_some(first)
+                }
+                Model::Part(id) => {
+                    let part = parts.get(*id as usize)?;
+                    if part.quads.len() != 6 {
+                        return None;
+                    }
+                    let rules = block.rules.get(id);
+                    let mut faces = [None; 6];
+                    let mut directions = 0;
+                    for (i, q) in part.quads.iter().enumerate() {
+                        let tile = q.tile?;
+                        if q.face >= 6
+                            || directions & (1 << tile.dir) != 0
+                            || q.tint != u32::MAX
+                            || q.flags & 17 != 0
+                        {
+                            return None;
+                        }
+                        directions |= 1 << tile.dir;
+                        let rule = rules.map_or(q.rule, |r| r[i]);
+                        let cell = tile
+                            .cell(
+                                [0.; 3],
+                                rule,
+                                q.sprite,
+                                0xffffff | q.flags << 24,
+                                block.seed_delta,
+                            )?
+                            .with_emission(block.emission.max(q.emission));
+                        if faces[q.face as usize].replace(cell).is_some() {
+                            return None;
+                        }
+                    }
+                    Some(faces.map(Option::unwrap))
+                }
+                _ => None,
+            }
+        }
+        Some(Box::new(Self(variant(&block.model, block, parts)?)))
+    }
+    pub(super) fn emit(&self, origin: [f32; 3], mask: u32, out: &mut Vec<Cell>) {
+        let mut visible = mask & 63;
+        while visible != 0 {
+            let face = visible.trailing_zeros() as usize;
+            visible &= visible - 1;
+            let mut cell = self.0[face];
+            let [n, u, v] = axes(cell.dir);
+            cell.plane = (origin[n] + f32::from_bits(cell.plane)).to_bits();
+            cell.seed_layer = origin[n] as i32;
+            cell.xy = [origin[u] as u8, origin[v] as u8];
+            out.push(cell);
+        }
+    }
+}
 impl Face {
     pub(super) fn cell(
         self,
@@ -502,8 +580,24 @@ pub(super) const BAND_COUNT: usize = 24;
 
 impl Mesh {
     pub(super) fn index_cells(&mut self) {
-        if !self.cells.is_sorted_by_key(Cell::band) {
-            self.cells.sort_by_key(Cell::band);
+        if self.cells.is_sorted_by_key(Cell::band) {
+            return;
+        }
+        // band 只有 24 种。保留每个 band 内的原始顺序，保证旧网格的增量比较与序列化一致。
+        let mut offsets = [0usize; BAND_COUNT];
+        for cell in &self.cells {
+            offsets[cell.band()] += 1;
+        }
+        let mut next = 0;
+        for offset in &mut offsets {
+            let count = *offset;
+            *offset = next;
+            next += count;
+        }
+        for cell in self.cells.clone() {
+            let offset = &mut offsets[cell.band()];
+            self.cells[*offset] = cell;
+            *offset += 1;
         }
     }
 
@@ -526,10 +620,15 @@ pub struct RectanglePacker {
     /// 最近一次各层并行矩形合并的墙钟时间。
     #[cfg(feature = "upload-bench")]
     pub merge_time: std::time::Duration,
+    /// 各个非空层段的收集、排序与矩形生成时间。
+    #[cfg(feature = "upload-bench")]
+    pub band_times: Vec<[u64; 3]>,
     pub(super) scratch: Option<BandScratch>,
 }
 
 pub(super) struct BandScratch {
+    #[cfg(feature = "upload-bench")]
+    pub(super) timings: [u64; 3],
     scratch: Box<SparseOptimalScratch64>,
     cells: Vec<Cell>,
     leaves: Vec<QuadLeaf64>,
@@ -537,6 +636,8 @@ pub(super) struct BandScratch {
 impl Default for BandScratch {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "upload-bench")]
+            timings: [0; 3],
             scratch: Box::new(SparseOptimalScratch64::new()),
             cells: Vec::new(),
             leaves: Vec::new(),
@@ -551,6 +652,8 @@ impl BandScratch {
         world: [i32; 3],
         out: &mut Mesh,
     ) -> Vec<u32> {
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
         self.cells.clear();
         let mut fluid: Vec<_> = meshes
             .clone()
@@ -564,7 +667,13 @@ impl BandScratch {
             .collect();
         fluid.sort_unstable();
         fluid.dedup();
+        self.cells
+            .reserve(meshes.clone().map(|(_, cells)| cells.len()).sum());
         for (mesh, cells) in meshes {
+            if mesh.fluid_uv.is_empty() {
+                self.cells.extend_from_slice(cells);
+                continue;
+            }
             self.cells.extend(cells.iter().copied().map(|mut c| {
                 if c.rule & FLUID != 0 {
                     let uv = &mesh.fluid_uv[(c.rule & !FLUID) as usize];
@@ -573,7 +682,11 @@ impl BandScratch {
                 c
             }));
         }
+        #[cfg(feature = "upload-bench")]
+        let collected = std::time::Instant::now();
         self.cells.sort_unstable();
+        #[cfg(feature = "upload-bench")]
+        let sorted = std::time::Instant::now();
         let mut extra = Vec::new();
         let mut last = None;
         let mut address = 0;
@@ -648,6 +761,14 @@ impl BandScratch {
                     [r.y.start, r.y.end],
                 );
             }
+        }
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings = [
+                (collected - start).as_nanos() as u64,
+                (sorted - collected).as_nanos() as u64,
+                sorted.elapsed().as_nanos() as u64,
+            ];
         }
         extra
     }

@@ -285,13 +285,16 @@ impl Mesh {
             })
             .collect()
     }
-    // 一个命中记录内保留原图元顺序，压紧属性列，只复制该组使用的规则。
+    // 一个命中记录内保留原图元顺序，压紧属性列。固定矩形在下一步完全展开规则。
     fn select(&self, faces: &[FaceRun]) -> Self {
         let n = self.positions.len();
         let (records, rules) = self.words[1 + n..].split_at(8 * n);
         let count = faces.iter().map(|run| run.range.len()).sum();
+        // 固定矩形临时借用原地址布局。当整个表小于每面一个字时，整段复制比逐面重定位便宜。
+        let copy_rules = faces[0].key.fixed_rectangle() && rules.len() <= count;
         let mut positions = Vec::with_capacity(count);
-        let mut words = Vec::with_capacity(1 + 9 * count);
+        let mut words =
+            Vec::with_capacity(1 + 9 * count + if copy_rules { rules.len() } else { 0 });
         let mut indices = Vec::new();
         let mut emission = Vec::new();
         words.push(count as u32);
@@ -305,6 +308,18 @@ impl Mesh {
             if !self.emission.is_empty() {
                 emission.extend_from_slice(&self.emission[start..end]);
             }
+        }
+        if copy_rules {
+            for face in faces {
+                words.extend_from_slice(&records[8 * face.range.start..8 * face.range.end]);
+            }
+            words.extend_from_slice(rules);
+            return Self {
+                emission,
+                positions,
+                words,
+                indices,
+            };
         }
         let mut table = Vec::new();
         let mut last = None;
@@ -453,6 +468,8 @@ const SINGLE_HEADER: usize = 8;
 fn pack_groups(
     hardware_cull: bool,
     mut groups: Vec<(u32, PackedGroup)>,
+    buffers: (Vec<Quad>, Vec<u32>),
+    pool: Option<&rayon::ThreadPool>,
 ) -> Result<PreparedSection> {
     let first = groups[0].0;
     if groups.len() == 1 {
@@ -482,40 +499,59 @@ fn pack_groups(
     let span = (groups.last().unwrap().0 - first + 1) as usize;
     let mut ranges: Vec<_> = (0..span).map(|_| (0, false, Vec::new())).collect();
     let count = groups.iter().map(|(_, g)| g.positions.len()).sum::<usize>();
-    let mut positions = Vec::with_capacity(count);
     let n_lights = groups.iter().map(|(_, g)| g.lights.len()).sum();
     let mut lights = Vec::with_capacity(n_lights);
-    // 每个实际 GeometryIndex 直接索引四字描述符。只有多段 BLAS 需要按全局 quad 反查段号。
     let map = 4 + 4 * span;
     let header_words = map + count;
-    let mut words =
-        Vec::with_capacity(header_words + groups.iter().map(|(_, g)| g.words.len()).sum::<usize>());
-    words.resize(header_words, 0);
-    words[0] = u32::MAX;
-    words[1] = u32::try_from(map)?;
+    let word_count = header_words + groups.iter().map(|(_, g)| g.words.len()).sum::<usize>();
+    u32::try_from(count)?;
+    u32::try_from(word_count)?;
+    let (mut positions, mut words) = buffers;
+    // 多段已各自持有编码结果。原始位置列恰好能容纳重排后的面，无需再分配一份。
+    let mut copy_positions = || {
+        positions.clear();
+        for (_, group) in &groups {
+            positions.extend_from_slice(&group.positions);
+        }
+    };
+    let copy_words = || {
+        if words.capacity() < word_count {
+            words = Vec::with_capacity(word_count);
+        } else {
+            words.clear();
+        }
+        words.resize(header_words, 0);
+        words[0] = u32::MAX;
+        words[1] = map as u32;
+        let mut base = 0;
+        for (record, g) in &groups {
+            let slot = (record - first) as usize;
+            let n = g.positions.len();
+            let descriptor = [words.len() as u32, base as u32, g.coverage, n as u32];
+            words[4 + 4 * slot..8 + 4 * slot].copy_from_slice(&descriptor);
+            words[map + base..map + base + n].fill(slot as u32);
+            words.extend_from_slice(&g.words);
+            base += n;
+        }
+        words
+    };
+    let words = if let Some(pool) = pool.filter(|_| count >= 4096) {
+        pool.install(|| rayon::join(copy_positions, copy_words)).1
+    } else {
+        copy_positions();
+        copy_words()
+    };
+    let mut base = 0u32;
     for (record, g) in groups {
         let slot = (record - first) as usize;
-        let base = positions.len();
-        let n = g.positions.len();
-        ranges[slot] = (u32::try_from(n)?, g.opaque, g.indices);
-        let descriptor = [
-            u32::try_from(words.len())?,
-            u32::try_from(base)?,
-            g.coverage,
-            u32::try_from(n)?,
-        ];
-        words[4 + 4 * slot..8 + 4 * slot].copy_from_slice(&descriptor);
-        words[map + base..map + base + n].fill(slot as u32);
-        words.extend_from_slice(&g.words);
-        positions.extend_from_slice(&g.positions);
+        let n = g.positions.len() as u32;
+        ranges[slot] = (n, g.opaque, g.indices);
         for light in &g.lights {
             let mut light = *light;
-            light.quad = light
-                .quad
-                .checked_add(u32::try_from(base)?)
-                .ok_or("quad index overflow")?;
+            light.quad = light.quad.checked_add(base).ok_or("quad index overflow")?;
             lights.push(light);
         }
+        base += n;
     }
     Ok(PreparedSection {
         #[cfg(feature = "upload-bench")]
@@ -760,12 +796,15 @@ impl SectionMaterials<'_> {
             .collect();
         #[cfg(feature = "upload-bench")]
         let routed = std::time::Instant::now();
-        let groups = if active.len() == 1 {
+        let (groups, buffers) = if active.len() == 1 {
             let (slot, group) = active.pop().unwrap();
-            vec![(
-                u32::try_from(slot)?,
-                mesh.prepare(mode, mapped, hardware_cull, &group, atlas, SINGLE_HEADER)?,
-            )]
+            (
+                vec![(
+                    u32::try_from(slot)?,
+                    mesh.prepare(mode, mapped, hardware_cull, &group, atlas, SINGLE_HEADER)?,
+                )],
+                (Vec::new(), Vec::new()),
+            )
         } else {
             let prepare = |(slot, group): (usize, Vec<FaceRun>)| -> Result<_> {
                 Ok((
@@ -774,7 +813,7 @@ impl SectionMaterials<'_> {
                         .prepare(mode, mapped, hardware_cull, &group, atlas, 0)?,
                 ))
             };
-            if let Some(pool) = pool {
+            let groups = if let Some(pool) = pool {
                 use rayon::prelude::*;
                 pool.install(|| {
                     active
@@ -787,11 +826,12 @@ impl SectionMaterials<'_> {
                     .into_iter()
                     .map(prepare)
                     .collect::<Result<Vec<_>>>()?
-            }
+            };
+            (groups, (mesh.positions, mesh.words))
         };
         #[cfg(feature = "upload-bench")]
         let encoded = std::time::Instant::now();
-        let prepared = pack_groups(hardware_cull, groups)?;
+        let prepared = pack_groups(hardware_cull, groups, buffers, pool)?;
         #[cfg(feature = "upload-bench")]
         let prepared = PreparedSection {
             material_times: [
@@ -810,6 +850,69 @@ impl SectionMaterials<'_> {
 mod tests {
     use super::*;
     use mc_rt_surface::UvRule;
+
+    #[test]
+    fn grouped_buffers_keep_sparse_descriptors_and_global_light_indices() {
+        let a = [[1.; 3]; 4];
+        let b = [[2.; 3]; 4];
+        let group = |point, words, n, coverage| PackedGroup {
+            positions: vec![point; n],
+            words,
+            indices: vec![coverage; 2 * n],
+            lights: vec![LightQuad {
+                vertices: point,
+                quad: 0,
+                power: 1.,
+                user_data: 0,
+            }],
+            opaque: true,
+            coverage,
+        };
+        let groups = vec![
+            (4, group(a, vec![50, 51, 52], 2, 7)),
+            (6, group(b, vec![53], 1, 8)),
+        ];
+        let result = pack_groups(false, groups, (vec![b; 3], vec![99; 64]), None).unwrap();
+        assert_eq!(result.first, 4);
+        assert_eq!(result.positions, [a, a, b]);
+        assert_eq!(
+            result.ranges,
+            [
+                (2, true, vec![7; 4]),
+                (0, false, vec![]),
+                (1, true, vec![8; 2])
+            ]
+        );
+        assert_eq!(
+            result.words,
+            [
+                u32::MAX,
+                16,
+                0,
+                0,
+                19,
+                0,
+                7,
+                2,
+                0,
+                0,
+                0,
+                0,
+                22,
+                2,
+                8,
+                1,
+                0,
+                0,
+                2,
+                50,
+                51,
+                52,
+                53
+            ]
+        );
+        assert_eq!([result.lights[0].quad, result.lights[1].quad], [0, 2]);
+    }
 
     #[test]
     fn coverage_summary_only_substitutes_flags_that_agree_for_this_facing() {
@@ -900,6 +1003,43 @@ mod tests {
         let lights = mesh.lights(None);
         assert_eq!(lights.len(), 1);
         assert_eq!((lights[0].quad, lights[0].power), (0, 2.0));
+    }
+
+    #[test]
+    fn fixed_group_packs_identical_words_with_shared_and_relocated_rules() {
+        let key = DecodeKey::tiled(UvRule::RECTANGLE, None);
+        let mut words = vec![24];
+        words.extend([TILED; 24]);
+        for i in 0..24 {
+            words.extend([(i % 2) * 4, i + 1, i + 2, 0, 1, 0, 0, 0]);
+        }
+        words.extend([0, 2, 3, 4, 0, 258, 11, 12]);
+        let mut mesh = Mesh {
+            emission: (0..24).map(|i| i as f32 / 24.).collect(),
+            positions: (0..24).map(|i| [[i as f32; 3]; 4]).collect(),
+            indices: Vec::new(),
+            words,
+        };
+        let faces: Vec<_> = [3..10, 16..24]
+            .map(|range| FaceRun {
+                range,
+                key,
+                single: false,
+                dielectric: false,
+                mixed: false,
+                rule_len: 4,
+            })
+            .into();
+        let shared = mesh.select(&faces);
+        mesh.words.extend([0; 32]);
+        let relocated = mesh.select(&faces);
+        assert_ne!(shared.words, relocated.words);
+        for mode in [Renderer::RealtimePt, Renderer::VanillaRt] {
+            assert_eq!(
+                shared.pack_fixed_rectangles(mode, None, 0),
+                relocated.pack_fixed_rectangles(mode, None, 0)
+            );
+        }
     }
 
     #[test]

@@ -75,6 +75,10 @@ struct CapturedBuild {
 struct PreparedBuild {
     #[cfg(feature = "upload-bench")]
     stages: [std::time::Duration; 4],
+    #[cfg(feature = "upload-bench")]
+    slots: Vec<[u64; 6]>,
+    #[cfg(feature = "upload-bench")]
+    bands: Vec<[u64; 3]>,
     batch: VirtualSection,
     rectangles: terrain::RectangleCache,
     geometry: Option<prime_renderer::PreparedSection>,
@@ -90,6 +94,9 @@ impl CapturedBuild {
         let mut batch = std::mem::take(&mut self.batch);
         #[cfg(feature = "upload-bench")]
         let start = std::time::Instant::now();
+        #[cfg(feature = "upload-bench")]
+        let slots = catalog.profile_captured(&self.slots, &mut batch, self.mask)?;
+        #[cfg(not(feature = "upload-bench"))]
         catalog.build_captured(&self.slots, &mut batch, self.mask)?;
         if previous.is_some_and(|old| !batch.retain_changes(&old.batch)) {
             return Ok(None);
@@ -106,6 +113,10 @@ impl CapturedBuild {
         let packed = std::time::Instant::now();
         let geometry = materials.prepare(v, a, i, e, catalog.worker_pool())?;
         Ok(Some(PreparedBuild {
+            #[cfg(feature = "upload-bench")]
+            slots,
+            #[cfg(feature = "upload-bench")]
+            bands: packer.band_times,
             #[cfg(feature = "upload-bench")]
             stages: [
                 meshed - start,
@@ -124,6 +135,9 @@ impl CapturedBuild {
 #[derive(Default)]
 pub(super) struct UploadTimings {
     pub upload: std::time::Duration,
+    pub sampled_slots: usize,
+    pub receive_wait: std::time::Duration,
+    pub first_ready: std::time::Duration,
     pub stages: [std::time::Duration; 4],
     pub batch: std::time::Duration,
     pub material: [std::time::Duration; 4],
@@ -135,6 +149,10 @@ pub(super) struct World {
     pub(super) bench_bounds: Option<Bounds>,
     #[cfg(feature = "upload-bench")]
     pub(super) timings: UploadTimings,
+    #[cfg(feature = "upload-bench")]
+    pub(super) slot_samples: Vec<[u64; 6]>,
+    #[cfg(feature = "upload-bench")]
+    pub(super) band_samples: Vec<[u64; 3]>,
     pending_opacity: Option<mc_opacity::Catalog>,
     pending_presets: Option<Vec<u8>>,
     captures: Vec<CapturedBuild>,
@@ -164,6 +182,10 @@ impl World {
             bench_bounds: None,
             #[cfg(feature = "upload-bench")]
             timings: Default::default(),
+            #[cfg(feature = "upload-bench")]
+            slot_samples: Vec::new(),
+            #[cfg(feature = "upload-bench")]
+            band_samples: Vec::new(),
             pending_opacity: None,
             pending_presets: None,
             captures: Vec::new(),
@@ -630,9 +652,27 @@ impl World {
                         sender.send((index, prepared)).map_err(|_| ())
                     });
             });
-            for (index, prepared) in receiver {
+            loop {
+                #[cfg(feature = "upload-bench")]
+                let wait = std::time::Instant::now();
+                let Ok((index, prepared)) = receiver.recv() else {
+                    break;
+                };
+                #[cfg(feature = "upload-bench")]
+                {
+                    self.timings.receive_wait += wait.elapsed();
+                    if ready.is_empty() {
+                        self.timings.first_ready += batch_start.elapsed();
+                    }
+                }
                 let (handle, prepared) = prepared?;
                 let region = if let Some(prepared) = prepared {
+                    #[cfg(feature = "upload-bench")]
+                    {
+                        self.timings.sampled_slots += prepared.slots.len();
+                        self.slot_samples.extend(prepared.slots);
+                        self.band_samples.extend(prepared.bands);
+                    }
                     #[cfg(feature = "upload-bench")]
                     if let Some(mesh) = &prepared.geometry {
                         for (peak, time) in

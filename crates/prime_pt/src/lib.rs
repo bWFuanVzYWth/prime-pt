@@ -33,7 +33,7 @@ impl App {
 
     /// 查询已发布到静态实例前缀的 BLAS 数量。最终采样可等待本会话帧 fence。
     #[cfg(feature = "upload-bench")]
-    pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64; 14]) -> Result<usize> {
+    pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64; 17]) -> Result<usize> {
         if drain {
             self.world.renderer.dispatch()?.wait_for_frame()?;
         }
@@ -44,10 +44,30 @@ impl App {
         sample[5] = ns(times.batch);
         sample[6] = ns(self.world.renderer.dispatch()?.take_fence_wait());
         sample[7..11].copy_from_slice(&times.material.map(ns));
-        sample[11..].copy_from_slice(&times.counts);
+        sample[11..14].copy_from_slice(&times.counts);
+        sample[14] = ns(times.first_ready);
+        sample[15] = ns(times.receive_wait);
+        sample[16] = times.sampled_slots as u64;
         Ok(self.world.static_count)
     }
 
+    /// 计时结束后一次性输出槽样本，避免 I/O 进入帧间隔。
+    #[cfg(feature = "upload-bench")]
+    pub fn report_slots(&mut self) {
+        use std::fmt::Write;
+        let mut report = String::new();
+        for [slot, grid, tint, color, emit, index] in self.world.slot_samples.drain(..) {
+            writeln!(
+                report,
+                "prime_slot {slot} {grid} {tint} {color} {emit} {index}"
+            )
+            .unwrap();
+        }
+        for [collect, sort, emit] in self.world.band_samples.drain(..) {
+            writeln!(report, "prime_band {collect} {sort} {emit}").unwrap();
+        }
+        print!("{report}");
+    }
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::new 的契约并存活到 App 销毁。

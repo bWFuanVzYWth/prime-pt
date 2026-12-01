@@ -8,10 +8,7 @@ pub(super) struct Catalog {
     biomes: super::biome::Catalog,
 }
 impl Catalog {
-    pub(super) fn read(
-        r: &mut Reader,
-        states: &std::collections::HashMap<u32, super::state::Block>,
-    ) -> Result<Self> {
+    pub(super) fn read(r: &mut Reader, states: &super::state::States) -> Result<Self> {
         let biomes = super::biome::Catalog::read(r)?;
         let faces = super::face_rules::Rules::read(r, states)?;
         Ok(Self { biomes, faces })
@@ -141,6 +138,16 @@ impl Terrain {
                 return Err("raw biome color mismatch");
             }
         }
+        let pairs: Vec<_> = expect
+            .0
+            .chunks_exact(12)
+            .map(|p| {
+                (
+                    u32::from_le_bytes(p[..4].try_into().unwrap()),
+                    u32::from_le_bytes(p[4..8].try_into().unwrap()),
+                )
+            })
+            .collect();
         while !expect.0.is_empty() {
             let (a, b, mask) = (expect.word()?, expect.word()?, expect.word()?);
             let found = catalog.faces.mask(a, b, n.leaves)?;
@@ -149,23 +156,108 @@ impl Terrain {
                 return Err("raw face mask mismatch");
             }
         }
+        let templates = (0..4096)
+            .filter(|&i| {
+                let cell = ((1 + (i >> 8)) * 18 + 1 + ((i >> 4) & 15)) * 18 + 1 + (i & 15);
+                self.states
+                    .get(grid[cell])
+                    .is_some_and(|block| block.face_cells.is_some())
+            })
+            .count();
+        println!("prime_template {slot} {templates}");
+        let mut fast = n.mesh::<true>(self, slot, &mut [0; 6])?;
+        let mut reference = n.mesh::<false>(self, slot, &mut [0; 6])?;
+        fast.index_cells();
+        reference.index_cells();
+        if fast != reference {
+            return Err("compiled face cells differ from model path");
+        }
+        // 原版核对完成后，在同一冻结的输入上重复测量。计时区间内只执行被测计算。
+        use std::{hint::black_box, time::Instant};
+        for iteration in 0..34 {
+            let begin = Instant::now();
+            let (n, _) = Neighborhood::read(black_box(bytes), 1 << slot)?;
+            let parsed = Instant::now();
+            let grid = n.grid(base)?;
+            let decoded = Instant::now();
+            black_box(n.tint_layers(base, black_box(&grid), catalog));
+            let scanned = Instant::now();
+            let colors = n.colors(base, absolute, 0x1ffff, &catalog.biomes)?;
+            black_box(&colors);
+            let colored = Instant::now();
+            let mut check = 0;
+            for &(a, b) in black_box(&pairs) {
+                check ^= catalog.faces.mask(a, b, n.leaves)?;
+            }
+            black_box(check);
+            let end = Instant::now();
+            if iteration >= 3 {
+                println!(
+                    "prime_kernel {} {} {} {} {} {} {}",
+                    slot,
+                    (parsed - begin).as_nanos(),
+                    (decoded - parsed).as_nanos(),
+                    (scanned - decoded).as_nanos(),
+                    (colored - scanned).as_nanos(),
+                    (end - colored).as_nanos(),
+                    pairs.len()
+                );
+            }
+        }
         Ok(())
+    }
+    /// 记录真实槽任务的五个阶段。结果随虚拟 section 返回到渲染线程。
+    #[cfg(feature = "upload-bench")]
+    pub fn profile_captured(
+        &self,
+        bytes: &[u8],
+        batch: &mut VirtualSection,
+        mask: u64,
+    ) -> Result<Vec<[u64; 6]>> {
+        let mut samples = Vec::new();
+        if let Some(bytes) = bytes.strip_prefix(&u32::MAX.to_le_bytes()) {
+            self.build_raw(bytes, batch, mask, Some(&mut samples))?;
+        } else {
+            self.build_captured(bytes, batch, mask)?;
+        }
+        Ok(samples)
     }
     pub(super) fn build_raw(
         &self,
         bytes: &[u8],
         batch: &mut VirtualSection,
         mask: u64,
+        #[cfg(feature = "upload-bench")] mut samples: Option<&mut Vec<[u64; 6]>>,
     ) -> Result<()> {
         let (n, selected) = Neighborhood::read(bytes, mask)?;
         let slots: Vec<_> = (0..64).filter(|s| mask & (1 << s) != 0).collect();
         let build = |slot: usize| {
+            #[cfg(feature = "upload-bench")]
+            let mut times = [0u64; 6];
             let mesh = if selected & (1 << slot) != 0 {
-                n.mesh(self, slot)?
+                n.mesh::<true>(
+                    self,
+                    slot,
+                    #[cfg(feature = "upload-bench")]
+                    &mut times,
+                )?
             } else {
                 Mesh::default()
             };
-            Ok((slot, mesh))
+            #[cfg(feature = "upload-bench")]
+            let index = std::time::Instant::now();
+            let section = super::virtual_section::Section::from_mesh(mesh);
+            #[cfg(feature = "upload-bench")]
+            {
+                times[0] = slot as u64;
+                times[5] = index.elapsed().as_nanos() as u64;
+            }
+            Ok((
+                slot,
+                section,
+                #[cfg(feature = "upload-bench")]
+                times,
+            ))
         };
         let built: Vec<_> =
             if let Some(pool) = self.worker_pool().filter(|_| selected.count_ones() > 1) {
@@ -173,8 +265,16 @@ impl Terrain {
             } else {
                 slots.into_iter().map(build).collect::<Result<_>>()?
             };
-        for (slot, mesh) in built {
-            batch.replace(slot, mesh);
+        for item in built {
+            #[cfg(feature = "upload-bench")]
+            let (slot, section, times) = item;
+            #[cfg(not(feature = "upload-bench"))]
+            let (slot, section) = item;
+            batch.sections[slot] = section;
+            #[cfg(feature = "upload-bench")]
+            if let Some(ref mut out) = samples {
+                out.push(times);
+            }
         }
         Ok(())
     }
@@ -265,13 +365,49 @@ impl<'a> Neighborhood<'a> {
         }
         Ok(grid)
     }
-    fn mesh(&self, t: &Terrain, slot: usize) -> Result<Mesh> {
+    fn mesh<const USE_TEMPLATES: bool>(
+        &self,
+        t: &Terrain,
+        slot: usize,
+        #[cfg(feature = "upload-bench")] times: &mut [u64; 6],
+    ) -> Result<Mesh> {
         let [sx, sy, sz] = [slot & 3, slot >> 4, (slot >> 2) & 3];
         let base = sx + sy * 36 + sz * 6;
         let absolute = [sx, sy, sz].map(|s| s as i32);
         let absolute = std::array::from_fn(|i| (absolute[i] + self.origin[i]) * 16);
+        #[cfg(feature = "upload-bench")]
+        let begin = std::time::Instant::now();
         let grid = self.grid(base)?;
         let catalog = t.raw_catalog.as_ref().ok_or("missing raw catalog")?;
+        #[cfg(feature = "upload-bench")]
+        let decoded = std::time::Instant::now();
+        let layers = self.tint_layers(base, &grid, catalog);
+        #[cfg(feature = "upload-bench")]
+        let scanned = std::time::Instant::now();
+        let colors = self.colors(base, absolute, layers, &catalog.biomes)?;
+        let biomes = tint::BiomeLayers::read(&mut Reader(bytemuck::cast_slice(&colors)))?;
+        #[cfg(feature = "upload-bench")]
+        let colored = std::time::Instant::now();
+        let mesh = t.section::<USE_TEMPLATES>(
+            Snapshot {
+                cutout_leaves: self.leaves,
+                absolute,
+                grid: bytemuck::cast_slice(&grid),
+                biomes,
+            },
+            slot,
+            Some(&catalog.faces),
+        )?;
+        #[cfg(feature = "upload-bench")]
+        {
+            times[1] = (decoded - begin).as_nanos() as u64;
+            times[2] = (scanned - decoded).as_nanos() as u64;
+            times[3] = (colored - scanned).as_nanos() as u64;
+            times[4] = colored.elapsed().as_nanos() as u64;
+        }
+        Ok(mesh)
+    }
+    fn tint_layers(&self, base: usize, grid: &[u32], catalog: &Catalog) -> u32 {
         let needs_tint = |id| catalog.faces.needs_tint(id);
         let center = self.sections[base + 43].unwrap().blocks;
         let possible = center.palette.is_empty()
@@ -290,18 +426,7 @@ impl<'a> Neighborhood<'a> {
                 }
             }
         }
-        let colors = self.colors(base, absolute, layers, &catalog.biomes)?;
-        let biomes = tint::BiomeLayers::read(&mut Reader(bytemuck::cast_slice(&colors)))?;
-        t.section(
-            Snapshot {
-                cutout_leaves: self.leaves,
-                absolute,
-                grid: bytemuck::cast_slice(&grid),
-                biomes,
-            },
-            slot,
-            Some(&catalog.faces),
-        )
+        layers
     }
     fn colors(
         &self,

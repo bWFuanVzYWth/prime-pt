@@ -60,6 +60,16 @@ python scripts/bench_upload.py --baseline output/benchmarks/baseline.json --outp
 
 加上 `--verify-capture` 会在计时结束后，使用原版 API 逐项核对解码后的 18³ 邻域、草色等四个颜色通道和六向面遮挡。夹具覆盖全局调色板、负坐标、世界上下界、不同群系交界和两种树叶设置。
 
+带上 `--scene mixed` 可在相同的占用位置加入草方块、楼梯和水，并在平原与沼泽间切换，覆盖多材质段、流体和生物群系混色。基线对比会检查场景参数和输出几何计数。
+
+```powershell
+python scripts/bench_upload.py --scene mixed --verify-capture --output output/benchmarks/mixed.json
+```
+
+`slot_stages_ms` 汇总 4,096 个原版 16³ 槽的邻域解包、着色层扫描、生物群系颜色、方块及流体建网和面索引耗时。`band_stages_ms` 汇总每个矩形带的输入收集、排序以及分解与输出。`first_ready_ns` 是本帧从开始处理整批到收到首个可上传结果的墙钟时间，`receive_wait_ns` 是等待各次接收的累计时间。`process_cpu` 用 JVM 进程（含 Rust）的 CPU 时间除以实际帧间隔得到平均占用的逻辑核数。并行任务的墙钟分位数包含调度影响，不能相加计算帧耗时。
+
+`--verify-capture` 还会比较预计算面模板与通用模型生成的完整槽网格，然后对五个冻结的原版输入分别预热 3 次、采样 31 次。`kernel_bench_ms` 记录数据包解析、单槽 18³ 解包、着色层扫描、请求全部 17 层颜色和 20,000 对状态遮挡查询的独立分布。单一群系沿用生产路径复用颜色平面。这些采样在末帧 GPU 完成后执行。
+
 ## Virtual section 离线导出
 
 实时客户端在内存中构建 64³ 虚拟 section。局部更新只捕获脏槽，并复用已发布的其余网格。显式导出会将网格写入 `output/virtual-sections/<存档目录名>/`。
