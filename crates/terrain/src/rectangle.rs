@@ -58,7 +58,7 @@ impl Face {
 #[derive(Default)]
 pub(super) struct Rules {
     pub(super) atlas_size: [u32; 2],
-    tile_maps: Vec<Option<SquareMaps>>,
+    tile_maps: Vec<[Option<SquareMaps>; 2]>,
     keys: BTreeMap<Vec<u32>, u32>,
     words: Vec<Vec<u32>>,
 }
@@ -68,16 +68,38 @@ impl super::Terrain {
     /// 资源目录加载完毕后，收集模型和流体可用的 closest-hit 解码键，按数值排序去重。
     /// 包含镂空模板启用 OMM 时使用的固定旋转，因而可以在选择 GPU 之前调用。
     pub fn decode_keys(&self) -> super::Result<Vec<DecodeKey>> {
+        self.material_keys(None)
+    }
+
+    /// 只为资源代可达的 UV、材质与几何组合建表，同时保留动态模板和未知组合的解码记录。
+    pub fn material_keys(&self, atlas: Option<&mers::Atlas>) -> super::Result<Vec<DecodeKey>> {
         let rules = self
             .rules
             .words
             .iter()
             .map(|words| {
-                UvRule::read(words)
-                    .map(|(shape, _)| shape)
+                UvRule::analyze(words, atlas)
+                    .map(|(shape, _, mask)| (shape, mask))
                     .ok_or("invalid catalog UV rule")
             })
             .collect::<super::Result<Vec<_>>>()?;
+        let ordinary = atlas.map(|atlas| {
+            self.parts
+                .iter()
+                .map(|part| {
+                    part.quads
+                        .iter()
+                        .map(|q| {
+                            if q.tile.is_none() {
+                                atlas.quad_features(q.points.map(|p| [p[3], p[4]]))
+                            } else {
+                                0
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        });
         let mut keys = BTreeSet::from([DecodeKey::BLOCK]);
         let mut ids = Vec::new();
         let mut layers = Vec::new();
@@ -86,6 +108,31 @@ impl super::Terrain {
                 // 水平面可用像素对齐的静止纹理，也可随流向旋转或使用亚像素 sprite。
                 keys.insert(DecodeKey::tiled(UvRule::RECTANGLE, None));
                 keys.insert(DecodeKey::tiled(UvRule::QUAD, None));
+                if let Some(atlas) = atlas {
+                    for &[u, v, s, t] in &block.fluid.sprites {
+                        let size = atlas.block_size();
+                        let lo = [(u * size[0] as f32) as i32, (v * size[1] as f32) as i32];
+                        let hi = [
+                            ((s * size[0] as f32).ceil() as i32 - 1).max(lo[0]),
+                            ((t * size[1] as f32).ceil() as i32 - 1).max(lo[1]),
+                        ];
+                        let mask = atlas.block_features(lo, hi);
+                        for shape in [UvRule::RECTANGLE, UvRule::QUAD] {
+                            keys.insert(DecodeKey::tiled(shape, None).with_material(
+                                mask,
+                                false,
+                                block.emission != 0,
+                            ));
+                        }
+                        for mask in [mask, atlas.quad_features([[u, v], [u, t], [s, t], [s, v]])] {
+                            keys.insert(DecodeKey::BLOCK.with_material(
+                                mask,
+                                false,
+                                block.emission != 0,
+                            ));
+                        }
+                    }
+                }
             }
             layers.clear();
             ids.clear();
@@ -96,11 +143,30 @@ impl super::Terrain {
                 let part = self.parts.get(id as usize).ok_or("unknown model part")?;
                 let selected = block.rules.get(&id);
                 for (i, q) in part.quads.iter().enumerate() {
-                    let Some(face) = q.tile else { continue };
-                    let shape = rules[selected.map_or(q.rule, |r| r[i]) as usize];
+                    let native = block.emission.max(q.emission) != 0;
+                    let Some(face) = q.tile else {
+                        if let Some(ordinary) = &ordinary {
+                            keys.insert(DecodeKey::BLOCK.with_material(
+                                ordinary[id as usize][i],
+                                block.thin,
+                                native,
+                            ));
+                        }
+                        continue;
+                    };
+                    let (shape, mask) = rules[selected.map_or(q.rule, |r| r[i]) as usize];
+                    if atlas.is_some() {
+                        keys.insert(
+                            DecodeKey::tiled(shape, None).with_material(mask, block.thin, native),
+                        );
+                        let (fixed, mask) = rules[q.rule as usize];
+                        keys.insert(
+                            DecodeKey::tiled(fixed, None).with_material(mask, block.thin, native),
+                        );
+                    }
                     keys.insert(DecodeKey::tiled(shape, None));
                     if block.wire || block.grass_overlay {
-                        layers.push((id, face, shape, q.is_overlay(block)));
+                        layers.push((id, face, shape, mask, native, q.is_overlay(block)));
                     } else if (block.force_cutout || q.flags & 1 != 0)
                         && self.rules.has_flat_tile(q.rule)
                     {
@@ -110,19 +176,29 @@ impl super::Terrain {
             }
             // 遮挡和模型抽签在建网时决定。只配对同一状态、方向及可重合平面的候选层。
             // 合层时未配对的贴层可作为后续贴层的底面。
-            for (i, &(top_part, top, detail, overlay)) in layers.iter().enumerate() {
+            for (i, &(top_part, top, detail, top_mask, top_native, overlay)) in
+                layers.iter().enumerate()
+            {
                 if !overlay {
                     continue;
                 }
-                for (j, &(base_part, base, shape, _)) in layers.iter().enumerate() {
+                for (j, &(base_part, base, shape, base_mask, base_native, _)) in
+                    layers.iter().enumerate()
+                {
                     let key = DecodeKey::tiled(shape, Some(detail));
                     if top.dir == base.dir
                         && (top.depth - base.depth).abs() <= (64.0 + top.depth.abs()) * f32::EPSILON
-                        && !keys.contains(&key)
                         && (top_part == base_part && i != j
                             || block.model.can_select_pair(top_part, base_part))
                     {
                         keys.insert(key);
+                        if atlas.is_some() {
+                            keys.insert(key.with_material(
+                                top_mask | base_mask,
+                                block.thin,
+                                top_native || base_native,
+                            ));
+                        }
                     }
                 }
             }
@@ -149,6 +225,7 @@ impl Rules {
         &mut self,
         rule: u32,
         face: Face,
+        single_sided: bool,
         catalog: &mut mc_opacity::Catalog,
         limits: [u32; 2],
     ) {
@@ -157,13 +234,13 @@ impl Rules {
         }
         self.tile_maps
             .resize_with(self.words.len(), Default::default);
-        let entry = &mut self.tile_maps[rule as usize];
+        let entry = &mut self.tile_maps[rule as usize][usize::from(single_sided)];
         if entry.is_none() {
             let uv = std::array::from_fn(|i| {
                 std::array::from_fn(|a| f32::from_bits(face.uv[1 + 2 * i + a]))
             });
             *entry = Some(std::array::from_fn(|level| {
-                catalog.prepare(uv, 1 << level, false, limits)
+                catalog.prepare(uv, 1 << level, single_sided, limits)
             }));
         }
     }
@@ -481,7 +558,7 @@ impl RectanglePacker {
                 && let Some(maps) = rules
                     .tile_maps
                     .get(cell.rule as usize)
-                    .and_then(Option::as_ref)
+                    .and_then(|pair| pair[((cell.rgb_flags >> 25) & 1) as usize].as_ref())
                 && maps
                     .iter()
                     .any(|m| m.indices != [mc_opacity::UNKNOWN; 2] || m.exact)
@@ -695,7 +772,7 @@ mod tests {
             ..Default::default()
         };
         let rule = rules.fixed(face);
-        rules.tile_maps.push(Some(maps));
+        rules.tile_maps.push([Some(maps), None]);
         let mut mesh = Mesh::default();
         let color = 0x01ffffff;
         let mut expected = [[false; 7]; 5];

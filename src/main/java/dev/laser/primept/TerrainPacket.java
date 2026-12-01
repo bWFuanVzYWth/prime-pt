@@ -62,6 +62,17 @@ final class TerrainPacket {
         reserve(4);
         data.putFloat(v);
     }
+    // 只用于顺序追加的资源目录。索引在 clear 或改写已接收记录前释放。
+    // 前两字为记录类型与槽号，后续字节完整相同的记录共用首次分配的槽。
+    int internRecord(int start, java.util.Map<ByteBuffer, Integer> index) {
+        var payload = data.slice(start + 8, size() - start - 8).asReadOnlyBuffer();
+        int slot = index.size();
+        var existing = index.putIfAbsent(payload, slot);
+        if (existing == null)
+            return slot;
+        data.position(start);
+        return existing;
+    }
     void patch(int at, int v) {
         data.putInt(at, v);
     }

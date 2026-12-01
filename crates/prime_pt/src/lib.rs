@@ -1,7 +1,7 @@
 //! 一次开启到关闭之间的实时会话。宿主设备借用随渲染器一起结束。
 use prime_renderer::LiveRenderer;
 pub use prime_renderer::{BorrowedDevice, CameraSnapshot, FrameStatus, Renderer, Result};
-use std::time::Instant;
+pub use world::TerrainEvent;
 use world::World;
 mod world;
 
@@ -28,13 +28,18 @@ impl App {
         self.world
             .stage_opacity(mc_opacity::Catalog::from_packet(extent, bytes)?)
     }
+    /// 暂存与下一次模型目录一起发布的原版 sprite 布局。
+    pub fn presets(&mut self, packet: &[u8]) -> Result<()> {
+        self.world.stage_presets(packet)
+    }
     /// 转发来自 Minecraft 的 section 或整列更新。列卸载撤销就绪证明，完整列到达可唤醒等待者。
-    pub fn invalidate(&mut self, pos: [i32; 3], column: bool, available: bool) {
-        self.world.invalidate(pos, column, available);
+    pub fn terrain_event(&mut self, pos: [i32; 3], event: TerrainEvent) {
+        self.world.terrain_event(pos, event);
     }
 
     /// 推进三维覆盖并返回本帧需要捕获的 section 原点与槽位。
-    /// 规划共用宿主地形更新的软截止时间，耗尽时可返回零掩码并在下帧继续。
+    /// 捕获阶段用 `allow_build = true` 逐个请求 virtual section。每帧结束捕获后，
+    /// 实时宿主由 `frame` 在捕获结束时合并发布静态覆盖与动态实例，包括零额度帧。
     /// 非零掩码要求宿主在下一轮规划前恰好调用一次 [`Self::publish`]，只交回选中的槽位。
     /// 掩码为零时，资源重载仍需交回一次目录包。捕获或发布失败由宿主关闭本次会话。
     pub fn plan(
@@ -43,10 +48,12 @@ impl App {
         settings: i32,
         reload: bool,
         heights: [i32; 2],
-        deadline: Instant,
+        allow_build: bool,
     ) -> Result<([i32; 3], u64)> {
         let before = self.world.static_generation;
-        let plan = self.world.plan(pos, settings, reload, heights, deadline)?;
+        let plan = self
+            .world
+            .plan(pos, settings, reload, heights, allow_build)?;
         if self.world.static_generation != before {
             self.instances.static_replaced();
         }
@@ -81,17 +88,48 @@ impl App {
         target: u64,
         depth: u64,
         atlas: [u64; 3],
+        atlas_ticks: [u32; 2],
         features: &[u8],
         width: u32,
         height: u32,
+        player: [i32; 3],
+        settings: i32,
+        heights: [i32; 2],
     ) -> Result<FrameStatus> {
-        self.instances.publish(
-            &mut self.world.renderer,
-            &self.world.catalog,
-            self.world.origin,
-            self.world.static_count,
-            features,
+        let mut published = false;
+        let before = self.world.static_generation;
+        self.world.plan_with_scene(
+            player,
+            settings,
+            false,
+            heights,
+            false,
+            |renderer, catalog, origin, prefix| {
+                self.instances.publish(
+                    renderer,
+                    catalog,
+                    origin,
+                    prefix.1.len(),
+                    features,
+                    Some(prefix),
+                )?;
+                published = true;
+                Ok(())
+            },
         )?;
+        if !published {
+            if before != self.world.static_generation {
+                self.instances.static_replaced();
+            }
+            self.instances.publish(
+                &mut self.world.renderer,
+                &self.world.catalog,
+                self.world.origin,
+                self.world.static_count,
+                features,
+                None,
+            )?;
+        }
         let status = unsafe {
             self.world.renderer.draw(
                 camera,
@@ -99,6 +137,7 @@ impl App {
                 target,
                 depth,
                 atlas,
+                atlas_ticks,
                 width,
                 height,
             )?

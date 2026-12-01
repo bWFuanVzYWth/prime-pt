@@ -143,6 +143,131 @@ fn specialized_materials_match_explicit_uv() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
+fn reachable_material_union_matches_the_selected_texel() -> Result<()> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mers-material-capabilities");
+    // 随机模型和遮挡贴层跨过漫反射、MERS 介质和分数金属的边界。
+    // 显式 UV 只注册选中的纹素，两种 SBT 划分必须产生相同的路径。
+    let ids = [
+        "unknown",
+        "stone",
+        "gold_block",
+        "granite",
+        "glass",
+        "iron_block",
+        "oak_log",
+        "red_wool",
+    ];
+    let mut packet: Vec<_> = [8u32, 1, 8]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for (x, name) in ids.iter().enumerate() {
+        let id = format!("minecraft:block/{name}");
+        packet.extend(
+            [x as u32, 0, 1, 1, id.len() as u32]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        packet.extend(id.bytes());
+    }
+    packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
+    let atlas = mers::material_resources(&packet)?;
+    let render = |tiled| -> Result<Vec<u8>> {
+        prime_renderer::replay_with_presets(
+            Renderer::RealtimePt,
+            scene(tiled),
+            WIDTH,
+            true,
+            &out,
+            RayFeatures {
+                opacity_micromap: true,
+                shader_reorder: true,
+            },
+            Some(&atlas),
+            [0; 2],
+        )?;
+        Ok(fs::read(out.join("path-trace.png"))?)
+    };
+    assert!(
+        render(false)? == render(true)?,
+        "material specialization changed the selected texel's response"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn normal_mapping_follows_the_visible_uv_leaf() -> Result<()> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("normal-uv-leaf");
+    let id = b"minecraft:block/lava_still";
+    let mut packet: Vec<_> = [32u32, 16, 2]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for x in [0u32, 16] {
+        packet.extend(
+            [x, 0, 16, 16, id.len() as u32]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        packet.extend(id);
+    }
+    packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
+    let atlas = mers::material_resources(&packet)?;
+    assert_ne!(
+        atlas.block_features([0, 0], [31, 15]) & mers::features::NORMAL,
+        0
+    );
+
+    let render = |layered: bool, visible: bool| -> Result<Vec<u8>> {
+        let mut s = scene(true);
+        s.camera[2][0] = 0.5;
+        s.extent = [64, 64];
+        s.sun = [0.6, 0.8, 0.];
+        s.atlas_size = [32, 16];
+        s.atlas = (0..32 * 16)
+            .flat_map(|p| [170, 170, 170, if p % 32 < 16 || visible { 255 } else { 0 }])
+            .collect();
+        let region = &mut s.regions[0];
+        region.positions = vec![region.positions[3]];
+        let base = [0, 2, 0, (16 << 16) | 16];
+        let top = [0, 6, 32, (16 << 16) | 16];
+        region.attributes = vec![1, TILED | WHITE, 0, 1, 1, 0, 2, 0, 0, 0];
+        if layered {
+            region.attributes[1] |= OVERLAY;
+            // 两层使用不同的坐标轴。顶层取加权规则在原点选中的第二个叶。
+            region.attributes.extend([16, WHITE, 1, 2, 1, 6, 2, 10]);
+            region.attributes.extend(base);
+            region.attributes.extend(top);
+            region.attributes.extend(base);
+        } else {
+            region.attributes.extend(if visible { top } else { base });
+        }
+        prime_renderer::replay_with_presets(
+            Renderer::RealtimePt,
+            s,
+            64,
+            true,
+            &out,
+            RayFeatures::default(),
+            Some(&atlas),
+            [1, 0],
+        )?;
+        Ok(fs::read(out.join("path-trace.png"))?)
+    };
+    let base = render(false, false)?;
+    let top = render(false, true)?;
+    assert!(
+        base != top,
+        "the rotated normal map must change the reference"
+    );
+    assert!(render(true, false)? == base);
+    assert!(render(true, true)? == top);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
 fn stochastic_rectangle_bounds_match_texture_lookup() -> Result<()> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stochastic-rectangle");
     let glass = |mapping| {
@@ -188,5 +313,71 @@ fn stochastic_rectangle_bounds_match_texture_lookup() -> Result<()> {
         features,
     )?;
     assert!(fs::read(image)? == reference);
+    for (mode, file) in [
+        (Renderer::RealtimePt, "path-trace.png"),
+        (Renderer::VanillaRt, "first-hit.png"),
+    ] {
+        let out = out.join("cutout");
+        let render_cutout = |mapping| -> Result<Vec<u8>> {
+            let mut scene = glass(mapping);
+            scene.regions[0].attributes[1] = TILED | (1 << 24) | WHITE;
+            replay(mode, scene, 128, true, &out, features)?;
+            Ok(fs::read(out.join(file))?)
+        };
+        // 旧包络会把整段判为不透明，但当前图集的第一个纹素应被裁掉。
+        assert!(render_cutout(2)? == render_cutout(2 | (255 << 8))?);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn mixed_sided_section_preserves_cutout_from_both_sides() -> Result<()> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed-sided-section");
+    let render = |above: bool, reference: bool, omm: bool| -> Result<Vec<u8>> {
+        let mut s = scene(true);
+        if !above {
+            s.camera[0][1] = -1.;
+            s.camera[1][1] = 1.;
+        }
+        let region = &mut s.regions[0];
+        // 首个条带横跨实心和透明纹素，第二个是固定矩形，其余保持双面。
+        // 顶点绕序使前两条带的正面朝下，对照场景显式移走背面条带。
+        for index in 0..2 {
+            if reference && above {
+                for v in &mut region.positions[index] {
+                    v[0] += 100.;
+                }
+            } else if !reference {
+                region.attributes[1 + index] |= 1 << 25;
+            }
+        }
+        let first_uv = 1 + region.positions.len();
+        for (i, u) in [0.75f32, 1., 1., 0.75].into_iter().enumerate() {
+            region.attributes[first_uv + 2 * i] = u.to_bits();
+            region.attributes[first_uv + 2 * i + 1] = (if i < 2 { 0f32 } else { 1. }).to_bits();
+        }
+        replay(
+            Renderer::VanillaRt,
+            s,
+            WIDTH,
+            true,
+            &out,
+            RayFeatures {
+                opacity_micromap: omm,
+                shader_reorder: false,
+            },
+        )?;
+        Ok(fs::read(out.join("first-hit.png"))?)
+    };
+    for above in [false, true] {
+        let expected = render(above, true, false)?;
+        for omm in [false, true] {
+            assert!(
+                render(above, false, omm)? == expected,
+                "mixed section differs: above={above}, OMM={omm}"
+            );
+        }
+    }
     Ok(())
 }

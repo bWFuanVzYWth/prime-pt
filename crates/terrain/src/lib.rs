@@ -7,6 +7,7 @@ mod opacity;
 mod virtual_section;
 pub use virtual_section::VirtualSection;
 mod state;
+mod thin;
 mod tint;
 use std::collections::HashMap;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -89,6 +90,25 @@ struct Mesh {
     // 仅保存需要纹素覆盖测试的面的硬件索引。
     opacity: Vec<(usize, [u32; 2])>,
 }
+impl PartialEq for Mesh {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            emission,
+            fluid_uv,
+            cells,
+            world,
+            positions,
+            uv,
+            colors,
+            opacity,
+        } = self;
+        world == &other.world && colors == &other.colors && emission == &other.emission
+            && cells == &other.cells && fluid_uv == &other.fluid_uv && opacity == &other.opacity
+            && bytemuck::cast_slice::<_, u32>(positions) == bytemuck::cast_slice::<_, u32>(&other.positions)
+            // UV 列也承载按位编码的规则，必须保留 NaN 载荷和符号位。
+            && bytemuck::cast_slice::<_, u32>(uv) == bytemuck::cast_slice::<_, u32>(&other.uv)
+    }
+}
 impl Mesh {
     fn quad(
         &mut self,
@@ -109,7 +129,6 @@ impl Mesh {
 /// 资源表保存完整部件的可见面集合。模板只使用资源代内固定的 UV、裁切和乘色。
 struct Part {
     raw_opacity: Vec<mc_opacity::Coverage>,
-    falling_opacity: Vec<mc_opacity::Coverage>,
     quads: Vec<ModelQuad>,
     faces: u32,
     untinted: bool,
@@ -179,7 +198,6 @@ impl Part {
         let untinted = quads.iter().all(|q| q.tint == u32::MAX);
         Self {
             raw_opacity: Vec::new(),
-            falling_opacity: Vec::new(),
             quads,
             faces,
             untinted,
@@ -227,12 +245,17 @@ impl Drop for MeshWorkers {
 pub struct Terrain {
     rules: rectangle::Rules,
     opacity_enabled: bool,
+    use_pbr: bool,
     workers: Option<MeshWorkers>,
     states: HashMap<u32, state::Block>,
     parts: Vec<Part>,
     faces: HashMap<(u32, u32), u32>,
 }
 impl Terrain {
+    /// 实时 PT 用保留的方向编号 7 标明允许薄层散射的完整模型。
+    pub fn enable_pbr(&mut self) {
+        self.use_pbr = true;
+    }
     /// 返回该方块状态自身的光源等级，供下落实例按状态重用烘焙模板。
     pub fn light_level(&self, id: u32) -> Result<u8> {
         self.states
@@ -275,13 +298,8 @@ impl Terrain {
             .filter(|p| p.untinted)
             .ok_or("invalid untinted part")?;
         Ok(part.quads.iter().enumerate().map(|(i, q)| {
-            let (flags, indices) = opacity::surface_coverage(
-                q.flags,
-                part.falling_opacity
-                    .get(i)
-                    .or_else(|| part.raw_opacity.get(i))
-                    .copied(),
-            );
+            let (flags, indices) =
+                opacity::surface_coverage(q.flags, part.raw_opacity.get(i).copied());
             (&q.points, flags, indices, q.emission)
         }))
     }
@@ -363,6 +381,15 @@ impl Terrain {
         }
         for id in changed {
             let block = self.states.get_mut(&id).unwrap();
+            if self.use_pbr && !block.thin {
+                let mut ids = Vec::new();
+                block.model.all_parts(&mut ids);
+                block.thin = thin::material_thin(
+                    ids.iter()
+                        .filter_map(|i| self.parts.get(*i as usize))
+                        .flat_map(|p| p.quads.iter().map(|q| q.points.map(|v| [v[0], v[1], v[2]]))),
+                );
+            }
             block.rules = self.rules.prepare(&block.model, &self.parts);
         }
         let mut faces = r.sub()?;
@@ -529,6 +556,11 @@ impl Terrain {
                         q.flags & !1
                     } else {
                         q.flags | u32::from(block.force_cutout)
+                    };
+                    let flags = if self.use_pbr && block.thin {
+                        (flags & 31) | (7 << 5)
+                    } else {
+                        flags
                     };
                     // 镂空模板绑定本格实际选中的模型旋转。带叠层的模型仍共用原来的组合规则。
                     let map_tile = self.opacity_enabled

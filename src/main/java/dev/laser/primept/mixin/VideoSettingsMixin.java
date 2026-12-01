@@ -18,5 +18,6 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         list.addBig(ClientSession.OPTION);
         list.addBig(ClientSession.OMM);
         list.addBig(ClientSession.SER);
+        list.addBig(ClientSession.BUILD_BUDGET);
     }
 }

@@ -83,7 +83,7 @@ public final class DynamicCapture {
             } else if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks)) {
                 continue;
             }
-            if(dispatcher.getRenderer(entity) instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
+            if(entityRenderer instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
                 var state = (net.minecraft.client.renderer.entity.state.LivingEntityRenderState)
                                 dispatcher.extractEntity(entity, ticks);
                 living.capture(renderer, state, eye, this);

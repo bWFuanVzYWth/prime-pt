@@ -5,7 +5,7 @@ pub use geometry::{build_static_quads, quad_lights, static_decode_keys};
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
-pub use replay::{ReplayRegion, ReplayScene, replay};
+pub use replay::{ReplayRegion, ReplayScene, replay, replay_with_presets};
 use winit::dpi::PhysicalSize;
 pub type Result<T> = laser_engine::capture::Result<T>;
 
@@ -15,6 +15,16 @@ pub enum Renderer {
     #[default]
     RealtimePt,
     VanillaRt,
+}
+
+// 与 emitter.slang 对齐，每面四个 xyz 顶点和一个线性发光强度。
+const PT_ATTRIBUTE_WORDS: usize = 13;
+
+fn append_pt_attributes(words: &mut Vec<u32>, points: &[[[f32; 3]; 4]], emission: &[f32]) {
+    for (i, point) in points.iter().enumerate() {
+        words.extend_from_slice(bytemuck::cast_slice(point));
+        words.push(emission.get(i).copied().unwrap_or(0.).to_bits());
+    }
 }
 
 impl Renderer {
@@ -39,12 +49,9 @@ impl Renderer {
             {
                 return Err("invalid quad attributes".into());
             }
-            let mut packed = Vec::with_capacity(words.len() + 13 * n);
+            let mut packed = Vec::with_capacity(words.len() + PT_ATTRIBUTE_WORDS * n);
             packed.extend_from_slice(&words[..end]);
-            for (i, point) in points.iter().enumerate() {
-                packed.extend_from_slice(bytemuck::cast_slice(point));
-                packed.push(emission.get(i).copied().unwrap_or(0.).to_bits());
-            }
+            append_pt_attributes(&mut packed, points, emission);
             packed.extend_from_slice(&words[end..]);
             words = packed;
         }
@@ -90,6 +97,11 @@ impl Renderer {
                 camera,
                 sun: glam::Vec3::from_array(sun).normalize_or_zero().to_array(),
                 frame,
+                materials: 0,
+                energy_lut: 0,
+                atlas_ticks: [0; 2],
+                has_materials: 0,
+                padding: 0,
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
@@ -178,6 +190,21 @@ pub struct LiveRenderer {
     host: Option<BorrowedDevice>,
     dispatch: Option<RayDispatch>,
     hit_keys: Vec<DecodeKey>,
+    materials: u64,
+    energy_lut: u64,
+    presets: Option<mers::Atlas>,
+}
+
+fn upload_materials(dispatch: &mut RayDispatch, atlas: &mers::Atlas) -> Result<(u64, u64)> {
+    let mut words = atlas.gpu_words();
+    let offset = (words.len() * 4) as u64;
+    words.extend(
+        laser_engine::openpbr::energy_bytes()
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+    );
+    let address = dispatch.replace_shader_resources(bytemuck::cast_slice(&words))?;
+    Ok((address, address + offset))
 }
 
 impl LiveRenderer {
@@ -217,13 +244,18 @@ impl LiveRenderer {
                 PhysicalSize::new(1, 1),
                 empty_scene(),
                 &[],
-                program.with_hit_constants(&constants).specialize_any_hit(),
+                program
+                    .with_hit_constants(&constants)
+                    .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
                 laser_engine::vulkan::RayOutput::Rgba8,
             )?
         };
         dispatch.prepare_instance_pipeline()?;
+        self.materials = 0;
+        self.energy_lut = 0;
+        self.presets = None;
         self.dispatch = Some(dispatch);
         eprintln!(
             "Prepared {} closest-hit variants in {:.1} ms",
@@ -231,6 +263,25 @@ impl LiveRenderer {
             start.elapsed().as_secs_f64() * 1000.0
         );
         self.hit_keys = keys;
+        Ok(())
+    }
+    /// 在目录换代时上传与当前宿主纹理同代的材质资源。
+    pub fn install_presets(&mut self, packet: &[u8]) -> Result<()> {
+        self.install_material_atlas(Some(mers::material_resources(packet)?))
+    }
+    /// 地形撤下后安装生成本代 SBT 键的图集，上传成功才允许几何使用特化记录。
+    /// 无预设的资源代清空旧地址，即使两个资源代恰好共用同一批解码键。
+    pub fn install_material_atlas(&mut self, presets: Option<mers::Atlas>) -> Result<()> {
+        let Some(presets) = presets else {
+            self.materials = 0;
+            self.energy_lut = 0;
+            self.presets = None;
+            return Ok(());
+        };
+        (self.materials, self.energy_lut) = upload_materials(self.dispatch()?, &presets)?;
+        let [blocks, items] = presets.matched();
+        eprintln!("Installed vanilla PBR for {blocks} block-atlas and {items} item-atlas sprites");
+        self.presets = Some(presets);
         Ok(())
     }
     /// 返回本代材质键的 SBT 记录编号，供动态模板在资源安装时绑定。
@@ -258,10 +309,23 @@ impl LiveRenderer {
         indices: Vec<u32>,
         emission: Vec<f32>,
     ) -> Result<Vec<RayGeometry>> {
-        build_static_quads(
+        self.build_static_section(positions, attributes, indices, emission)
+            .map(|geometry| geometry.into_iter().collect())
+    }
+
+    /// 每个非空虚拟 section 返回唯一的 BLAS。空 section 不占用 TLAS 槽位。
+    pub fn build_static_section(
+        &mut self,
+        positions: Vec<[[f32; 3]; 4]>,
+        attributes: Vec<u32>,
+        indices: Vec<u32>,
+        emission: Vec<f32>,
+    ) -> Result<Option<RayGeometry>> {
+        geometry::build_static_quads_with_presets(
             self.mode,
             self.dispatch.as_mut().ok_or("missing material catalog")?,
             &self.hit_keys,
+            self.presets.as_ref(),
             positions,
             attributes,
             indices,
@@ -286,15 +350,25 @@ impl LiveRenderer {
         target: u64,
         depth: u64,
         atlas: [u64; 3],
+        atlas_ticks: [u32; 2],
         width: u32,
         height: u32,
     ) -> Result<FrameStatus> {
         let Some(basis) = camera.basis(origin) else {
-            return Ok(FrameStatus::Skipped);
+            return match &mut self.dispatch {
+                Some(dispatch) => Ok(dispatch.skip_frame()?),
+                None => Ok(FrameStatus::Skipped),
+            };
         };
-        let uniforms = self
+        let mut uniforms = self
             .mode
             .uniforms(basis, camera.face_light, camera.sun, self.frame);
+        if let Uniforms::Path(p) = &mut uniforms {
+            p.has_materials = u32::from(self.presets.is_some());
+            p.materials = self.materials;
+            p.energy_lut = self.energy_lut;
+            p.atlas_ticks = atlas_ticks;
+        }
         self.frame = self.frame.wrapping_add(1);
         let dispatch = self.dispatch()?;
         if dispatch.extent() != (width as usize, height as usize) {

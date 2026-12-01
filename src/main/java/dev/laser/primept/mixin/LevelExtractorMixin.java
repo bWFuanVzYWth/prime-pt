@@ -59,9 +59,16 @@ abstract class LevelExtractorMixin {
             ci.cancel();
     }
 
-    @Inject(method = "setSectionDirty(IIIZ)V", at = @At("HEAD"), cancellable = true)
-    private void primept$dirty(int x, int y, int z, boolean player, CallbackInfo ci) {
-        ClientSession.invalidate(x, y, z);
+    // 栅格跟踪停用时在展开 3×3×3 邻域之前返回。PT 只接收已生效的世界事件。
+    @Inject(
+        method = {"setBlockDirty(Lnet/minecraft/core/BlockPos;Z)V",
+                  "setBlockDirty(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/"
+                      +
+                      "block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                  "setBlocksDirty(IIIIII)V", "setSectionRangeDirty(IIIIII)V",
+                  "setSectionDirty(IIIZ)V"},
+        at = @At("HEAD"), cancellable = true)
+    private void primept$skipRasterDirty(CallbackInfo ci) {
         if (sectionUpdateTracker == null)
             ci.cancel();
     }

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
 instances = { path = "../instances" }
 terrain = { path = "../terrain" }

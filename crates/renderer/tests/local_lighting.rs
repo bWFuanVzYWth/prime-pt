@@ -12,7 +12,9 @@ fn floor(x: f32, y: f32, radius: f32) -> Quad {
     ]
 }
 
+#[derive(Clone, Copy)]
 enum Lamp {
+    Texture,
     Face(f32),
     Rectangle,
     Overlay,
@@ -24,6 +26,15 @@ fn render(output: &Path, lamp: Lamp, blocked: bool, see_emitter: bool) -> Result
     let mut uv = vec![0.5f32.to_bits(); 8];
     let mut rules = Vec::new();
     let strength = match lamp {
+        Lamp::Texture => {
+            for v in uv.iter_mut().step_by(2) {
+                *v = 0.25f32.to_bits();
+            }
+            for _ in 0..4 {
+                uv.extend([0.75f32.to_bits(), 0.5f32.to_bits()]);
+            }
+            0.
+        }
         Lamp::Face(gain) => {
             uv.extend([0.5f32.to_bits(); 8]);
             gain
@@ -63,8 +74,8 @@ fn render(output: &Path, lamp: Lamp, blocked: bool, see_emitter: bool) -> Result
         sun: [0., -1., 0.],
         camera: [camera[0], camera[1], [0.2, 0., 0., 0.], [0., 0., 0.2, 0.]],
         extent: [48, 32],
-        atlas_size: [1, 1],
-        atlas: vec![255; 4],
+        atlas_size: [if matches!(lamp, Lamp::Texture) { 2 } else { 1 }, 1],
+        atlas: vec![255; if matches!(lamp, Lamp::Texture) { 8 } else { 4 }],
         regions: vec![ReplayRegion {
             positions,
             attributes,
@@ -72,14 +83,41 @@ fn render(output: &Path, lamp: Lamp, blocked: bool, see_emitter: bool) -> Result
             offset: [0.; 3],
         }],
     };
-    replay(
-        Renderer::RealtimePt,
-        scene,
-        48,
-        true,
-        output,
-        Default::default(),
-    )?;
+    if matches!(lamp, Lamp::Texture) {
+        let sprite = b"minecraft:block/glowstone";
+        let mut packet = Vec::new();
+        for word in [2u32, 1, 1, 1, 0, 1, 1, sprite.len() as u32] {
+            packet.extend(word.to_le_bytes());
+        }
+        packet.extend(sprite);
+        for word in [1u32, 1, 0] {
+            packet.extend(word.to_le_bytes());
+        }
+        let atlas = mers::material_resources(&packet)?;
+        prime_renderer::replay_with_presets(
+            Renderer::RealtimePt,
+            scene,
+            48,
+            true,
+            output,
+            Default::default(),
+            Some(&atlas),
+            [0; 2],
+        )?;
+    } else {
+        replay(
+            Renderer::RealtimePt,
+            scene,
+            48,
+            true,
+            output,
+            Default::default(),
+        )?;
+    }
+    read_image(output)
+}
+
+fn read_image(output: &Path) -> Result<Vec<u8>> {
     let png = BufReader::new(File::open(output.join("path-trace.png"))?);
     let mut reader = png::Decoder::new(png).read_info()?;
     let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
@@ -111,12 +149,86 @@ fn night_emitter_lights_receivers_and_casts_shadows() -> Result<()> {
         .filter(|p| p[0] > 4 && u16::from(p[0]) > 2 * u16::from(p[1]))
         .count();
     assert!(red > lit.len() / 3 * 95 / 100, "only {red} red pixels");
+    let masked = render(&out.join("texture-only"), Lamp::Texture, false, false)?;
+    let lit_receivers = masked.chunks_exact(3).filter(|p| p[0] > 0).count();
+    assert!(
+        lit_receivers > masked.len() / 3 * 95 / 100,
+        "only {lit_receivers} receivers saw the texture-only light"
+    );
     let shadow = render(&out.join("shadow"), Lamp::Overlay, true, false)?;
     assert!(shadow.iter().all(|&v| v == 0), "occluder leaked light");
     let dark = render(&out.join("no-lights"), Lamp::Face(0.), false, false)?;
     assert!(
         dark.iter().all(|&v| v == 0),
         "empty night scene emitted light"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn vanilla_materials_drive_animated_emission_and_thin_sheet_transport() -> Result<()> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vanilla-materials");
+    let render = |sprite: &str, tick: u32, thin: bool, sun: [f32; 3]| -> Result<Vec<u8>> {
+        let mut packet = Vec::new();
+        for word in [16u32, 16, 1, 0, 0, 16, 16, sprite.len() as u32] {
+            packet.extend(word.to_le_bytes());
+        }
+        packet.extend_from_slice(sprite.as_bytes());
+        for word in [1u32, 1, 0] {
+            packet.extend(word.to_le_bytes());
+        }
+        let atlas = mers::material_resources(&packet)?;
+        let mut attributes = vec![1, 0xffffff | if thin { 7 << 29 } else { 0 }];
+        for _ in 0..4 {
+            attributes.extend([(10.5f32 / 16.).to_bits(), (6.5f32 / 16.).to_bits()]);
+        }
+        let scene = ReplayScene {
+            sun,
+            camera: [
+                [0., -1., 0., 0.],
+                [0., 1., 0., 0.],
+                [0.1, 0., 0., 0.],
+                [0., 0., 0.1, 0.],
+            ],
+            extent: [16, 16],
+            atlas_size: [16, 16],
+            atlas: vec![255; 16 * 16 * 4],
+            regions: vec![ReplayRegion {
+                positions: vec![floor(0., 0., 4.)],
+                attributes,
+                emission: vec![],
+                offset: [0.; 3],
+            }],
+        };
+        prime_renderer::replay_with_presets(
+            Renderer::RealtimePt,
+            scene,
+            16,
+            true,
+            &out,
+            Default::default(),
+            Some(&atlas),
+            [tick, 0],
+        )?;
+        read_image(&out)
+    };
+    let fire = "minecraft:block/campfire_fire";
+    let night = [0., -1., 0.];
+    let dark = render(fire, 10, false, night)?;
+    let bright = render(fire, 2, false, night)?;
+    assert!(dark.iter().all(|&x| x == 0));
+    assert!(bright.iter().all(|&x| x > 180));
+    assert_eq!(bright, render(fire, 18, false, night)?);
+    let leaves = "minecraft:block/oak_leaves";
+    let sun = [0., 1., 0.];
+    assert!(render(leaves, 0, false, sun)?.iter().all(|&x| x == 0));
+    assert!(
+        render(leaves, 0, true, sun)?
+            .iter()
+            .filter(|&&x| x > 30)
+            .count()
+            > 600
     );
     Ok(())
 }

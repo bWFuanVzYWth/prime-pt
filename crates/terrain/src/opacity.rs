@@ -51,21 +51,12 @@ impl Terrain {
                         return Coverage::default();
                     }
                     if let Some(face) = q.tile {
-                        self.rules.prepare_tile(q.rule, face, catalog, limits);
+                        self.rules
+                            .prepare_tile(q.rule, face, q.flags & 2 != 0, catalog, limits);
                     }
-                    catalog.prepare(q.points.map(|p| [p[3], p[4]]), 1, false, limits)
+                    catalog.prepare(q.points.map(|p| [p[3], p[4]]), 1, q.flags & 2 != 0, limits)
                 })
                 .collect();
-            // 下落实例按部件建 BLAS，混在同一部件内的单面几何由 any-hit 裁背。
-            if part.untinted && part.quads.iter().any(|q| q.flags & 3 == 3) {
-                part.falling_opacity = part.raw_opacity.clone();
-                for (q, coverage) in part.quads.iter().zip(&mut part.falling_opacity) {
-                    if q.flags & 3 == 3 {
-                        *coverage =
-                            catalog.prepare(q.points.map(|p| [p[3], p[4]]), 1, true, limits);
-                    }
-                }
-            }
         }
         self.rules.set_alpha_bounds(catalog);
         self.opacity_enabled = true;

@@ -17,7 +17,7 @@ final class LivingModels {
     private final IdentityHashMap<ModelPart, Integer> parts = new IdentityHashMap<>();
     private final Map<Identifier, Integer> skins = new HashMap<>();
     private final PoseStack poses = new PoseStack();
-    private int nextPart;
+
     LivingModels(TerrainPacket resources) throws java.io.IOException {
         resources.integer(0);
         var mc = Minecraft.getInstance();
@@ -26,44 +26,46 @@ final class LivingModels {
             dispatcher.renderers.values());
         renderers.addAll(dispatcher.playerRenderers.values());
         renderers.addAll(dispatcher.mannequinRenderers.values());
+        var geometrySlots = new HashMap<ByteBuffer, Integer>();
         for (var entry : renderers) if(entry instanceof LivingEntityRenderer<?,?,?> renderer){
                 for (var part : renderer.getModel().root().getAllParts())
-                    geometry(part, resources);
+                    geometry(part, resources, geometrySlots);
             if(renderer instanceof net.minecraft.client.renderer.entity.AgeableMobRenderer<?,?,?> ageable){
                 for (var part : ageable.adultModel.root().getAllParts())
-                    geometry(part, resources);
+                    geometry(part, resources, geometrySlots);
                 for (var part : ageable.babyModel.root().getAllParts())
-                    geometry(part, resources);
+                    geometry(part, resources, geometrySlots);
             }
             }
         var textures = mc.getResourceManager().listResources("textures/entity",
                                                              key -> key.getPath().endsWith(".png"));
+        var skinSlots = new HashMap<ByteBuffer, Integer>();
         for (var entry : textures.entrySet()) {
             try (var stream = entry.getValue().open(); var image = NativeImage.read(stream)) {
-                int slot = skins.size();
-                skins.put(entry.getKey(), slot);
+                int start = resources.size();
                 resources.integer(2);
-                resources.integer(slot);
+                resources.integer(skinSlots.size());
                 resources.integer(image.getWidth());
                 resources.integer(image.getHeight());
                 for (int pixel : image.getPixelsABGR())
                     resources.integer(pixel);
+                skins.put(entry.getKey(), resources.internRecord(start, skinSlots));
             }
         }
     }
-    private int geometry(ModelPart part, TerrainPacket resources) {
-        var known = parts.get(part);
-        if (known != null)
-            return known;
+    private void geometry(ModelPart part, TerrainPacket resources, Map<ByteBuffer, Integer> slots) {
+        if (parts.containsKey(part))
+            return;
         int count = 0;
         for (var cube : part.cubes)
             count += cube.polygons.length;
-        int id = count == 0 ? -1 : nextPart++;
-        parts.put(part, id);
-        if (count == 0)
-            return id;
+        if (count == 0) {
+            parts.put(part, -1);
+            return;
+        }
+        int start = resources.size();
         resources.integer(1);
-        resources.integer(id);
+        resources.integer(slots.size());
         resources.integer(count);
         for (var cube : part.cubes)
             for (var polygon : cube.polygons)
@@ -74,7 +76,7 @@ final class LivingModels {
                     resources.scalar(Float.isFinite(v.u()) ? v.u() : 0);
                     resources.scalar(Float.isFinite(v.v()) ? v.v() : 0);
                 }
-        return id;
+        parts.put(part, resources.internRecord(start, slots));
     }
     private void visit(ModelPart part, int texture, int tint, DynamicCapture frame) {
         if (!part.visible)

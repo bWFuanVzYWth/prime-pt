@@ -60,6 +60,35 @@ public final class ClientSession {
                 }
             });
     }
+    private static final Path BUILD_CONFIG =
+        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-build-budget.txt");
+    private static final int MAX_BUILDS = 64;
+    private static int loadBuildBudget() {
+        try {
+            if (Files.isRegularFile(BUILD_CONFIG))
+                return Math.clamp(Integer.parseInt(Files.readString(BUILD_CONFIG).trim()), 0,
+                                  MAX_BUILDS);
+        } catch (IOException | NumberFormatException error) {
+            LOG.warn("Cannot read build budget", error);
+        }
+        return 8;
+    }
+
+    // 一个 virtual section 约含 4×4×4 个 Minecraft section。
+    public static final OptionInstance<Integer> BUILD_BUDGET = new OptionInstance<>(
+        "Prime Build Budget",
+        OptionInstance.cachedConstantTooltip(
+            Component.literal("Virtual sections per frame. One virtual section spans about 4 × 4 "
+                              + "× 4 Minecraft sections.")),
+        (caption, value)
+            -> caption.copy().append(": " + value),
+        new OptionInstance.IntRange(0, MAX_BUILDS), loadBuildBudget(), value -> {
+            try {
+                Files.writeString(BUILD_CONFIG, value.toString());
+            } catch (IOException error) {
+                LOG.warn("Cannot save build budget", error);
+            }
+        });
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
@@ -102,8 +131,8 @@ public final class ClientSession {
                 batch = new TerrainBatch();
             }
             // 先提交烘焙方块目录，再一次性安装实例模板。成功后才允许新一代进入提取。
-            batch.update(mc, gpu, mc.player.blockPosition());
-            var resources = new TerrainPacket();
+            batch.update(mc, gpu, mc.player.blockPosition(), 0);
+            var resources = new TerrainPacket(true);
             var next = new DynamicCapture(mc, resources);
             gpu.models(resources.bytes());
             dynamic = next;
@@ -163,16 +192,22 @@ public final class ClientSession {
             previous.close();
     }
 
-    /** 下一次提交前重新编译变化的地形。 */
-    public static synchronized void invalidate(int x, int y, int z) {
-        if (gpu != null)
-            gpu.dirty(x, y, z, 0);
+    /** 允许触发静态地形更新的世界事件。方块使用世界坐标，列事件使用区块 X/Z。 */
+    public enum TerrainEvent {
+        BLOCK_CHANGED(0),
+        COLUMN_LOADED(1),
+        COLUMN_REMOVED(2),
+        BIOMES_CHANGED(3);
+        final int wireId;
+        TerrainEvent(int wireId) {
+            this.wireId = wireId;
+        }
     }
 
-    /** 区块数据、邻域或生物群系变化后重新捕获受影响的列。 */
-    public static synchronized void columnChanged(int x, int z, boolean available) {
+    /** 一个已生效的世界事件只跨一次 FFM 边界，脏槽由持有覆盖的原生会话合并。 */
+    public static synchronized void terrainChanged(TerrainEvent event, int x, int y, int z) {
         if (gpu != null)
-            gpu.dirty(x, 0, z, available ? 1 : 2);
+            gpu.terrainChanged(x, y, z, event);
     }
 
     private static long atlas(net.minecraft.resources.Identifier id) {
@@ -191,7 +226,8 @@ public final class ClientSession {
         if (mc.level == null || mc.player == null)
             return;
         try {
-            batch.update(mc, gpu, mc.player.blockPosition());
+            var player = mc.player.blockPosition();
+            int settings = batch.update(mc, gpu, player, BUILD_BUDGET.get());
 
             var color = (VulkanGpuTexture)target.getColorTexture();
             var depth = (VulkanGpuTexture)target.getDepthTexture();
@@ -227,7 +263,9 @@ public final class ClientSession {
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_ITEMS),
-                dynamic.bytes(), target.width, target.height);
+                gpu.physical ? VanillaMaterials.ticks(mc) : 0L, dynamic.bytes(), target.width,
+                target.height, player, settings, mc.level.getMinSectionY(),
+                mc.level.getMaxSectionY());
             var connection = mc.getConnection();
             if (drawn && connection != null && mc.level.hasChunkAt(state.blockPos)) {
                 var ready = connection.getPlayerCompiledSectionCallback();

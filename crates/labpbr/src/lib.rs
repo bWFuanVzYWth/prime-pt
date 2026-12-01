@@ -1,10 +1,11 @@
 //! 将 LabPBR 的法线／镜面纹理编译为 RGBA8 的 MERS 和辅助图。输入为未做 sRGB 变换的原始数据字节。
 mod encoding;
-pub use encoding::{DEFAULT_AUX, Decoder};
+pub use encoding::Decoder;
 use encoding::{
     encode, encode_ior, lab_f0, lab_ior, lab_ior_byte, lab_mers, srgb_decode, srgb_encode,
     standard_f0, unit,
 };
+pub use mers::{DEFAULT_AUX, Level, Material, Plane, blend_mers};
 
 /// 借用单张紧密排列的 RGBA8 源图，行序与 Minecraft 贴图相同。
 #[derive(Clone, Copy)]
@@ -35,28 +36,6 @@ struct Layout {
     extent: [u32; 2],
     grid: [u32; 2],
     levels: usize,
-}
-/// 一个 mip 的整张帧表，行优先 RGBA8。
-pub struct Level {
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Vec<u8>,
-}
-/// 各 mip 使用相同的帧编号；完全重复的动画只保存一帧。
-pub struct Plane {
-    images: Vec<Level>,
-    columns: u32,
-    frames: u32,
-}
-/// 解码好的材质。MERS 依次为金属、发光、粗糙和薄层散射；辅助图为法线 XY、分布宽度与 IOR。
-pub struct Material {
-    pub mers: Option<Plane>,
-    pub auxiliary: Option<Plane>,
-    pub color: Option<Plane>,
-    pub emission_maximum: Option<f32>,
-    pub subsurface: bool,
-    pub has_normal: bool,
-    pub constant_ior: Option<u8>,
 }
 struct Source<'a> {
     image: Image<'a>,
@@ -273,11 +252,7 @@ impl Decoder {
                     }
                 })
                 .collect();
-            Plane {
-                images,
-                columns: grid[0],
-                frames: grid[0] * grid[1],
-            }
+            Plane::new(images, grid[0], grid[0] * grid[1]).expect("validated color levels")
         });
         Ok(Material {
             mers,
@@ -327,42 +302,7 @@ fn compile(
             pixels,
         });
     }
-    Plane {
-        images,
-        columns,
-        frames,
-    }
-}
-
-impl Plane {
-    /// 各 mip 的紧密 RGBA8 帧表，从 mip 0 开始。
-    pub fn levels(&self) -> &[Level] {
-        &self.images
-    }
-    /// 返回帧表列数与有效帧数。
-    pub fn layout(&self) -> [u32; 2] {
-        [self.columns, self.frames]
-    }
-
-    /// 获取指定 mip 的单个纹素。静态平面与较短的材质动画复用最后一帧。
-    pub fn texel(&self, mip: usize, frame: u32, x: u32, y: u32) -> Option<[u8; 4]> {
-        let l = self.images.get(mip)?;
-        let w = l.width / self.columns;
-        let h = l.height / self.frames.div_ceil(self.columns);
-        if x >= w || y >= h {
-            return None;
-        }
-        let f = frame.min(self.frames - 1);
-        let i = ((f / self.columns * h + y) * l.width + f % self.columns * w + x) as usize * 4;
-        Some(l.pixels[i..i + 4].try_into().unwrap())
-    }
-}
-/// 按宿主千分位动画进度插值已经解码的连续 MERS 通道。
-pub fn blend_mers(a: [u8; 4], b: [u8; 4], progress: u16) -> [u8; 4] {
-    let t = u32::from(progress.min(1000));
-    std::array::from_fn(|i| {
-        ((u32::from(a[i]) * (1000 - t) + u32::from(b[i]) * t + 500) / 1000) as u8
-    })
+    Plane::new(images, columns, frames).expect("compiled material levels")
 }
 
 #[cfg(test)]

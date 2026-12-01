@@ -154,7 +154,12 @@ impl Publication {
         }
         Ok(())
     }
-    fn submit(&mut self, renderer: &mut LiveRenderer, static_count: usize) -> Result<()> {
+    fn submit(
+        &mut self,
+        renderer: &mut LiveRenderer,
+        static_count: usize,
+        prefix: Option<StaticPrefix>,
+    ) -> Result<()> {
         // 命中按 TLAS 槽位寻址。16 B 头后依次为粒子材质、8 B 对齐皮肤地址、部件乘色。
         let particles = u32::try_from(static_count + self.blocks.len())?;
         let bones = particles
@@ -182,13 +187,21 @@ impl Publication {
             affines: &self.bones,
         };
         let data = columns.concat();
-        if lit {
+        let emission = if lit {
             self.emission[..self.block_weights.len()].copy_from_slice(&self.block_weights);
-            renderer
-                .dispatch()?
-                .replace_dynamic_lit(transforms, &data, &self.emission)?;
+            self.emission.as_slice()
         } else {
-            renderer.dispatch()?.replace_dynamic(transforms, &data)?;
+            &[]
+        };
+        match prefix {
+            Some((templates, placements)) => {
+                renderer.dispatch()?.replace_translations_and_dynamic(
+                    templates, placements, transforms, &data, emission,
+                )?
+            }
+            None => renderer
+                .dispatch()?
+                .replace_dynamic_lit(transforms, &data, emission)?,
         }
         Ok(())
     }
@@ -202,8 +215,9 @@ impl Instances {
         origin: [i32; 3],
         static_count: usize,
         packet: &[u8],
+        prefix: Option<StaticPrefix>,
     ) -> Result<()> {
-        if !self.last_frame.is_empty() && self.last_frame == packet {
+        if prefix.is_none() && !self.last_frame.is_empty() && self.last_frame == packet {
             return Ok(());
         }
         let frame = Frame::read(packet, origin)?;
@@ -212,15 +226,25 @@ impl Instances {
             && frame.particles.is_empty()
             && frame.bones.is_empty()
         {
+            if let Some((templates, placements)) = prefix {
+                renderer
+                    .dispatch()?
+                    .replace_translations(templates, placements)?;
+            }
             return Ok(());
         }
         let mut output = Publication::default();
         output.blocks(&frame, self, catalog)?;
         output.particles(&frame)?;
         output.bones(&frame, self)?;
-        output.submit(renderer, static_count)?;
+        // 有些下落方块没有可见部件；实际动态流为空时只在需要撤下旧实例或更新前缀时发布。
+        let visible =
+            !(output.blocks.is_empty() && output.particles.is_empty() && output.bones.is_empty());
+        if visible || !self.last_frame.is_empty() || prefix.is_some() {
+            output.submit(renderer, static_count, prefix)?;
+        }
         self.last_frame.clear();
-        if !(output.blocks.is_empty() && output.particles.is_empty() && output.bones.is_empty()) {
+        if visible {
             self.last_frame.extend_from_slice(packet);
         }
         Ok(())

@@ -35,15 +35,29 @@ public struct Face {
     public uint quad;
     public uint flags;
     public bool fixedRect;
+    public uint first_quad;
+    public uint count;
+    public uint alpha_bounds;
     public uint *rectangle() {
         return words + 1 + 6 * quad;
     }
 };
 public func load_face(instance : uint, primitive : uint) -> Face {
-    let words = geometries[instance].words;
-    let quad = primitive >> 1;
+    var words = geometries[instance].words;
+    var quad = primitive >> 1;
+    uint first = 0;
+    if (words[0] == 0xffffffffu) {
+        let map = words[1];
+        let slot = map != 0 ? words[map + quad] : 0;
+        let desc = words + 4 + 4 * slot;
+        first = desc[1];
+        quad -= first;
+        words = words + desc[0];
+    }
     let fixedRect = (words[0] >> 31) != 0;
-    return {words, quad, fixedRect ? words[1 + 6 * quad] : words[1 + quad], fixedRect};
+    return {words,     quad,  fixedRect ? words[1 + 6 * quad] : words[1 + quad],
+            fixedRect, first, words[0] & 0x7fffffffu,
+            0};
 }
 
 // 固定帧头含粒子、骨骼、末尾、动态实例起点。静态面只需读帧头。
@@ -61,32 +75,55 @@ enum TextureSource : uint {
     Particle,
     Bone
 };
-// CPU 按当前 hit group 的解码方式填充这十个 Vulkan 特化常量。
+// 与 DecodeKey::constants 一致。无贴层使用独立哨兵，UV 能力掩码仅占低四位。
 [[vk::constant_id(0)]] const uint TEXTURE_SOURCE = uint(TextureSource.Block);
-[[vk::constant_id(1)]] const bool HAS_OVERLAY = false;
-[[vk::constant_id(2)]] const bool BASE_WEIGHTED = false;
-[[vk::constant_id(3)]] const bool BASE_MULTIPART = false;
-[[vk::constant_id(4)]] const bool BASE_RECTANGLE = false;
-[[vk::constant_id(5)]] const bool BASE_QUAD = false;
-[[vk::constant_id(6)]] const bool OVERLAY_WEIGHTED = false;
-[[vk::constant_id(7)]] const bool OVERLAY_MULTIPART = false;
-[[vk::constant_id(8)]] const bool OVERLAY_RECTANGLE = false;
-[[vk::constant_id(9)]] const bool OVERLAY_QUAD = false;
+[[vk::constant_id(1)]] const uint BASE_UV = 0;
+[[vk::constant_id(2)]] const uint OVERLAY_UV = 0xffffffffu;
+static const bool HAS_OVERLAY = OVERLAY_UV != 0xffffffffu;
+static const bool FIXED_RECT =
+    TEXTURE_SOURCE == uint(TextureSource.Tile) && !HAS_OVERLAY && BASE_UV == UV_RECTANGLE;
 
-static const bool FIXED_RECT = TEXTURE_SOURCE == uint(TextureSource.Tile) && !HAS_OVERLAY &&
-                               !BASE_WEIGHTED && !BASE_MULTIPART && BASE_RECTANGLE && !BASE_QUAD;
-
-// 当前 SBT 记录已经确定布局，无需先读几何头。load_face 用于按灯号查询其他几何。
-public func load_hit_face(uint instance, uint primitive) -> Face {
-    let words = geometries[instance].words;
+// 地形始终带段目录。普通动态模板以 quad 计数开头，使用同一入口解码。
+func hit_face<let coverage_only : bool>(uint instance, uint primitive, bool static_geometry)
+    -> Face {
+    var words = geometries[instance].words;
     let quad = primitive >> 1;
-    return {words, quad, FIXED_RECT ? words[1 + 6 * quad] : words[1 + quad], FIXED_RECT};
+    uint first = 0, count, coverage = 0;
+    bool uniform_flags = false;
+    if (static_geometry || TEXTURE_SOURCE == uint(TextureSource.Tile) || words[0] == 0xffffffffu) {
+        let desc = loadAligned<4>((uint4 *)(words + 4 + 4 * GeometryIndex()));
+        words = words + desc.x;
+        first = desc.y;
+        count = desc.w;
+        coverage = desc.z;
+        if (coverage_only) {
+            let mask = CUTOUT | TRANSLUCENT |
+                       (HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 0 : SINGLE_SIDED);
+            uniform_flags = ((coverage << 8) & mask) == 0;
+        }
+    } else {
+        count = words[0] & 0x7fffffffu;
+    }
+    uint flags;
+    [branch] if (uniform_flags) flags = coverage;
+    else flags = FIXED_RECT ? words[1 + 6 * quad] : words[1 + quad];
+    return {words, quad, flags, FIXED_RECT, first, count, coverage & 65535u};
 }
 
-func fixed_rect_texel(Face face, uint primitive, float2 bary) -> float4 {
+/// 用 GeometryIndex 定位命中属性，first_quad 用于恢复全局灯号和覆盖种子。
+public func load_hit_face(uint instance, uint primitive, bool static_geometry = false) -> Face {
+    return hit_face<false>(instance, primitive, static_geometry);
+}
+
+/// 只提供 alpha 判定需要的标志。命中同一段的正面候选可忽略单面位的变化。
+public func load_coverage_face(uint instance, uint primitive) -> Face {
+    return hit_face<true>(instance, primitive, false);
+}
+
+func fixed_rect_pixel(Face face, uint primitive, float2 bary) -> int2 {
     let r = face.rectangle();
     let tile = tile_position(uint2(r[2], r[3]), primitive, bary);
-    return blockAtlas.Load(int3(rectangle_texel(r[1], r[4], r[5], tile.uv), 0));
+    return rectangle_texel(r[1], r[4], r[5], tile.uv);
 }
 
 // 只在原版跨帧 alpha 界可决定本条射线时提前结束。留一格余量覆盖 UNORM 舍入。
@@ -98,13 +135,18 @@ public func stochastic_alpha(Face face, uint primitive, float2 bary, float u) ->
         return true;
     if (u >= (float(hi) + 1.) / 255.)
         return false;
-    return u < fixed_rect_texel(face, primitive, bary).a;
+    return u < blockAtlas.Load(int3(fixed_rect_pixel(face, primitive, bary), 0)).a;
 }
 
 public struct SurfaceSample {
     public float4 texel;
     // 贴层 tint 高字节保存资源灯级加一，零表示沿用该面的强度。
     public uint overlay_level;
+    public int2 pixel;
+    public uint atlas;
+    public bool on_overlay;
+    // 非固定合并面复用规则表内的字偏移，在当前命中内计算法线 UV 导数。
+    public uint uv_leaf;
 };
 
 struct DecodePolicy {
@@ -134,11 +176,12 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     static func decode_texel(value : float4) -> float4 {
         return float4(decode_rgb(value.rgb), value.a);
     }
-    static func sample_atlas(atlas : Texture2D<float4>, uv : float2) -> float4 {
+    static func sample_atlas(atlas : Texture2D<float4>, uv : float2, tint : float4, source : uint)
+        -> SurfaceSample {
         uint w, h;
         atlas.GetDimensions(w, h);
         let pixel = clamp(int2(uv * float2(w, h)), 0, int2(w, h) - 1);
-        return decode_texel(atlas.Load(int3(pixel, 0)));
+        return {decode_texel(atlas.Load(int3(pixel, 0))) * tint, 0, pixel, source};
     }
 
     static func tint_rgb(packed : uint) -> float3 {
@@ -149,19 +192,37 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         return float4(tint_rgb(packed), (packed >> 24) / 255.);
     }
 
+    static func sample_fixed_rectangle(Face face, uint primitive, float2 bary) -> SurfaceSample {
+        let pixel = fixed_rect_pixel(face, primitive, bary);
+        let texel = decode_texel(blockAtlas.Load(int3(pixel, 0)));
+        return {texel * float4(tint_rgb(face.flags), 1.), 0, pixel, 0};
+    }
+
     static func sample_tile(face : Face, rect : uint *, rules : uint *, primitive : uint,
                             bary : float2, policy : DecodePolicy) -> SurfaceSample {
         let tile = locate_tile(rect, primitive, bary);
-        var rule = rules + rect[0];
+        var root = rect[0];
         if (policy.overlay) {
-            let pixel = tile_texel(rule + 2, rect, tile, policy.overlay_rules);
+            let leaf = select_uv(rules, root + 2, rect, tile.cell, policy.overlay_rules);
+            let pixel = leaf_texel(rules + leaf, tile, policy.overlay_rules);
             let top = blockAtlas.Load(int3(pixel, 0));
             if (top.a >= CUTOUT_ALPHA)
-                return {decode_texel(top) * float4(tint_rgb(rule[1]), 1), rule[1] >> 24};
-            rule = rule + rule[0];
+                return {decode_texel(top) * float4(tint_rgb(rules[root + 1]), 1),
+                        rules[root + 1] >> 24,
+                        pixel,
+                        0,
+                        true,
+                        leaf};
+            root += rules[root];
         }
-        let pixel = tile_texel(rule, rect, tile, policy.base_rules);
-        return {decode_texel(blockAtlas.Load(int3(pixel, 0))) * float4(tint_rgb(face.flags), 1), 0};
+        let leaf = select_uv(rules, root, rect, tile.cell, policy.base_rules);
+        let pixel = leaf_texel(rules + leaf, tile, policy.base_rules);
+        return {decode_texel(blockAtlas.Load(int3(pixel, 0))) * float4(tint_rgb(face.flags), 1),
+                0,
+                pixel,
+                0,
+                false,
+                leaf};
     }
 
     static func quad_uv(uv : uint *, primitive : uint, bary : float2) -> float2 {
@@ -172,7 +233,7 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         return (1 - bary.x - bary.y) * a + bary.x * b + bary.y * c;
     }
 
-    static func particle_texel(index : uint, uv : float2, face_tint : float4) -> float4 {
+    static func particle_texel(index : uint, uv : float2, face_tint : float4) -> SurfaceSample {
         let base = 16 + 24 * index;
         let material = frameData.Load2(base);
         let rect = asfloat(frameData.Load4(base + 8));
@@ -180,11 +241,11 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         let tint = face_tint * tint_argb(material.y);
         switch (material.x) {
         case 1:
-            return sample_atlas(particleAtlas, coord) * tint;
+            return sample_atlas(particleAtlas, coord, tint, 1);
         case 2:
-            return sample_atlas(itemAtlas, coord) * tint;
+            return sample_atlas(itemAtlas, coord, tint, 2);
         default:
-            return sample_atlas(blockAtlas, coord) * tint;
+            return sample_atlas(blockAtlas, coord, tint, 0);
         }
     }
 
@@ -201,7 +262,7 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
 
     static func sample(face : Face, instance : uint, primitive : uint, bary : float2,
                        policy : DecodePolicy) -> SurfaceSample {
-        let count = face.words[0];
+        let count = face.count;
         let records = face.words + 1 + count;
         let uv = records + 8 * face.quad;
         if (policy.source == TextureSource.Tile)
@@ -212,23 +273,52 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         let tint = float4(tint_rgb(face.flags), 1);
         // 动态帧头按粒子起点、骨骼起点、骨骼终点排列。其余实例采样方块图集。
         if (policy.source == TextureSource.Particle)
-            return {particle_texel(instance - frameData.Load(0), coord, tint), 0};
+            return particle_texel(instance - frameData.Load(0), coord, tint);
         if (policy.source == TextureSource.Bone) {
             let ranges = frameData.Load3(0);
-            return {bone_texel(instance - ranges.y, ranges, coord, tint), 0};
+            return {bone_texel(instance - ranges.y, ranges, coord, tint), 0, int2(0), 3};
         }
-        return {sample_atlas(blockAtlas, coord) * tint, 0};
+        return sample_atlas(blockAtlas, coord, tint, 0);
     }
 
+    // 仅在命中带法线图的原版纹素时查询。返回当前三角形两条边对应的 UV 差。
+    public static func normal_uv_edges(Face face, uint primitive, float2 bary, SurfaceSample hit,
+                                       out float2 ab, out float2 ac) {
+        if (TEXTURE_SOURCE != uint(TextureSource.Tile)) {
+            let uv = face.words + 1 + face.count + 8 * face.quad;
+            let middle = 2 + 2 * (primitive & 1);
+            let a = asfloat(loadAligned<4>((uint2 *)uv));
+            ab = asfloat(loadAligned<4>((uint2 *)(uv + middle))) - a;
+            ac = asfloat(loadAligned<4>((uint2 *)(uv + middle + 2))) - a;
+            return;
+        }
+        float2 du, dv;
+        uint2 extent;
+        if (face.fixedRect) {
+            let r = face.rectangle();
+            extent = uint2(r[2], r[3]);
+            mapping_axes(r[1], r + 4, tile_position(extent, primitive, bary), du, dv,
+                         UvRules(false, false, true, false));
+        } else {
+            let rect = face.words + 1 + face.count + 8 * face.quad;
+            let tile = locate_tile(rect, primitive, bary);
+            extent = uint2(rect[1], rect[2]);
+            let shape = UvRules.from_mask(HAS_OVERLAY && hit.on_overlay ? OVERLAY_UV : BASE_UV);
+            let leaf = face.words + 1 + (9 + attribute_words) * face.count + hit.uv_leaf;
+            mapping_axes(leaf[1], leaf + 2, tile, du, dv, shape);
+        }
+        du *= extent.x;
+        dv *= extent.y;
+        ab = (primitive & 1) == 0 ? du : du + dv;
+        ac = (primitive & 1) == 0 ? du + dv : dv;
+    }
     /// 按当前 hit group 的特化常量解码纹理和乘色。
     public static func decode(face : Face, instance : uint, primitive : uint, bary : float2)
         -> SurfaceSample {
         if (FIXED_RECT)
-            return {decode_texel(fixed_rect_texel(face, primitive, bary)) *
-                        float4(tint_rgb(face.flags), 1.),
-                    0};
-        let base = UvRules(BASE_WEIGHTED, BASE_MULTIPART, BASE_RECTANGLE, BASE_QUAD);
-        let top = UvRules(OVERLAY_WEIGHTED, OVERLAY_MULTIPART, OVERLAY_RECTANGLE, OVERLAY_QUAD);
+            return sample_fixed_rectangle(face, primitive, bary);
+        let base = UvRules.from_mask(BASE_UV);
+        let top = UvRules.from_mask(OVERLAY_UV);
         return sample(face, instance, primitive, bary,
                       DecodePolicy(TextureSource(TEXTURE_SOURCE), HAS_OVERLAY, base, top));
     }
@@ -236,9 +326,7 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     public static func sample_dynamic(face : Face, instance : uint, primitive : uint, bary : float2)
         -> SurfaceSample {
         if (face.fixedRect)
-            return {decode_texel(fixed_rect_texel(face, primitive, bary)) *
-                        float4(tint_rgb(face.flags), 1.),
-                    0};
+            return sample_fixed_rectangle(face, primitive, bary);
         let policy = DecodePolicy(texture_source(face, instance), (face.flags & OVERLAY) != 0,
                                   ALL_UV_RULES, ALL_UV_RULES);
         return sample(face, instance, primitive, bary, policy);
@@ -263,15 +351,29 @@ public func classify_candidate(flags : uint, alpha_layers : uint) -> Candidate {
     return (flags & alpha_layers) == 0 ? Candidate.Accept : Candidate.SampleAlpha;
 }
 
+// 两侧各留一个量化单位，与随机覆盖的保守区间一致。
+public func cutout_covered<let attribute_words : uint>(Face face, uint instance, uint primitive,
+                                                       float2 bary) -> bool {
+    if (face.fixedRect) {
+        if ((face.alpha_bounds & 255u) > 128u)
+            return true;
+        if ((face.alpha_bounds >> 8) > 128u)
+            return false;
+    }
+    return Surface<false, attribute_words>.decode(face, instance, primitive, bary).texel.a >=
+           CUTOUT_ALPHA;
+}
+
 public func covered<let attribute_words : uint>(attr : BuiltInTriangleIntersectionAttributes,
                                                 alpha_layers : uint) -> bool {
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
-    let face = load_hit_face(instance, primitive);
+    let face = load_coverage_face(instance, primitive);
     let candidate = classify_candidate(face.flags, alpha_layers);
     if (candidate != Candidate.SampleAlpha)
         return candidate == Candidate.Accept;
-    let alpha =
-        Surface<false, attribute_words>.decode(face, instance, primitive, attr.barycentrics).texel.a;
-    return (face.flags & CUTOUT) != 0 ? alpha >= CUTOUT_ALPHA : alpha > 0;
+    if ((face.flags & CUTOUT) != 0)
+        return cutout_covered<attribute_words>(face, instance, primitive, attr.barycentrics);
+    return Surface<false, attribute_words>.decode(face, instance, primitive, attr.barycentrics)
+               .texel.a > 0.;
 }

@@ -1,6 +1,3 @@
-/// 平坦法线、零分布宽度、IOR 1.5 的缺省辅助纹素。
-pub const DEFAULT_AUX: [u8; 4] = [128, 128, 0, 85];
-
 pub(crate) fn encode(value: f64) -> u8 {
     (value * 255.).round().clamp(0., 255.) as u8
 }
@@ -40,20 +37,21 @@ pub(crate) fn lab_ior_byte(source: u8) -> u8 {
     encode_ior(lab_ior(source))
 }
 pub(crate) fn lab_mers(pixel: [u8; 4]) -> [f64; 4] {
-    [
-        if (230..=237).contains(&pixel[1]) || pixel[1] == 255 {
+    mers::Mers {
+        metalness: if (230..=237).contains(&pixel[1]) || pixel[1] == 255 {
             1.
         } else {
             0.
         },
-        if pixel[3] == 255 {
+        emission: if pixel[3] == 255 {
             0.
         } else {
             f64::from(pixel[3]) / 254.
         },
-        f64::from(255 - pixel[0]) / 255.,
-        f64::from(pixel[2].saturating_sub(65)) / 190.,
-    ]
+        roughness: f64::from(255 - pixel[0]) / 255.,
+        subsurface: f64::from(pixel[2].saturating_sub(65)) / 190.,
+    }
+    .channels()
 }
 pub(crate) fn srgb_decode(value: f64) -> f64 {
     if value <= 0.04045 {

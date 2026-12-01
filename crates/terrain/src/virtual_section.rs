@@ -21,6 +21,17 @@ impl Default for VirtualSection {
     }
 }
 impl VirtualSection {
+    /// 在同一资源代内比较本次捕获的槽；未捕获的槽继续使用已发布版本。
+    pub fn matches_previous(&self, previous: &Self) -> bool {
+        self.sections
+            .iter()
+            .zip(&previous.sections)
+            .all(|(next, old)| match (next, old) {
+                (Section::Unavailable, _) | (Section::Empty, Section::Empty) => true,
+                (Section::Geometry(a), Section::Geometry(b)) => a.as_ref() == b.as_ref(),
+                _ => false,
+            })
+    }
     pub(crate) fn replace(&mut self, slot: usize, mesh: Mesh) {
         self.sections[slot] = if mesh.positions.is_empty() && mesh.cells.is_empty() {
             Section::Empty
@@ -117,6 +128,37 @@ impl VirtualSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_compares_only_captured_slots_and_preserves_packed_uv_bits() {
+        fn mesh(uv: u32, emission: u8) -> Mesh {
+            let mut m = Mesh::default();
+            m.quad(
+                &[[0., 0., 0., f32::from_bits(uv), 0.]; 4],
+                [0.; 3],
+                1,
+                0,
+                emission,
+            );
+            m
+        }
+        let packed = 0x7fc0_1234;
+        let mut published = VirtualSection::default();
+        published.replace(0, mesh(packed, 0));
+        published.replace(62, Mesh::default());
+        published.replace(63, mesh(packed, 7));
+        let mut capture = VirtualSection::default();
+        capture.replace(62, Mesh::default());
+        capture.replace(63, mesh(packed, 7));
+        assert!(capture.matches_previous(&published));
+        capture.replace(63, mesh(packed ^ 1, 7));
+        assert!(!capture.matches_previous(&published));
+        capture.replace(63, mesh(packed, 6));
+        assert!(!capture.matches_previous(&published));
+        capture.replace(63, Mesh::default());
+        assert!(!capture.matches_previous(&published));
+    }
+
     #[test]
     fn partial_refresh_preserves_other_meshes_and_published_version() {
         let catalog = super::super::Terrain::default();

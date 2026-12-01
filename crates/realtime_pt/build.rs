@@ -2,6 +2,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     mc_rt_surface::compile_program(
         "shaders/path_trace.slang",
         &[
+            (mers::SHADER_DIR, "mers"),
+            (laser_engine::openpbr::SHADER_DIR, "api"),
             (laser_engine::color::SHADER_DIR, "color"),
             (laser_engine::light_tree::SHADER_DIR, "light_tree"),
             (laser_engine::pt::SHADER_DIR, "pt"),

@@ -27,14 +27,32 @@ impl Instances {
 
         let mut next = Instances::default();
         let emits = catalog.emitting_parts();
+        // 目录构建结束即释放索引。实例仍按原部件编号直接寻址。
+        let mut templates = std::collections::HashMap::new();
+        let mut key = Vec::new();
         for id in catalog.untinted_part_ids() {
             next.blocks.resize(id as usize + 1, u32::MAX);
             next.block_face_gain.resize(id as usize + 1, 0.);
-            let (slot, gain) = block_template(&mut builder, mode, catalog, id, emits[id as usize])?;
-            builder.set_hit_record(slot, block)?;
+            let emitting = emits[id as usize];
+            key.clear();
+            key.push(u32::from(emitting));
+            for (points, flags, indices, level) in catalog.untinted_quads(id)? {
+                key.extend_from_slice(bytemuck::cast_slice::<_, u32>(points));
+                key.extend([flags, indices[0], indices[1], u32::from(level)]);
+            }
+            let (slot, gain) = match templates.get(&key) {
+                Some(&known) => known,
+                None => {
+                    let entry = block_template(&mut builder, mode, catalog, id, emitting)?;
+                    builder.set_hit_record(entry.0, block)?;
+                    templates.insert(std::mem::take(&mut key), entry);
+                    entry
+                }
+            };
             next.blocks[id as usize] = slot;
             next.block_face_gain[id as usize] = gain;
         }
+        drop(templates);
         next.bone_base = builder.next_slot()?;
         let mut bone_count = 0usize;
         while !bytes.is_empty() {
@@ -95,7 +113,7 @@ impl Instances {
                 _ => return Err("invalid model resource".into()),
             }
         }
-        builder.install()?;
+        builder.install_preserving_static()?;
         *self = next;
         Ok(())
     }

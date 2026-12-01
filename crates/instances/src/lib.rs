@@ -5,6 +5,8 @@ use prime_renderer::{LiveRenderer, Result};
 use terrain::Terrain;
 mod frame;
 mod models;
+/// 本轮准备发布的静态几何与平移实例，生命周期截止于同步发布返回。
+pub type StaticPrefix<'a> = (&'a [&'a prime_renderer::RayGeometry], &'a [Translation]);
 /// 一个渲染会话独占模板和皮肤。静态覆盖变化后须重新提交相对于新原点的动态实例。
 #[derive(Default)]
 pub struct Instances {

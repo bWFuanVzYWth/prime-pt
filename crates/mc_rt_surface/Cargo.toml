@@ -7,4 +7,9 @@ edition.workspace = true
 build = ["dep:laser_engine"]
 
 [dependencies]
+mers = { path = "../mers" }
 laser_engine = { workspace = true, features = ["shader-build"], optional = true }
+
+[[test]]
+name = "labpbr_surface"
+required-features = ["build"]

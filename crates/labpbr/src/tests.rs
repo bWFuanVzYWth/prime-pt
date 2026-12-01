@@ -86,7 +86,7 @@ fn mips_filter_decoded_normals_and_ignore_ao_height() {
     };
     let (a, b) = (make(&a), make(&b));
     for i in 0..2 {
-        assert_eq!(a.images[i].pixels, b.images[i].pixels);
+        assert_eq!(a.levels()[i].pixels, b.levels()[i].pixels);
     }
     let f = a.texel(1, 0, 0, 0).unwrap();
     assert_eq!(f[0], 128);

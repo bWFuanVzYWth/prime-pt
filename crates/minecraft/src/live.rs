@@ -1,6 +1,5 @@
 //! Minecraft FFM 入口。ClientSession 串行化所有调用，设备相关调用限于渲染线程。
 use prime_pt::{App, BorrowedDevice, CameraSnapshot};
-use std::time::{Duration, Instant};
 fn status(result: prime_pt::Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
@@ -51,6 +50,14 @@ pub unsafe extern "C" fn prime_device(
     }
 }
 
+/// 接收当前两张宿主图集里原版材质对应的矩形。
+/// # Safety
+/// app 独占，packet 在调用期间可读 bytes 字节。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_presets(app: *mut App, packet: *const u8, bytes: u32) -> i32 {
+    status(unsafe { (*app).presets(std::slice::from_raw_parts(packet, bytes as usize)) })
+}
+
 /// 暂存一次资源换代的 sprite 覆盖率数据。
 /// # Safety
 /// 渲染线程独占 app；packet 在同步调用期间可读 bytes 字节。
@@ -74,10 +81,16 @@ pub unsafe extern "C" fn prime_opacity(
 /// # Safety
 /// app 有效，且宿主已串行化与会话的所有访问。
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn prime_dirty(app: *mut App, x: i32, y: i32, z: i32, column: i32) {
-    unsafe {
-        (*app).invalidate([x, y, z], column != 0, column == 1);
-    }
+pub unsafe extern "C" fn prime_terrain_event(app: *mut App, x: i32, y: i32, z: i32, kind: i32) {
+    use prime_pt::TerrainEvent;
+    let event = match kind {
+        0 => TerrainEvent::BlockChanged,
+        1 => TerrainEvent::ColumnLoaded,
+        2 => TerrainEvent::ColumnRemoved,
+        3 => TerrainEvent::BiomesChanged,
+        _ => return,
+    };
+    unsafe { (*app).terrain_event([x, y, z], event) }
 }
 
 /// 按宿主剩余的纳秒数推进规划，返回待捕获的对齐原点和掩码，同时提交已经就绪的覆盖变化。
@@ -93,18 +106,24 @@ pub unsafe extern "C" fn prime_plan(
     reload: i32,
     min_y: i32,
     max_y: i32,
-    remaining_ns: i64,
+    allow_build: i32,
     origin: *mut [i32; 3],
     mask: *mut u64,
 ) -> i32 {
-    let deadline = Instant::now() + Duration::from_nanos(remaining_ns.max(0) as u64);
     status(
-        unsafe { (*app).plan([x, y, z], settings, reload != 0, [min_y, max_y], deadline) }.map(
-            |(coord, dirty)| unsafe {
-                origin.write(coord);
-                mask.write(dirty);
-            },
-        ),
+        unsafe {
+            (*app).plan(
+                [x, y, z],
+                settings,
+                reload != 0,
+                [min_y, max_y],
+                allow_build != 0,
+            )
+        }
+        .map(|(coord, dirty)| unsafe {
+            origin.write(coord);
+            mask.write(dirty);
+        }),
     )
 }
 
@@ -136,10 +155,17 @@ pub unsafe extern "C" fn prime_frame(
     atlas: u64,
     particles: u64,
     items: u64,
+    ticks: u64,
     features: *const u8,
     bytes: u32,
     width: u32,
     height: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    settings: i32,
+    min_y: i32,
+    max_y: i32,
 ) -> i32 {
     match unsafe {
         (*app).frame(
@@ -147,9 +173,13 @@ pub unsafe extern "C" fn prime_frame(
             target,
             depth,
             [atlas, particles, items],
+            [ticks as u32, (ticks >> 32) as u32],
             std::slice::from_raw_parts(features, bytes as usize),
             width,
             height,
+            [x, y, z],
+            settings,
+            [min_y, max_y],
         )
     } {
         Ok(prime_pt::FrameStatus::Submitted) => 1,

@@ -10,7 +10,7 @@ import surface;
 
 namespace lighting {
 static const float FAR_DISTANCE = 1e6;
-static const uint SUN = 0xffffffffu;
+public static const uint SUN = 0xffffffffu;
 static const uint LIGHT_SELECT = 1, LIGHT_AREA = 4;
 
 // 太阳存单位方向；面光源存错开两端点后的连接线。t_max 为零表示无需发射阴影。
@@ -34,7 +34,7 @@ public func local_probability(bool sun_visible) -> float {
 }
 
 // 两个策略各取一个样本的 power heuristic。先缩放，以免远处或近掠射角 PDF 溢出。
-func power_weight(float pdf, float other) -> float {
+public func power_weight(float pdf, float other) -> float {
     if (pdf >= other) {
         let ratio = other / pdf;
         return rcp(1. + ratio * ratio);
@@ -43,11 +43,11 @@ func power_weight(float pdf, float other) -> float {
     return ratio * ratio / (1. + ratio * ratio);
 }
 
-public func emission_weight(pt::SurfacePoint hit, Face face, uint instance, float3 previous,
-                            float bsdf_over_local) -> float {
+public func emission_weight(pt::SurfacePoint hit, float area, uint quad, uint instance,
+                            float3 previous, float bsdf_over_local) -> float {
     if (bsdf_over_local <= 0.)
         return 1.;
-    let choice = light_tree::light_pmf(previous, instance, face.quad);
+    let choice = light_tree::light_pmf(previous, instance, quad);
     if (choice <= 0.)
         return 1.;
     let delta = previous - hit.position;
@@ -55,21 +55,22 @@ public func emission_weight(pt::SurfacePoint hit, Face face, uint instance, floa
     if (r2 <= 0.)
         return 1.;
     let cosine = abs(dot(hit.normal, delta * rsqrt(r2)));
-    let area = emitter::area_at_hit(face);
     return power_weight(bsdf_over_local * cosine * area, choice * r2);
 }
 
-public func sample(pt::SurfacePoint from, float3 normal, float3 sun, float local_p,
-                   sampling::CyclesPure rng, uint domain, bool sample_bsdf, out LightSample light)
-    -> float {
+public func sample(pt::SurfacePoint from, float3 sun, float local_p, sampling::CyclesPure rng,
+                   uint domain, out LightSample light, out float3 wi, out float3 origin) -> float {
     light = {};
+    wi = 0.;
+    origin = 0.;
     let u = rng.sample_1d(domain | LIGHT_SELECT);
     if (u >= local_p) {
-        let cosine = dot(normal, sun);
-        if (sun.y <= 0. || cosine <= 0.)
+        if (sun.y <= 0.)
             return 0.;
         light = {sun, FAR_DISTANCE, SUN};
-        return cosine / (1. - local_p);
+        wi = sun;
+        origin = pt::offset_origin(from, sun);
+        return 1. - local_p;
     }
     let selected = light_tree::select_light(from.position, u / local_p);
     if (selected.pmf <= 0.)
@@ -92,21 +93,19 @@ public func sample(pt::SurfacePoint from, float3 normal, float3 sun, float local
     let r2 = dot(delta, delta);
     if (r2 <= 0.)
         return 0.;
-    let wi = delta * rsqrt(r2);
-    let cosine = dot(normal, wi);
+    wi = delta * rsqrt(r2);
     let primitive = 2 * selected.quad + uint(!first);
     let facing = selected.winding * dot(target.normal, -wi);
     let projected =
         ((selected.userData & SINGLE_SIDED) != 0 ? facing : abs(facing)) * (0.5 * twice_area);
-    if (cosine <= 0. || projected <= 0.)
+    if (projected <= 0.)
         return 0.;
     let shadow = pt::connection_ray(from, target);
     if (!shadow.hasValue)
         return 0.;
     let ray = shadow.value;
     light = {ray.direction, ray.t_max, selected.instance, primitive, bary};
-    let density = (local_p * selected.pmf) * r2;
-    let weight = sample_bsdf ? power_weight(density, brdf::lambertian_pdf(cosine) * projected) : 1.;
-    return cosine * projected * weight / density;
+    origin = ray.origin;
+    return local_p * selected.pmf * r2 / projected;
 }
 } // namespace lighting

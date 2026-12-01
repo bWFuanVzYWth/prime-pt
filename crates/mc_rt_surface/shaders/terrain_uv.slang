@@ -20,17 +20,21 @@ public func locate_tile(rect : uint *, primitive : uint, bary : float2) -> Tile 
 
 // 规则由 terrain::rectangle 按先序编码，multipart 的每个子模型从同一个 nextLong 开始。
 static const uint FIXED_UV = 0, MULTIPART = 2;
+public static const uint UV_RECTANGLE = 4u;
 public struct UvRules {
     public bool weighted;
     public bool multipart;
     public bool rectangle;
     public bool quad;
+    public static func from_mask(uint mask) -> UvRules {
+        return {(mask & 1u) != 0, (mask & 2u) != 0, (mask & UV_RECTANGLE) != 0, (mask & 8u) != 0};
+    }
 };
 public static const UvRules ALL_UV_RULES = {true, true, true, true};
-func select_uv(rule : uint *, rect : uint *, cell : uint2, supported : UvRules) -> uint * {
-    var node = rule;
+public func select_uv(uint *rules, uint offset, uint *rect, uint2 cell, UvRules supported) -> uint {
+    var node = rules + offset;
     if ((!supported.weighted && !supported.multipart) || node[0] == FIXED_UV)
-        return node;
+        return offset;
     var pos = int3(rect[5], rect[6], rect[7]);
     pos[rect[3]] += int(cell.x);
     pos[rect[4]] += int(cell.y);
@@ -40,16 +44,17 @@ func select_uv(rule : uint *, rect : uint *, cell : uint2, supported : UvRules) 
             let hi = next_word(state);
             let lo = next_word(state);
             state = uint2(lo, hi - (lo >> 31)) ^ LCG_MULTIPLIER;
-            node = node + 1;
+            offset += 1;
         } else {
             let choice = next_bounded(state, node[1]);
             uint i = 2;
             while (choice >= node[i])
                 i += 2;
-            node = node + node[i + 1];
+            offset += node[i + 1];
         }
+        node = rules + offset;
     }
-    return node;
+    return offset;
 }
 
 // 轴向 sprite 的两个端点各占一个字。保留原三角形的插值方向，避免旋转后的边界舍入差异。
@@ -65,8 +70,7 @@ public func rectangle_texel(mapping : uint, first : uint, last : uint, uv : floa
 }
 
 // 非矩形或亚像素 UV 保留四个局部纹素坐标与采样边界。
-public func tile_texel(rule : uint *, rect : uint *, tile : Tile, supported : UvRules) -> int2 {
-    let node = select_uv(rule, rect, tile.cell, supported);
+public func leaf_texel(node : uint *, tile : Tile, supported : UvRules) -> int2 {
     let mapping = node[1];
     if (!supported.quad || (supported.rectangle && (mapping & 2) != 0))
         return rectangle_texel(mapping, node[2], node[3], tile.uv);
@@ -78,10 +82,34 @@ public func tile_texel(rule : uint *, rect : uint *, tile : Tile, supported : Uv
     let d = asfloat(uint2(node[12], node[13]));
     let f = tile.uv;
     float2 local;
-    if (node[1] == 0)
+    if (mapping == 0)
         local = f.x >= f.y ? a + (b - a) * f.x + (c - b) * f.y : a + (c - d) * f.x + (d - a) * f.y;
     else
         local = f.x + f.y <= 1 ? a + (b - a) * f.x + (d - a) * f.y
                                : c + (d - c) * (1 - f.x) + (b - c) * (1 - f.y);
     return clamp(origin + max(int2(floor(local)), 0), 0, last);
+}
+
+// 返回格内两个轴在纹理空间的导数，保留旋转、镜像和原三角形对角线。
+public func mapping_axes(uint mapping, uint *coords, Tile tile, out float2 du, out float2 dv,
+                         UvRules shape) {
+    if (!shape.quad || (shape.rectangle && (mapping & 2) != 0)) {
+        let span = float2(int2(coords[1] & 65535u, coords[1] >> 16) -
+                          int2(coords[0] & 65535u, coords[0] >> 16));
+        let swap = (mapping & 4) != 0;
+        du = swap ? float2(0, span.y) : float2(span.x, 0);
+        dv = swap ? float2(span.x, 0) : float2(0, span.y);
+        return;
+    }
+    let a = asfloat(uint2(coords[4], coords[5]));
+    let b = asfloat(uint2(coords[6], coords[7]));
+    let c = asfloat(uint2(coords[8], coords[9]));
+    let d = asfloat(uint2(coords[10], coords[11]));
+    if ((mapping & 1) == 0) {
+        du = tile.uv.x >= tile.uv.y ? b - a : c - d;
+        dv = tile.uv.x >= tile.uv.y ? c - b : d - a;
+    } else {
+        du = tile.uv.x + tile.uv.y <= 1 ? b - a : c - d;
+        dv = tile.uv.x + tile.uv.y <= 1 ? d - a : c - b;
+    }
 }

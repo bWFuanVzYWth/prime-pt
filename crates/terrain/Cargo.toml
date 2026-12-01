@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mers = { path = "../mers" }
 mc_rt_surface = { path = "../mc_rt_surface" }
 mc_opacity = { path = "../mc_opacity" }
 laser_engine.workspace = true

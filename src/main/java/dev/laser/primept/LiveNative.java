@@ -15,13 +15,15 @@ final class LiveNative implements AutoCloseable {
     final ByteBuffer camera;
     final ByteBuffer origin;
 
-    private final MethodHandle models, scene, frame, reset, dirty, plan, opacity;
+    private final MethodHandle models, scene, frame, reset, terrainEvent, plan, opacity, presets;
+    final boolean physical;
     final boolean omm;
     final boolean ser;
 
     LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
                boolean omm, boolean ser) throws Throwable {
         this.omm = omm;
+        this.physical = !vanillaRt;
         this.ser = ser;
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
         dll = Files.createTempFile("prime-pt-live-", ".dll");
@@ -34,16 +36,19 @@ final class LiveNative implements AutoCloseable {
                                              FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
                                                                    JAVA_LONG, JAVA_LONG, JAVA_INT,
                                                                    JAVA_INT, JAVA_INT, JAVA_INT));
+            presets =
+                linker.downcallHandle(library.findOrThrow("prime_presets"),
+                                      FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
             opacity = linker.downcallHandle(
                 library.findOrThrow("prime_opacity"),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
-            dirty = linker.downcallHandle(
-                library.findOrThrow("prime_dirty"),
+            terrainEvent = linker.downcallHandle(
+                library.findOrThrow("prime_terrain_event"),
                 FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
             plan = linker.downcallHandle(
                 library.findOrThrow("prime_plan"),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
-                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS, ADDRESS));
+                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
             scene =
                 linker.downcallHandle(library.findOrThrow("prime_sections"),
                                       FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -53,7 +58,9 @@ final class LiveNative implements AutoCloseable {
             frame = linker.downcallHandle(
                 library.findOrThrow("prime_frame"),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_LONG,
-                                      JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+                                      JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT,
+                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                                      JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
             camera = buffer(24 + 2 * 64 + 9 * 4);
@@ -78,21 +85,21 @@ final class LiveNative implements AutoCloseable {
         return arena.allocate(bytes, 8).asByteBuffer().order(java.nio.ByteOrder.nativeOrder());
     }
 
-    void dirty(int x, int y, int z, int kind) {
+    void terrainChanged(int x, int y, int z, ClientSession.TerrainEvent event) {
         try {
-            dirty.invokeExact(app, x, y, z, kind);
+            terrainEvent.invokeExact(app, x, y, z, event.wireId);
         } catch (Throwable error) {
             throw new IllegalStateException(error);
         }
     }
 
     long plan(net.minecraft.core.BlockPos pos, int settings, boolean reload, int minY, int maxY,
-              long deadline) throws Throwable {
+              boolean allowBuild) throws Throwable {
         var out = MemorySegment.ofBuffer(origin);
         var mask = out.asSlice(16);
-        long remaining = Math.max(0L, deadline - System.nanoTime());
-        int status = (int)plan.invokeExact(app, pos.getX(), pos.getY(), pos.getZ(), settings,
-                                           reload ? 1 : 0, minY, maxY, remaining, out, mask);
+        int status =
+            (int)plan.invokeExact(app, pos.getX(), pos.getY(), pos.getZ(), settings, reload ? 1 : 0,
+                                  minY, maxY, allowBuild ? 1 : 0, out, mask);
         if (status != 0)
             throw new IllegalStateException("Terrain planning failed");
         return origin.getLong(16);
@@ -110,24 +117,27 @@ final class LiveNative implements AutoCloseable {
         if (status != 0)
             throw new IllegalStateException("Cannot stage opacity sprites");
     }
+    void presets(ByteBuffer packet) throws Throwable {
+        transfer(presets, packet);
+    }
     void models(ByteBuffer packet) throws Throwable {
         transfer(models, packet);
     }
     private void transfer(MethodHandle receiver, ByteBuffer packet) throws Throwable {
-        try (var transfer = Arena.ofConfined()) {
-            var bytes = transfer.allocate(packet.remaining());
-            bytes.copyFrom(MemorySegment.ofBuffer(packet));
-            int status = (int)receiver.invokeExact(app, bytes, packet.remaining());
-            if (status != 0)
-                throw new IllegalStateException("Section publish failed");
-        }
+        int status =
+            (int)receiver.invokeExact(app, MemorySegment.ofBuffer(packet), packet.remaining());
+        if (status != 0)
+            throw new IllegalStateException("Resource publish failed");
     }
 
     boolean frame(ByteBuffer camera, long target, long depth, long atlas, long particles,
-                  long items, ByteBuffer features, int width, int height) throws Throwable {
+                  long items, long ticks, ByteBuffer features, int width, int height,
+                  net.minecraft.core.BlockPos player, int settings, int minY, int maxY)
+        throws Throwable {
         int status = (int)frame.invokeExact(
-            app, MemorySegment.ofBuffer(camera), target, depth, atlas, particles, items,
-            MemorySegment.ofBuffer(features), features.remaining(), width, height);
+            app, MemorySegment.ofBuffer(camera), target, depth, atlas, particles, items, ticks,
+            MemorySegment.ofBuffer(features), features.remaining(), width, height, player.getX(),
+            player.getY(), player.getZ(), settings, minY, maxY);
         if (status < 0)
             throw new IllegalStateException("First-hit dispatch failed");
         return status == 1;

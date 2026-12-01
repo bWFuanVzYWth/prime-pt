@@ -11,7 +11,19 @@ pub fn compile() -> shader_build::Result<()> {
 }
 /// 为指定渲染入口编译独立的四阶段管线，并跟踪导入的引擎模块。
 pub fn compile_program(source: &str, modules: &[(&str, &str)]) -> shader_build::Result<()> {
-    let out = shader_build::output_dir(modules)?;
+    let compiled: Vec<_> = modules
+        .iter()
+        .copied()
+        .filter(|(dir, name)| {
+            std::path::Path::new(dir)
+                .join(format!("{name}.slang-module"))
+                .exists()
+        })
+        .collect();
+    for module in modules.iter().filter(|module| !compiled.contains(module)) {
+        println!("cargo:rerun-if-changed={}", module.0);
+    }
+    let out = shader_build::output_dir(&compiled)?;
     let mut options = vec!["-I", SHADER_DIR, "-emit-spirv-directly"];
     for &(dir, _) in modules {
         options.extend(["-I", dir]);

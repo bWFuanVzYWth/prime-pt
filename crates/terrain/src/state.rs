@@ -11,6 +11,7 @@ pub(super) struct Block {
     pub model: Model,
     pub fixed_parts: Option<Vec<u32>>,
     pub leaves: bool,
+    pub thin: bool,
     pub seed_delta: [i32; 3],
     pub horizontal: f32,
     pub vertical: f32,
@@ -95,6 +96,84 @@ impl Block {
         });
         Ok(Self {
             emission,
+            thin: leaves
+                || matches!(
+                    name,
+                    "short_grass"
+                        | "tall_grass"
+                        | "fern"
+                        | "large_fern"
+                        | "seagrass"
+                        | "tall_seagrass"
+                        | "short_dry_grass"
+                        | "tall_dry_grass"
+                        | "dandelion"
+                        | "poppy"
+                        | "blue_orchid"
+                        | "allium"
+                        | "azure_bluet"
+                        | "red_tulip"
+                        | "orange_tulip"
+                        | "white_tulip"
+                        | "pink_tulip"
+                        | "oxeye_daisy"
+                        | "cornflower"
+                        | "lily_of_the_valley"
+                        | "wither_rose"
+                        | "sunflower"
+                        | "lilac"
+                        | "rose_bush"
+                        | "peony"
+                        | "torchflower"
+                        | "pitcher_plant"
+                        | "wildflowers"
+                        | "pink_petals"
+                        | "spore_blossom"
+                        | "flowering_azalea"
+                        | "azalea"
+                        | "wheat"
+                        | "carrots"
+                        | "potatoes"
+                        | "beetroots"
+                        | "nether_wart"
+                        | "torchflower_crop"
+                        | "pitcher_crop"
+                        | "melon_stem"
+                        | "attached_melon_stem"
+                        | "pumpkin_stem"
+                        | "attached_pumpkin_stem"
+                        | "sweet_berry_bush"
+                        | "sugar_cane"
+                        | "cocoa"
+                        | "kelp"
+                        | "kelp_plant"
+                        | "vine"
+                        | "cave_vines"
+                        | "cave_vines_plant"
+                        | "weeping_vines"
+                        | "weeping_vines_plant"
+                        | "twisting_vines"
+                        | "twisting_vines_plant"
+                        | "big_dripleaf"
+                        | "big_dripleaf_stem"
+                        | "small_dripleaf"
+                        | "lily_pad"
+                        | "hanging_roots"
+                        | "mangrove_propagule"
+                        | "pale_hanging_moss"
+                        | "bush"
+                        | "firefly_bush"
+                        | "dead_bush"
+                        | "leaf_litter"
+                        | "oak_sapling"
+                        | "spruce_sapling"
+                        | "birch_sapling"
+                        | "jungle_sapling"
+                        | "acacia_sapling"
+                        | "dark_oak_sapling"
+                        | "cherry_sapling"
+                        | "pale_oak_sapling"
+                ),
             grass_overlay: name == "grass_block",
             wire: name == "redstone_wire",
             force_cutout: matches!(

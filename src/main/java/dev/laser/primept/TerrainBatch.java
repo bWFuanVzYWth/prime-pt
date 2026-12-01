@@ -15,60 +15,47 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 final class TerrainBatch {
     private final ForkJoinPool workers =
         new ForkJoinPool(Runtime.getRuntime().availableProcessors());
-    private int width = 4;
-    private long previousEnd;
-    private long previousStart;
-    private long allowance = 1_200_000;
-    private boolean didWork;
-    private long waveCost = 1_000_000;
-
     void close() {
         workers.close();
     }
 
     private SectionSnapshot snapshot;
     private GpuTexture texture;
+    private GpuTexture itemTexture;
 
     private final TerrainPacket update = new TerrainPacket(true);
 
-    void update(Minecraft mc, LiveNative gpu, BlockPos player) throws Throwable {
-        long start = System.nanoTime();
-        long outside = previousEnd == 0 ? 2_000_000 : start - previousEnd;
-        // 当慢帧约占 4% 时收支平衡。重载或重建后的慢帧会迅速收紧后续几轮。
-        if (didWork) {
-            boolean late = start - previousStart > 8_000_000;
-            allowance = Math.clamp(allowance + (late ? -96_000 : 4_000), 250_000, 2_000_000);
-        }
-        previousStart = start;
-        didWork = false;
-        long budget = Math.clamp(5_000_000 - outside, 250_000, allowance);
-        long deadline = start + budget;
-        do {
-            if (!advance(mc, gpu, player, deadline))
-                break;
-            didWork = true;
-        } while (System.nanoTime() + waveCost < deadline);
-        previousEnd = System.nanoTime();
-    }
-
-    private boolean advance(Minecraft mc, LiveNative gpu, BlockPos player, long deadline)
-        throws Throwable {
-        long began = System.nanoTime();
-        long budget = Math.max(0L, deadline - began);
+    // 一个 virtual section 约为 4×4×4 个 Minecraft section；一次请求处理其中的全部脏槽。
+    int update(Minecraft mc, LiveNative gpu, BlockPos player, int budget) throws Throwable {
         var nextTexture =
             mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+        boolean reload =
+            snapshot == null || snapshot.models != mc.getModelManager().getBlockStateModelSet() ||
+            texture != nextTexture ||
+            (gpu.physical &&
+             itemTexture != VanillaMaterials.atlas(mc, TextureAtlas.LOCATION_ITEMS).getTexture());
         int radius = mc.options.biomeBlendRadius().get();
-        boolean reload = snapshot == null ||
-                         snapshot.models != mc.getModelManager().getBlockStateModelSet() ||
-                         texture != nextTexture;
         boolean leaves = mc.options.cutoutLeaves().get();
+        int settings =
+            (mc.options.getEffectiveRenderDistance() << 8) | (radius << 1) | (leaves ? 1 : 0);
+        if (reload)
+            advance(mc, gpu, player, settings, true);
+        for (int issued = 0; issued < budget; issued++) {
+            if (!advance(mc, gpu, player, settings, false))
+                break;
+        }
+        // 由 frame 将静态覆盖与这一帧的动态实例一起发布。
+        return settings;
+    }
+
+    private boolean advance(Minecraft mc, LiveNative gpu, BlockPos player, int settings,
+                            boolean reload) throws Throwable {
+        int radius = (settings & 0xff) >> 1;
+        boolean leaves = (settings & 1) != 0;
         var origin = gpu.origin;
-        long changes = gpu.plan(
-            player,
-            (mc.options.getEffectiveRenderDistance() << 8) | (radius << 1) | (leaves ? 1 : 0),
-            reload, mc.level.getMinSectionY(), mc.level.getMaxSectionY(), deadline);
+        long changes = gpu.plan(player, settings, reload, mc.level.getMinSectionY(),
+                                mc.level.getMaxSectionY(), !reload);
         if (changes == 0 && !reload) {
-            didWork |= System.nanoTime() - deadline >= 0;
             return false;
         }
         int x = origin.getInt(0), y = origin.getInt(4), z = origin.getInt(8);
@@ -85,7 +72,7 @@ final class TerrainBatch {
         update.clear();
         update.integer((int)missing);
         update.integer((int)(missing >>> 32));
-        int remainingAt = update.size();
+        // 捕获请求覆盖的全部槽，本次响应没有待续的 section。
         update.integer(0);
         update.integer(0);
         if (missing != 0)
@@ -93,7 +80,9 @@ final class TerrainBatch {
         long empty = 0;
         if (reload) {
             snapshot = new SectionSnapshot(mc);
-            texture = nextTexture;
+            if (gpu.physical)
+                itemTexture = VanillaMaterials.atlas(mc, TextureAtlas.LOCATION_ITEMS).getTexture();
+            texture = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
             update.integer(texture.getWidth(0));
             update.integer(texture.getHeight(0));
         } else
@@ -103,6 +92,8 @@ final class TerrainBatch {
         snapshot.newFaces.clear();
         if (reload) {
             snapshot.prepareCatalog();
+            if (gpu.physical)
+                VanillaMaterials.capture(mc, gpu);
             if (gpu.omm) {
                 var sprites = new TerrainPacket(true);
                 OpacitySprites.capture(mc, sprites);
@@ -113,7 +104,7 @@ final class TerrainBatch {
         int min = mc.level.getMinSectionY(), max = mc.level.getMaxSectionY();
         var biomes = mc.level.getBiomeManager();
         long selected = 0;
-        while (changes != 0 && jobs.size() < width) {
+        while (changes != 0) {
             int slot = Long.numberOfTrailingZeros(changes);
             changes &= changes - 1;
             int dx = slot & 3, dz = (slot >> 2) & 3, py = y + (slot >> 4);
@@ -135,8 +126,6 @@ final class TerrainBatch {
             for (var done : workers.invokeAll(jobs))
                 done.get();
         }
-        update.patch(remainingAt, (int)changes);
-        update.patch(remainingAt + 4, (int)(changes >>> 32));
         update.integer(snapshot.newStates.size());
         update.append(snapshot.newStates.bytes());
         update.integer(snapshot.newParts.size());
@@ -154,14 +143,6 @@ final class TerrainBatch {
             update.append(snapshot.slots[slot].packet.bytes());
         }
         gpu.sections(update.bytes());
-        long elapsed = System.nanoTime() - began;
-        if (!reload) {
-            waveCost = (waveCost + elapsed) / 2;
-            if (!jobs.isEmpty() && (elapsed > budget || jobs.size() == width)) {
-                width = Math.clamp(
-                    Math.round(jobs.size() * Math.clamp((double)budget / elapsed, 0.25, 2)), 1, 64);
-            }
-        }
         return true;
     }
 }

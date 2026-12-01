@@ -1,6 +1,6 @@
 use super::{
     Renderer, Result, empty_scene,
-    geometry::{OVERLAY, TILED, TRANSLUCENT},
+    geometry::{CUTOUT, OVERLAY, TILED, TRANSLUCENT},
 };
 use laser_engine::vulkan::{RayDispatch, RayFeatures, Translation};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -36,7 +36,7 @@ fn refresh_alpha_bounds(
     let (flags, rest) = region.attributes[1..].split_at_mut(n);
     let (uv, rules) = rest.split_at_mut(8 * n);
     for (&flags, record) in flags.iter().zip(uv.chunks_exact(8)) {
-        if flags & (TILED | OVERLAY | TRANSLUCENT) != TILED | TRANSLUCENT {
+        if flags & (TILED | OVERLAY) != TILED || flags & (CUTOUT | TRANSLUCENT) == 0 {
             continue;
         }
         // static_decode_keys 已验证所有被引用规则的长度和形状。
@@ -79,17 +79,36 @@ pub fn replay(
     output: &Path,
     requested: RayFeatures,
 ) -> Result<()> {
+    replay_with_presets(
+        mode, capture, width, validate, output, requested, None, [0; 2],
+    )
+}
+
+/// 使用同代图集目录和两个动画时钟回放带 MERS 的场景。
+pub fn replay_with_presets(
+    mode: Renderer,
+    capture: ReplayScene,
+    width: u32,
+    validate: bool,
+    output: &Path,
+    requested: RayFeatures,
+    atlas: Option<&mers::Atlas>,
+    ticks: [u32; 2],
+) -> Result<()> {
     if width == 0 || capture.extent.contains(&0) {
         return Err("empty replay extent".into());
     }
     let height = u32::try_from(
         u64::from(width) * u64::from(capture.extent[1]) / u64::from(capture.extent[0]),
     )?;
+    let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
-        keys.extend(super::static_decode_keys(
+        keys.extend(super::geometry::material_keys(
             region.positions.len(),
             &region.attributes,
+            key_atlas,
+            &region.emission,
         )?);
     }
     if keys.is_empty() {
@@ -119,12 +138,17 @@ pub fn replay(
             );
             let (program, any_hit) = mode.program(enabled);
             (
-                program.with_hit_constants(&constants).specialize_any_hit(),
+                program
+                    .with_hit_constants(&constants)
+                    .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
             )
         },
     )?;
     let [w, h] = capture.atlas_size;
+    if atlas.is_some_and(|a| a.block_size() != [w, h]) {
+        return Err("preset and color atlas sizes differ".into());
+    }
     dispatch.set_shared_atlas(w, h, &capture.atlas)?;
     let mut geometries = Vec::with_capacity(capture.regions.len());
     let mut placements = Vec::with_capacity(capture.regions.len());
@@ -154,7 +178,7 @@ pub fn replay(
                             f32::from_bits(words[2 * i + 1]),
                         ]
                     });
-                    let coverage = catalog.prepare(uv, 1, false, limits);
+                    let coverage = catalog.prepare(uv, 1, sided, limits);
                     if coverage.exact {
                         *flags &= !(1 << 24);
                     }
@@ -173,16 +197,17 @@ pub fn replay(
         super::upload_opacity(&mut dispatch, catalog.maps())?;
     }
     for (region, indices) in regions.into_iter().zip(region_indices) {
-        let groups = super::build_static_quads(
+        let geometry = super::geometry::build_static_quads_with_presets(
             mode,
             &mut dispatch,
             &keys,
+            atlas,
             region.positions,
             region.attributes,
             indices,
             region.emission,
         )?;
-        for geometry in groups {
+        if let Some(geometry) = geometry {
             placements.push(Translation {
                 template: geometries.len().try_into()?,
                 offset: region.offset,
@@ -191,12 +216,17 @@ pub fn replay(
         }
     }
     dispatch.replace_translations(&geometries.iter().collect::<Vec<_>>(), &placements)?;
-    let uniforms = mode.uniforms(
+    let mut uniforms = mode.uniforms(
         capture.camera,
         [0.5, 1., 0.8, 0.8, 0.6, 0.6],
         capture.sun,
         0,
     );
+    if let (Some(atlas), super::Uniforms::Path(p)) = (atlas, &mut uniforms) {
+        (p.materials, p.energy_lut) = super::upload_materials(&mut dispatch, atlas)?;
+        p.has_materials = 1;
+        p.atlas_ticks = ticks;
+    }
     dispatch.submit(uniforms.bytes())?;
     let pixels = dispatch.read_display()?;
     dispatch.close()?;

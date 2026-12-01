@@ -971,6 +971,7 @@ name = "labpbr"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "mers",
 ]
 
 [[package]]
@@ -1007,6 +1008,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "light_tree",
+ "pipeline_build",
  "scopeguard",
  "shader_build",
  "thiserror 2.0.21",
@@ -1103,6 +1105,7 @@ name = "mc_rt_surface"
 version = "0.1.0"
 dependencies = [
  "laser_engine",
+ "mers",
 ]
 
 [[package]]
@@ -1119,6 +1122,10 @@ checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "mers"
+version = "0.1.0"
 
 [[package]]
 name = "minecraft"
@@ -1651,6 +1658,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
+name = "pipeline_build"
+version = "0.1.0"
+dependencies = [
+ "ash",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1746,6 +1760,7 @@ dependencies = [
  "instances",
  "laser_engine",
  "mc_opacity",
+ "mers",
  "prime_renderer",
  "terrain",
 ]
@@ -1759,6 +1774,7 @@ dependencies = [
  "laser_engine",
  "mc_opacity",
  "mc_rt_surface",
+ "mers",
  "png",
  "realtime_pt",
  "vanilla_rt",
@@ -1871,6 +1887,7 @@ dependencies = [
  "bytemuck",
  "laser_engine",
  "mc_rt_surface",
+ "mers",
 ]
 
 [[package]]
@@ -2260,6 +2277,7 @@ dependencies = [
  "laser_engine",
  "mc_opacity",
  "mc_rt_surface",
+ "mers",
  "rayon",
 ]
 

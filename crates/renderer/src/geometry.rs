@@ -4,7 +4,7 @@ use laser_engine::vulkan::{LightQuad, RayDispatch, RayGeometry};
 use mc_rt_surface::DecodeKey;
 use std::collections::BTreeSet;
 
-const CUTOUT: u32 = 1 << 24;
+pub(super) const CUTOUT: u32 = 1 << 24;
 const SINGLE_SIDED: u32 = 1 << 25;
 pub(super) const TILED: u32 = 1 << 26;
 pub(super) const OVERLAY: u32 = 1 << 27;
@@ -49,6 +49,8 @@ fn visit_faces(
     n: usize,
     words: &[u32],
     cull_back: bool,
+    atlas: Option<&mers::Atlas>,
+    emission: &[f32],
     mut visit: impl FnMut(Face),
 ) -> Result<()> {
     if words.first() != Some(&u32::try_from(n)?) || words.len() < 1 + 9 * n {
@@ -58,8 +60,17 @@ fn visit_faces(
     let (records, rules) = records.split_at(8 * n);
     let mut last = None;
     for (index, (&flags, uv)) in flags.iter().zip(records.as_chunks::<8>().0).enumerate() {
-        let (key, rule_len) = if flags & TILED == 0 {
-            (DecodeKey::BLOCK, 0)
+        let (key, rule_len, mask, overlay_light) = if flags & TILED == 0 {
+            (
+                DecodeKey::BLOCK,
+                0,
+                atlas.map_or(0, |a| {
+                    a.quad_features(std::array::from_fn(|i| {
+                        [f32::from_bits(uv[2 * i]), f32::from_bits(uv[2 * i + 1])]
+                    }))
+                }),
+                false,
+            )
         } else {
             let address = uv[0] as usize;
             let overlay = flags & OVERLAY != 0;
@@ -68,13 +79,22 @@ fn visit_faces(
             {
                 decoded
             } else {
-                let decoded = rules
-                    .get(address..)
-                    .and_then(|rule| DecodeKey::read_tile(rule, overlay))
+                let rule = rules.get(address..).ok_or("invalid tiled surface offset")?;
+                let (key, len, mask) = DecodeKey::analyze_tile(rule, overlay, atlas)
                     .ok_or("invalid tiled surface UV rule")?;
+                let decoded = (key, len, mask, overlay && rule[1] >> 24 > 1);
                 last = Some(((address, overlay), decoded));
                 decoded
             }
+        };
+        let key = if atlas.is_some() {
+            key.with_material(
+                mask,
+                flags >> 29 == 7,
+                overlay_light || emission.get(index).is_some_and(|v| *v > 0.),
+            )
+        } else {
+            key
         };
         visit(Face {
             index,
@@ -88,8 +108,17 @@ fn visit_faces(
 
 /// 按实际 quad 引用的规则收集解码键。回放据此创建与生产相同的命中程序。
 pub fn static_decode_keys(n: usize, attributes: &[u32]) -> Result<Vec<DecodeKey>> {
+    material_keys(n, attributes, None, &[])
+}
+
+pub(super) fn material_keys(
+    n: usize,
+    attributes: &[u32],
+    atlas: Option<&mers::Atlas>,
+    emission: &[f32],
+) -> Result<Vec<DecodeKey>> {
     let mut keys = BTreeSet::new();
-    visit_faces(n, attributes, false, |face| {
+    visit_faces(n, attributes, false, atlas, emission, |face| {
         keys.insert(face.key);
     })?;
     Ok(keys.into_iter().collect())
@@ -102,41 +131,61 @@ struct Mesh {
     indices: Vec<u32>,
 }
 
-// 静态几何已按单面性拆成 BLAS。实例硬件裁背后，单面标志本身不再要求 any-hit。
-fn static_opacity_indices(flags: &[u32], single: bool, indices: &mut Vec<u32>) {
-    let needs_alpha = |flags: u32| flags & (CUTOUT | TRANSLUCENT) != 0;
+// 实例裁背只适用于全单面的 section。混合 section 的单面候选须交给 any-hit。
+fn static_opacity_indices(flags: &[u32], hardware_cull: bool, indices: &mut Vec<u32>) {
+    let needs_shader =
+        |f: u32| f & (CUTOUT | TRANSLUCENT) != 0 || (!hardware_cull && f & SINGLE_SIDED != 0);
     if indices.is_empty() {
-        // 纯双面组可直接使用整个 geometry 的透明性。混合组需要逐三角区分。
-        if single
-            || (flags.iter().any(|&f| needs_alpha(f)) && flags.iter().any(|&f| !needs_alpha(f)))
+        if flags.iter().all(|&f| needs_shader(f))
+            || flags
+                .iter()
+                .all(|&f| f & (CUTOUT | TRANSLUCENT | SINGLE_SIDED) == 0)
         {
-            indices.reserve(2 * flags.len());
-            for &flags in flags {
-                indices.extend(
-                    [if needs_alpha(flags) {
-                        mc_opacity::UNKNOWN
-                    } else {
-                        mc_opacity::OPAQUE
-                    }; 2],
-                );
-            }
+            return;
+        }
+        indices.reserve(2 * flags.len());
+        for &f in flags {
+            indices.extend(
+                [if needs_shader(f) {
+                    mc_opacity::UNKNOWN
+                } else {
+                    mc_opacity::OPAQUE
+                }; 2],
+            );
         }
     } else {
-        // 组内的双面面无需裁背，单面组由实例裁背，两者的无 alpha 候选都可直接接收。
-        for (&flags, pair) in flags.iter().zip(indices.chunks_exact_mut(2)) {
-            if !needs_alpha(flags) {
-                for index in pair {
-                    if *index == mc_opacity::UNKNOWN {
-                        *index = mc_opacity::OPAQUE;
-                    }
+        for (&f, pair) in flags.iter().zip(indices.chunks_exact_mut(2)) {
+            for index in pair {
+                if !needs_shader(f) && *index == mc_opacity::UNKNOWN {
+                    *index = mc_opacity::OPAQUE;
+                } else if !hardware_cull && f & SINGLE_SIDED != 0 && *index == mc_opacity::OPAQUE {
+                    *index = mc_opacity::UNKNOWN;
                 }
             }
         }
     }
 }
 
+// 同一加权 UV 规则的叶节点由同一 sprite 生成。首个叶子的中心位于该 sprite 内。
+fn tile_emission(atlas: &mers::Atlas, mut node: &[u32]) -> f32 {
+    while node[0] != 0 {
+        node = if node[0] == 2 {
+            &node[1..]
+        } else {
+            &node[node[3] as usize..]
+        };
+    }
+    let pixel = if node[1] & 2 != 0 {
+        let (a, b) = (node[2], node[3]);
+        [((a & 65535) + (b & 65535)) / 2, ((a >> 16) + (b >> 16)) / 2]
+    } else {
+        [node[2], node[3]]
+    };
+    atlas.block_emission(pixel)
+}
+
 impl Mesh {
-    fn lights(&self) -> Vec<LightQuad> {
+    fn lights(&self, atlas: Option<&mers::Atlas>) -> Vec<LightQuad> {
         let n = self.positions.len();
         let (records, rules) = self.words[1 + n..].split_at(8 * n);
         self.positions
@@ -150,6 +199,30 @@ impl Mesh {
                     if top != 0 {
                         gain = gain.max(((top - 1) as f32 / 15.).powi(2));
                     }
+                }
+                if let Some(atlas) = atlas {
+                    let uv = &records[8 * i..8 * i + 8];
+                    let flags = self.words[1 + i];
+                    let emitted = if flags & TILED == 0 {
+                        let size = atlas.block_size();
+                        let pixel = std::array::from_fn(|axis| {
+                            let mean = (0..4)
+                                .map(|j| f32::from_bits(uv[2 * j + axis]))
+                                .sum::<f32>()
+                                * 0.25;
+                            (mean * size[axis] as f32) as u32
+                        });
+                        atlas.block_emission(pixel)
+                    } else {
+                        let node = &rules[uv[0] as usize..];
+                        if flags & OVERLAY != 0 {
+                            tile_emission(atlas, &node[2..])
+                                .max(tile_emission(atlas, &node[node[0] as usize..]))
+                        } else {
+                            tile_emission(atlas, node)
+                        }
+                    };
+                    gain = gain.max(emitted);
                 }
                 light_quad(i, quad, gain, self.words[1 + i])
             })
@@ -205,57 +278,172 @@ impl Mesh {
         }
     }
 
-    fn build(mut self, mode: Renderer, gpu: &mut RayDispatch, face: &Face) -> Result<RayGeometry> {
+    // 首字最高位标识固定矩形布局。低两字节的 alpha 界供整段 any-hit 使用。
+    fn pack_fixed_rectangles(
+        &self,
+        mode: Renderer,
+        direct_atlas: Option<&mers::Atlas>,
+    ) -> (Vec<u32>, u32) {
         let n = self.positions.len();
-        let lights = if mode == Renderer::RealtimePt {
-            self.lights()
+        let flags = &self.words[1..=n];
+        let (uvs, rules) = self.words[1 + n..].split_at(8 * n);
+        let attributes = if mode == Renderer::RealtimePt {
+            super::PT_ATTRIBUTE_WORDS
+        } else {
+            0
+        };
+        let mut packed =
+            Vec::with_capacity(1 + n * (6 + attributes + 2 * usize::from(direct_atlas.is_some())));
+        packed.push(n as u32 | 0x80000000);
+        let mut lowest_alpha = 255;
+        let mut lowest_inverse_max = 255;
+        for (&flags, uv) in flags.iter().zip(uvs.chunks_exact(8)) {
+            let rule = &rules[uv[0] as usize..];
+            lowest_alpha = lowest_alpha.min((rule[1] >> 8) & 255);
+            lowest_inverse_max = lowest_inverse_max.min((rule[1] >> 16) & 255);
+            packed.extend([flags, rule[1], uv[1], uv[2], rule[2], rule[3]]);
+        }
+        if mode == Renderer::RealtimePt {
+            super::append_pt_attributes(&mut packed, &self.positions, &self.emission);
+        }
+        if let Some(atlas) = direct_atlas {
+            for uv in uvs.chunks_exact(8) {
+                let rule = &rules[uv[0] as usize..];
+                packed.extend(atlas.direct_plane(rule[2], rule[3]));
+            }
+        }
+        (packed, lowest_alpha | (lowest_inverse_max << 8))
+    }
+
+    fn prepare(
+        mut self,
+        mode: Renderer,
+        has_micromaps: bool,
+        hardware_cull: bool,
+        face: &Face,
+        atlas: Option<&mers::Atlas>,
+    ) -> Result<PackedGroup> {
+        let n = self.positions.len();
+        let lights = if mode == Renderer::RealtimePt && face.key.may_emit() {
+            self.lights(atlas.filter(|_| face.key.may_emit_from_preset()))
         } else {
             Vec::new()
         };
-        let single = face.single;
         let flags = &self.words[1..=n];
+        let mut coverage = uniform_coverage(flags);
         let opaque = mode.opaque_quads(flags);
-        if gpu.micromap_limits().is_some() {
-            static_opacity_indices(flags, single, &mut self.indices);
+        if has_micromaps {
+            static_opacity_indices(flags, hardware_cull, &mut self.indices);
         }
-        let words = if face.key == DecodeKey::tiled(mc_rt_surface::UvRule::RECTANGLE, None) {
-            // 固定矩形直接存展开的规则。任意光照查询通过首字最高位识别该 GPU 布局。
-            let (uvs, rules) = self.words[1 + n..].split_at(8 * n);
-            let mut packed =
-                Vec::with_capacity(1 + (6 + if mode == Renderer::RealtimePt { 13 } else { 0 }) * n);
-            packed.push(n as u32 | 0x80000000);
-            for (&flags, uv) in flags.iter().zip(uvs.chunks_exact(8)) {
-                let rule = &rules[uv[0] as usize..];
-                packed.extend([flags, rule[1], uv[1], uv[2], rule[2], rule[3]]);
-            }
-            if mode == Renderer::RealtimePt {
-                for (i, point) in self.positions.iter().enumerate() {
-                    packed.extend_from_slice(bytemuck::cast_slice(point));
-                    packed.push(self.emission.get(i).copied().unwrap_or(0.).to_bits());
-                }
-            }
-            packed
+        let words = if face.key.fixed_rectangle() {
+            let direct_atlas =
+                atlas.filter(|_| mode == Renderer::RealtimePt && face.key.direct_mers());
+            let (words, bounds) = self.pack_fixed_rectangles(mode, direct_atlas);
+            coverage |= bounds;
+            words
         } else {
             mode.quad_attributes(&self.positions, self.words, &self.emission)?
         };
-        let data = bytemuck::cast_slice(&words);
-        let id = if self.indices.is_empty() {
-            gpu.build_quads_with_opacity(&self.positions, data, opaque)?
-        } else {
-            gpu.build_quads_with_micromap_sided(&self.positions, data, &self.indices, single)?
-        };
-        if !lights.is_empty()
-            && let Err(e) = gpu.set_geometry_lights(id, &lights)
-        {
-            gpu.release_geometry(id)?;
-            return Err(e.into());
-        }
-        Ok(id)
+        Ok(PackedGroup {
+            positions: self.positions,
+            words,
+            lights,
+            indices: self.indices,
+            opaque,
+            coverage,
+        })
     }
 }
 
-/// 按解码键、OMM 单面裁背要求分组，同一 BLAS 的所有图元使用同一个 SBT 记录。
-/// `keys` 按升序对应当前管线的命中记录。失败时释放本次创建的全部几何。
+// 高字节保留覆盖标志，下一字节标记段内会变化的位。低两字节留给整段 alpha 界。
+fn uniform_coverage(flags: &[u32]) -> u32 {
+    let mask = CUTOUT | TRANSLUCENT | SINGLE_SIDED;
+    let first = flags[0] & mask;
+    let varying = flags.iter().fold(0, |bits, &f| bits | ((f & mask) ^ first));
+    first | (varying >> 8)
+}
+
+struct PackedGroup {
+    positions: Vec<Quad>,
+    words: Vec<u32>,
+    lights: Vec<LightQuad>,
+    indices: Vec<u32>,
+    opaque: bool,
+    coverage: u32,
+}
+
+// 每个虚拟 section 一个 TLAS 实例，材质由 BLAS 的 GeometryIndex 在 SBT 中选取。
+// 远端灯光持有整组 quad 号，直接映射回该段的局部属性与 UV 规则。
+fn build_groups(
+    gpu: &mut RayDispatch,
+    hardware_cull: bool,
+    groups: Vec<(u32, PackedGroup)>,
+) -> Result<RayGeometry> {
+    use laser_engine::vulkan::QuadGroup;
+    let first = groups[0].0;
+    let span = (groups.last().unwrap().0 - first + 1) as usize;
+    let mut ranges = vec![QuadGroup::default(); span];
+    let count = groups.iter().map(|(_, g)| g.positions.len()).sum::<usize>();
+    let mut positions = Vec::with_capacity(count);
+    let n_lights = groups.iter().map(|(_, g)| g.lights.len()).sum();
+    let mut lights = Vec::with_capacity(n_lights);
+    // 每个实际 GeometryIndex 直接索引四字描述符。只有多段 BLAS 需要按全局 quad 反查段号。
+    let multi = groups.len() > 1;
+    let map = 4 + 4 * span;
+    let header_words = map + if multi { count } else { 0 };
+    let mut words =
+        Vec::with_capacity(header_words + groups.iter().map(|(_, g)| g.words.len()).sum::<usize>());
+    words.resize(header_words, 0);
+    words[0] = u32::MAX;
+    words[1] = if multi { u32::try_from(map)? } else { 0 };
+    for (record, g) in &groups {
+        let slot = (record - first) as usize;
+        let base = positions.len();
+        let n = g.positions.len();
+        ranges[slot] = QuadGroup {
+            count: u32::try_from(n)?,
+            opaque: g.opaque,
+            opacity_indices: &g.indices,
+        };
+        let descriptor = [
+            u32::try_from(words.len())?,
+            u32::try_from(base)?,
+            g.coverage,
+            u32::try_from(n)?,
+        ];
+        words[4 + 4 * slot..8 + 4 * slot].copy_from_slice(&descriptor);
+        if multi {
+            words[map + base..map + base + n].fill(slot as u32);
+        }
+        words.extend_from_slice(&g.words);
+        positions.extend_from_slice(&g.positions);
+        for light in &g.lights {
+            let mut light = *light;
+            light.quad = light
+                .quad
+                .checked_add(u32::try_from(base)?)
+                .ok_or("quad index overflow")?;
+            lights.push(light);
+        }
+    }
+    let id = gpu.build_quad_groups(
+        &positions,
+        bytemuck::cast_slice(&words),
+        &ranges,
+        first,
+        hardware_cull,
+    )?;
+    if !lights.is_empty()
+        && let Err(e) = gpu.set_geometry_lights(id, &lights)
+    {
+        gpu.release_geometry(id)?;
+        return Err(e.into());
+    }
+    Ok(id)
+}
+
+/// 每个非空虚拟 section 生成一个 BLAS，同一材质段的图元使用同一个 SBT 记录。
+/// `keys` 按升序对应本代 SBT。单面 quad 的 OMM 必须保留已覆盖候选供裁背。
 pub fn build_static_quads(
     mode: Renderer,
     gpu: &mut RayDispatch,
@@ -265,6 +453,22 @@ pub fn build_static_quads(
     indices: Vec<u32>,
     emission: Vec<f32>,
 ) -> Result<Vec<RayGeometry>> {
+    build_static_quads_with_presets(
+        mode, gpu, keys, None, positions, attributes, indices, emission,
+    )
+    .map(|geometry| geometry.into_iter().collect())
+}
+
+pub(super) fn build_static_quads_with_presets(
+    mode: Renderer,
+    gpu: &mut RayDispatch,
+    keys: &[DecodeKey],
+    atlas: Option<&mers::Atlas>,
+    positions: Vec<Quad>,
+    attributes: Vec<u32>,
+    indices: Vec<u32>,
+    emission: Vec<f32>,
+) -> Result<Option<RayGeometry>> {
     let n = positions.len();
     if !emission.is_empty()
         && (emission.len() != n || emission.iter().any(|l| !l.is_finite() || *l < 0.))
@@ -274,41 +478,61 @@ pub fn build_static_quads(
     if !indices.is_empty() && indices.len() != 2 * n {
         return Err("invalid static quad opacity indices".into());
     }
+    let mapped = gpu.micromap_limits().is_some();
     let mut faces = Vec::with_capacity(n);
-    visit_faces(n, &attributes, gpu.micromap_limits().is_some(), |face| {
-        faces.push(face)
-    })?;
-    faces.sort_by_key(|f| (f.key, f.single));
-    let mut mesh = Some(Mesh {
+    visit_faces(
+        n,
+        &attributes,
+        mapped,
+        atlas.filter(|_| mode == Renderer::RealtimePt),
+        &emission,
+        |face| faces.push(face),
+    )?;
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    // 连续同材质的面只查一次目录。先确定实际 SBT 键，再稳定分组以保留组内图元次序。
+    for run in faces.chunk_by_mut(|a, b| a.key == b.key) {
+        let key = run[0].key;
+        if keys.binary_search(&key).is_err() {
+            let fallback = key.generic();
+            for face in run {
+                face.key = fallback;
+            }
+        }
+    }
+    let hardware_cull = faces.iter().all(|f| f.single);
+    faces.sort_by_key(|f| f.key);
+    let mesh = Mesh {
         emission,
         positions,
         words: attributes,
         indices,
-    });
-    let mut geometries = Vec::new();
-    let result = (|| -> Result<()> {
-        for group in faces.chunk_by(|a, b| a.key == b.key && a.single == b.single) {
-            let record = keys
-                .binary_search(&group[0].key)
-                .map_err(|_| format!("unregistered terrain decode key {:?}", group[0].key))?;
-            let selected = if group.len() == n {
-                mesh.take().unwrap()
-            } else {
-                mesh.as_ref().unwrap().select(group)
-            };
-            let id = selected.build(mode, gpu, &group[0])?;
-            geometries.push(id);
-            gpu.set_geometry_hit_record(id, record.try_into()?)?;
+    };
+    let record = |face: &Face| -> Result<u32> {
+        let slot = keys
+            .binary_search(&face.key)
+            .map_err(|_| format!("unregistered terrain decode key {:?}", face.key))?;
+        Ok(u32::try_from(slot)?)
+    };
+    let mut groups = Vec::new();
+    if faces[0].key == faces[n - 1].key {
+        let face = &faces[0];
+        groups.push((
+            record(face)?,
+            mesh.prepare(mode, mapped, hardware_cull, face, atlas)?,
+        ));
+    } else {
+        for group in faces.chunk_by(|a, b| a.key == b.key) {
+            let face = &group[0];
+            groups.push((
+                record(face)?,
+                mesh.select(group)
+                    .prepare(mode, mapped, hardware_cull, face, atlas)?,
+            ));
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        for id in geometries {
-            gpu.release_geometry(id)?;
-        }
-        return Err(error);
     }
-    Ok(geometries)
+    build_groups(gpu, hardware_cull, groups).map(Some)
 }
 
 #[cfg(test)]
@@ -316,6 +540,17 @@ mod tests {
     use super::*;
     use mc_rt_surface::UvRule;
 
+    #[test]
+    fn coverage_summary_only_substitutes_flags_that_agree_for_this_facing() {
+        let flags = [CUTOUT | SINGLE_SIDED | 0x112233, CUTOUT | 0x445566];
+        let summary = uniform_coverage(&flags);
+        let front = CUTOUT | TRANSLUCENT;
+        assert_eq!((summary << 8) & front, 0);
+        assert_eq!(summary & front, CUTOUT);
+        assert_ne!((summary << 8) & (front | SINGLE_SIDED), 0);
+        let mixed = uniform_coverage(&[CUTOUT, TRANSLUCENT]);
+        assert_eq!((mixed << 8) & front, front);
+    }
     #[test]
     fn static_opacity_preserves_maps_and_only_invokes_any_hit_for_unknown_alpha() {
         use mc_opacity::{OPAQUE, TRANSPARENT, UNKNOWN};
@@ -332,6 +567,18 @@ mod tests {
         indices[0] = UNKNOWN;
         static_opacity_indices(&[0, CUTOUT], false, &mut indices);
         assert_eq!(indices, [OPAQUE, OPAQUE, UNKNOWN, UNKNOWN]);
+    }
+
+    #[test]
+    fn mixed_sided_section_keeps_opaque_candidates_for_facing() {
+        use mc_opacity::{OPAQUE, TRANSPARENT, UNKNOWN};
+        let mut indices = vec![OPAQUE, UNKNOWN, TRANSPARENT, 7, UNKNOWN, OPAQUE];
+        static_opacity_indices(
+            &[SINGLE_SIDED, SINGLE_SIDED | CUTOUT, 0],
+            false,
+            &mut indices,
+        );
+        assert_eq!(indices, [UNKNOWN, UNKNOWN, TRANSPARENT, 7, OPAQUE, OPAQUE]);
     }
 
     #[test]
@@ -365,7 +612,7 @@ mod tests {
             indices: Vec::new(),
             emission: Vec::new(),
         };
-        let lights = mesh.lights();
+        let lights = mesh.lights(None);
         assert_eq!(lights.len(), 1);
         assert_eq!((lights[0].quad, lights[0].power), (0, 2.0));
     }
@@ -392,7 +639,7 @@ mod tests {
             [DecodeKey::BLOCK, key]
         );
         let mut selected = Vec::new();
-        visit_faces(4, &mesh.words, true, |face| {
+        visit_faces(4, &mesh.words, true, None, &[], |face| {
             if face.single {
                 selected.push(face);
             }
