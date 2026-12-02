@@ -134,6 +134,13 @@ impl CapturedBuild {
 #[cfg(feature = "upload-bench")]
 #[derive(Default)]
 pub(super) struct UploadTimings {
+    pub region_plan: std::time::Duration,
+    pub coverage: std::time::Duration,
+    pub retire: std::time::Duration,
+    pub retire_geometry: std::time::Duration,
+    pub retired_regions: u64,
+    pub dynamic: std::time::Duration,
+    pub presented: std::time::Duration,
     pub upload: std::time::Duration,
     pub sampled_slots: usize,
     pub receive_wait: std::time::Duration,
@@ -383,6 +390,8 @@ impl World {
         } else {
             chunk_manager::plan
         };
+        #[cfg(feature = "upload-bench")]
+        let planning = std::time::Instant::now();
         let planned = plan(
             &mut self.regions,
             Target::new(center)?,
@@ -402,9 +411,19 @@ impl World {
                 self.waiting.remove(&canceled.chunk);
             }
         }
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings.region_plan += planning.elapsed();
+        }
+        #[cfg(feature = "upload-bench")]
+        let coverage = std::time::Instant::now();
         let published = planned
             .map_err(Into::into)
             .and_then(|_| self.publish_coverage(center, publish));
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings.coverage += coverage.elapsed();
+        }
         if let Err(error) = published {
             // 两份计划来自同一轮。GPU 尚未提交，释放家族锁并交回未派发的构建。
             for patch in self.output.coverage.patches() {
@@ -415,10 +434,26 @@ impl World {
             }
             return Err(error);
         }
+        #[cfg(feature = "upload-bench")]
+        let retiring = std::time::Instant::now();
         while let Some(region) = self.regions.take_retired(0) {
-            if let Some(id) = region.geometry {
-                self.renderer.dispatch()?.release_geometry(id)?;
+            #[cfg(feature = "upload-bench")]
+            {
+                self.timings.retired_regions += 1;
             }
+            if let Some(id) = region.geometry {
+                #[cfg(feature = "upload-bench")]
+                let gpu = std::time::Instant::now();
+                self.renderer.dispatch()?.release_geometry(id)?;
+                #[cfg(feature = "upload-bench")]
+                {
+                    self.timings.retire_geometry += gpu.elapsed();
+                }
+            }
+        }
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings.retire += retiring.elapsed();
         }
         if let Some(partial) = &self.partial {
             if !allow_build {

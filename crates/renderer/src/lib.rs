@@ -234,6 +234,9 @@ pub fn upload_opacity(dispatch: &mut RayDispatch, maps: &[mc_opacity::Map]) -> R
 /// 实时渲染会话独占宿主借用和本代材质键对应的管线。
 #[derive(Default)]
 pub struct LiveRenderer {
+    /// 基准帧的目标准备、大气、RR 准备和提交墙钟时间。
+    #[cfg(feature = "upload-bench")]
+    pub draw_times: [u64; 4],
     mode: Renderer,
     rr: bool,
     rr_quality: laser_engine::streamline::Quality,
@@ -472,6 +475,12 @@ impl LiveRenderer {
         width: u32,
         height: u32,
     ) -> Result<FrameStatus> {
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
+        #[cfg(feature = "upload-bench")]
+        {
+            self.draw_times = [0; 4];
+        }
         let Some(basis) = camera.basis(origin) else {
             return match &mut self.dispatch {
                 Some(dispatch) => Ok(dispatch.skip_frame()?),
@@ -492,7 +501,13 @@ impl LiveRenderer {
         let mut uniforms = self
             .mode
             .uniforms(basis, camera.face_light, camera.sun, self.frame);
+        #[cfg(feature = "upload-bench")]
+        {
+            self.draw_times[0] = start.elapsed().as_nanos() as u64;
+        }
         if let Uniforms::Path(p) = &mut uniforms {
+            #[cfg(feature = "upload-bench")]
+            let air = std::time::Instant::now();
             let medium = self.sky;
             p.air = realtime_pt::Air::earth(
                 self.dispatch()?,
@@ -505,7 +520,13 @@ impl LiveRenderer {
             p.energy_lut = self.energy_lut;
             p.atlas_ticks = atlas_ticks;
             p.history_frames = self.history.accepted_frames();
+            #[cfg(feature = "upload-bench")]
+            {
+                self.draw_times[1] = air.elapsed().as_nanos() as u64;
+            }
             if self.rr {
+                #[cfg(feature = "upload-bench")]
+                let rr = std::time::Instant::now();
                 if let Some((mut previous, anchor)) =
                     self.previous_view.filter(|_| p.history_frames != 0)
                 {
@@ -519,8 +540,14 @@ impl LiveRenderer {
                     let quality = self.rr_quality;
                     reconstruction::prepare(self.dispatch()?, p, quality)?;
                 }
+                #[cfg(feature = "upload-bench")]
+                {
+                    self.draw_times[2] = rr.elapsed().as_nanos() as u64;
+                }
             }
         }
+        #[cfg(feature = "upload-bench")]
+        let submit = std::time::Instant::now();
         let status = unsafe {
             self.dispatch()?.submit_to_atlases(
                 uniforms.bytes(),
@@ -529,6 +556,10 @@ impl LiveRenderer {
                 Some((depth, 1.0)),
             )?
         };
+        #[cfg(feature = "upload-bench")]
+        {
+            self.draw_times[3] = submit.elapsed().as_nanos() as u64;
+        }
         match status {
             FrameStatus::Submitted => {
                 self.previous_view = Some((basis, origin));

@@ -28,8 +28,9 @@ if (nativeLibrary.isPresent()) {
 }
 // 基准 JAR 独立于发布包。仅它包含合成数据源、计时探针和测试用 FFM 入口。
 def benchDir = providers.gradleProperty('uploadBenchDir').map { file(it).canonicalFile }
+def realWorld = providers.gradleProperty('profileRealWorld').isPresent()
 if (benchDir.isPresent()) {
-    layout.buildDirectory.set(layout.projectDirectory.dir('build/upload-bench'))
+    layout.buildDirectory.set(layout.projectDirectory.dir(realWorld ? 'build/world-profile' : 'build/upload-bench'))
     sourceSets.main.java.srcDir('src/uploadBench/java')
     sourceSets.main.resources.srcDir('src/uploadBench/resources')
 }
@@ -57,10 +58,12 @@ tasks.named('processResources') {
         rename { 'prime_host_probe.dll' }
     }
     inputs.property('modVersion', project.version)
+    inputs.property('realWorld', realWorld)
     filesMatching('fabric.mod.json') {
         expand(modVersion: project.version)
         if (benchDir.isPresent()) filter { line ->
-            line.replace('"prime_pt.mixins.json"', '"prime_pt.mixins.json", "prime_pt.upload-bench.mixins.json"')
+            def probes = realWorld ? 'prime_pt.world-profile.mixins.json' : 'prime_pt.upload-bench.mixins.json'
+            line.replace('"prime_pt.mixins.json"', '"prime_pt.mixins.json", "' + probes + '"')
         }
     }
 }
@@ -75,6 +78,8 @@ loom {
             client()
             runDir benchDir.isPresent() ? benchDir.get().absolutePath : (exportSave.isPresent() ? exportGame.absolutePath : 'run')
             if (benchDir.isPresent()) {
+                if (providers.gradleProperty('profileFly').isPresent()) vmArgs '-Dprimept.profileFly=true'
+                if (realWorld) vmArgs '-XX:StartFlightRecording=filename=game.jfr,settings=profile,dumponexit=true'
                 if (providers.gradleProperty('benchMixed').isPresent()) vmArgs '-Dprimept.benchMixed=true'
                 vmArgs "-Dprimept.benchSeed=${providers.gradleProperty('benchSeed').getOrElse('227')}", '-Xmx4G'
                 if (providers.gradleProperty('verifyCapture').isPresent()) vmArgs '-Dprimept.verifyCapture=true'

@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.laser.primept.benchmixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["WorldTerrain", "WorldFrame"],
+  "injectors": {"defaultRequire": 1}
+}

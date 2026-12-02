@@ -221,11 +221,13 @@ pub unsafe extern "C" fn prime_bench_frame(
     sample: *mut u64,
     words: u32,
 ) -> i32 {
-    if words != 17 || sample.is_null() {
+    if !matches!(words, 17 | 28) || sample.is_null() {
         return -1;
     }
-    app.bench_visible(drain != 0, unsafe { &mut *sample.cast() })
-        .map_or(-1, |n| n as i32)
+    app.bench_visible(drain != 0, unsafe {
+        std::slice::from_raw_parts_mut(sample, words as usize)
+    })
+    .map_or(-1, |n| n as i32)
 }
 
 /// 在基准会话的当前资源代上校验原版输入。

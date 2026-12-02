@@ -70,6 +70,14 @@ python scripts/bench_upload.py --scene mixed --verify-capture --output output/be
 
 `--verify-capture` 还会比较预计算面模板与通用模型生成的完整槽网格，然后对五个冻结的原版输入分别预热 3 次、采样 31 次。`kernel_bench_ms` 记录数据包解析、单槽 18³ 解包、着色层扫描、请求全部 17 层颜色和 20,000 对状态遮挡查询的独立分布。单一群系沿用生产路径复用颜色平面。这些采样在末帧 GPU 完成后执行。
 
+真实存档回归使用完整的单人存档副本、客户端区块流和当前 `run/config` 的渲染模式。下面的命令记录有效视距 32、构建预算 8 下的 60 秒。前 25 秒留在进图位置，随后在副本中切换旁观者并向东传送 512 格。加上 `--fly` 改为用原版前进输入持续向东飞行。两种路线都使用真实相机。输出目录必须是新目录。
+
+```powershell
+python scripts/profile_world.py --world "run/saves/New World" --output output/benchmarks/world-32x8
+```
+
+`world-profile.tsv` 保存逐帧墙钟、JVM 进程和渲染线程 CPU、已到达列数、捕获、原生批次、退役、RR 准备与提交耗时。`retire_geometry_ns` 是退役循环中调用渲染器撤下几何的子区间。时间字段以纳秒计，`epoch_ms` 可与同一次运行的 `game.jfr` 对齐。`summary.json` 分别汇总全部帧、执行捕获批次的帧和开始移动后的帧。采样从场景目录准备后的首个构建帧开始。
+
 ## Virtual section 离线导出
 
 实时客户端在内存中构建 64³ 虚拟 section。局部更新只捕获脏槽，并复用已发布的其余网格。显式导出会将网格写入 `output/virtual-sections/<存档目录名>/`。

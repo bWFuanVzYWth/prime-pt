@@ -33,7 +33,10 @@ impl App {
 
     /// 查询已发布到静态实例前缀的 BLAS 数量。最终采样可等待本会话帧 fence。
     #[cfg(feature = "upload-bench")]
-    pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64; 17]) -> Result<usize> {
+    pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64]) -> Result<usize> {
+        if !matches!(sample.len(), 17 | 28) {
+            return Err("invalid frame sample length".into());
+        }
         if drain {
             self.world.renderer.dispatch()?.wait_for_frame()?;
         }
@@ -48,6 +51,21 @@ impl App {
         sample[14] = ns(times.first_ready);
         sample[15] = ns(times.receive_wait);
         sample[16] = times.sampled_slots as u64;
+        if sample.len() == 28 {
+            sample[17..22].copy_from_slice(
+                &[
+                    times.region_plan,
+                    times.coverage,
+                    times.retire,
+                    times.dynamic,
+                    times.presented,
+                ]
+                .map(ns),
+            );
+            sample[22..26].copy_from_slice(&self.world.renderer.draw_times);
+            sample[26] = ns(times.retire_geometry);
+            sample[27] = times.retired_regions;
+        }
         Ok(self.world.static_count)
     }
 
@@ -188,6 +206,8 @@ impl App {
                 Ok(())
             },
         )?;
+        #[cfg(feature = "upload-bench")]
+        let dynamic = std::time::Instant::now();
         if !published {
             if before != self.world.static_generation {
                 self.instances.static_replaced();
@@ -200,6 +220,10 @@ impl App {
                 features,
                 None,
             )?;
+        }
+        #[cfg(feature = "upload-bench")]
+        {
+            self.world.timings.dynamic += dynamic.elapsed();
         }
         let status = unsafe {
             self.world.renderer.draw(
@@ -214,7 +238,13 @@ impl App {
             )?
         };
         if matches!(status, FrameStatus::Submitted) {
+            #[cfg(feature = "upload-bench")]
+            let presented = std::time::Instant::now();
             self.world.presented();
+            #[cfg(feature = "upload-bench")]
+            {
+                self.world.timings.presented += presented.elapsed();
+            }
         }
         Ok(status)
     }
