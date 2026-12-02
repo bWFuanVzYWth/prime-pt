@@ -215,7 +215,7 @@ impl Part {
     }
 }
 
-/// 工作线程只处理本次调用借入的 section，所有结果在返回宿主前收齐。
+/// 工作线程处理资源代拥有的 section。跨帧作业移动目录所有权。
 /// 会话退出时显式 join，保证 FFM 卸载 DLL 前所有线程都已离开模块。
 struct MeshWorkers {
     pool: Option<rayon::ThreadPool>,
@@ -357,6 +357,20 @@ impl Terrain {
         }
         self.build_captured(slots, batch, mask)
     }
+    /// 定位捕获包的资源增量和槽数据。只读取长度字段，宿主可分别移交给工作帧。
+    pub fn split_capture(packet: &[u8]) -> Result<(&[u8], &[u8])> {
+        if let Some(slots) = packet.strip_prefix(&[0; 16]) {
+            return Ok((&[], slots));
+        }
+        let mut r = Reader(packet);
+        if r.word()? != 0 {
+            r.word()?;
+        }
+        for _ in 0..3 {
+            r.sub()?;
+        }
+        Ok(packet.split_at(packet.len() - r.0.len()))
+    }
     /// 已捕获的合法槽只能引用已登记的状态对。新增状态对不改变旧任务的输入；
     /// 覆盖旧遮挡掩码或更换模型则须先排空依赖旧目录的任务。
     pub fn changes_captured_rules(&self, packet: &[u8]) -> Result<bool> {
@@ -472,7 +486,7 @@ impl Terrain {
         }
         Ok(())
     }
-    /// 借出本次区块处理使用的工作池；所有任务须在宿主回调返回前收齐。
+    /// 借出本代工作池。只读任务在目录交回前收齐，独占的回收任务可延续至池关闭。
     pub fn worker_pool(&self) -> Option<&rayon::ThreadPool> {
         self.workers.as_ref()?.pool.as_ref()
     }

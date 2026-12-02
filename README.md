@@ -52,11 +52,11 @@ python scripts/bench_upload.py --output output/benchmarks/baseline.json
 python scripts/bench_upload.py --baseline output/benchmarks/baseline.json --output output/benchmarks/current.json
 ```
 
-基准用固定种子填充 4×4×4 个相邻的 64³ 虚拟 section。16,777,216 个位置各以 50% 概率放置石头，其余和域外一圈为空气。数据源是原版 `LevelChunk`，经过游戏捕获、FFM、Rayon 建网、材质打包、Vulkan 上传、BLAS 构建、TLAS 发布和实际绘制。夹具生成、资源目录安装和三帧绘制预热在计时前完成。运行时验证 64 个互不重复的完整请求和最终可见的 64 个静态实例。
+基准用固定种子填充 4×4×4 个相邻的 64³ 虚拟 section。16,777,216 个位置各以 50% 概率放置石头，其余和域外一圈为空气。数据源是原版 `LevelChunk`，经过游戏捕获、FFM、Rayon 建网、材质打包、Vulkan 上传、BLAS 构建、TLAS 发布和实际绘制。夹具生成、资源目录安装和三帧绘制预热在计时前完成。运行时验证 64 个互不重复的完整请求，并逐帧核对可见实例数恰好等于上一帧末累计捕获的数量。
 
 默认 `--seed 227 --budget 2`。JSON 保留逐帧采样、帧间隔 P50/P95/P99/最大值、发布吞吐量和末帧 fence 等待。总耗时从第一次捕获计到末帧 GPU 完成。帧间隔从本帧进入捕获计到下一帧进入捕获。`host_upload_ms` 是渲染线程录制区块几何及光源上传的耗时，已包含在调用它的阶段内。对比时保持设备、驱动、后台负载与参数一致。`--max-regression-pct` 可为总耗时和帧间隔 P95 设置回归容许涨幅，超出时脚本以非零状态退出。
 
-`stages_ms` 的分位数摘要覆盖槽建网、矩形合并、几何列拼装、材质准备和提交前的 fence 等待。材质准备内再记录解码、按 SBT 记录分段、段内属性编码和最终缓冲拼装。`*_peak_ns` 取同一帧内单个虚拟 section 的最大耗时，各阶段可属于不同区块。`batch_ns` 记录渲染线程收齐整批并录制上传的墙钟时间。`geometry` 给出累计四边形数、非空 SBT 段数和着色属性字节数。原始样本在 `frames` 中，时间单位为纳秒。`first_capture_ms` 单列首个加载帧的捕获耗时，`later_capture_ms` 汇总其余加载帧，仅有一帧时为 `null`。`raw_copy_ns` 是游戏线程复制原始调色板和压缩存储的墙钟时间，包含在 `capture_ns` 中。`capture_packet_bytes` 汇总加载期间经过 FFM 的区块包大小。
+`stages_ms` 的分位数摘要覆盖槽建网、矩形合并、几何列拼装、材质准备和提交前的 fence 等待。材质准备内再记录解码、按 SBT 记录分段、段内属性编码和最终缓冲拼装。`*_peak_ns` 取同一帧内单个虚拟 section 的最大耗时，各阶段可属于不同区块。`batch_ns` 记录消费帧等待上一批及录制上传的墙钟时间，已与相邻帧重叠的计算时间不计入。`geometry` 给出累计四边形数、非空 SBT 段数和着色属性字节数。原始样本在 `frames` 中，时间单位为纳秒。`first_capture_ms` 单列首个加载帧的捕获耗时，`later_capture_ms` 汇总其余加载帧，仅有一帧时为 `null`。`raw_copy_ns` 是游戏线程复制原始调色板和压缩存储的墙钟时间，包含在 `capture_ns` 中。`capture_packet_bytes` 汇总加载期间经过 FFM 的区块包大小。
 
 加上 `--verify-capture` 会在计时结束后，使用原版 API 逐项核对解码后的 18³ 邻域、草色等四个颜色通道和六向面遮挡。夹具覆盖全局调色板、负坐标、世界上下界、不同群系交界和两种树叶设置。
 
@@ -66,7 +66,7 @@ python scripts/bench_upload.py --baseline output/benchmarks/baseline.json --outp
 python scripts/bench_upload.py --scene mixed --verify-capture --output output/benchmarks/mixed.json
 ```
 
-`slot_stages_ms` 汇总 4,096 个原版 16³ 槽的邻域解包、着色层扫描、生物群系颜色、方块及流体建网和面索引耗时。`band_stages_ms` 汇总每个矩形带的输入收集、排序以及分解与输出。`first_ready_ns` 是本帧从开始处理整批到收到首个可上传结果的墙钟时间，`receive_wait_ns` 是等待各次接收的累计时间。`process_cpu` 用 JVM 进程（含 Rust）的 CPU 时间除以实际帧间隔得到平均占用的逻辑核数。并行任务的墙钟分位数包含调度影响，不能相加计算帧耗时。
+`slot_stages_ms` 汇总 4,096 个原版 16³ 槽的邻域解包、着色层扫描、生物群系颜色、方块及流体建网和面索引耗时。`band_stages_ms` 汇总每个矩形带的输入收集、排序以及分解与输出。`first_ready_ns` 和 `receive_wait_ns` 均记录消费帧等待上一批完整结果的时间。`process_cpu` 用 JVM 进程（含 Rust）的 CPU 时间除以实际帧间隔得到平均占用的逻辑核数。并行任务的墙钟分位数包含调度影响，不能相加计算帧耗时。
 
 `--verify-capture` 还会比较预计算面模板与通用模型生成的完整槽网格，然后对五个冻结的原版输入分别预热 3 次、采样 31 次。`kernel_bench_ms` 记录数据包解析、单槽 18³ 解包、着色层扫描、请求全部 17 层颜色和 20,000 对状态遮挡查询的独立分布。单一群系沿用生产路径复用颜色平面。这些采样在末帧 GPU 完成后执行。
 
@@ -76,7 +76,7 @@ python scripts/bench_upload.py --scene mixed --verify-capture --output output/be
 python scripts/profile_world.py --world "run/saves/New World" --output output/benchmarks/world-32x8
 ```
 
-`world-profile.tsv` 保存逐帧墙钟、JVM 进程和渲染线程 CPU、已到达列数、捕获、原生批次、退役、RR 准备与提交耗时。`retire_geometry_ns` 是退役循环中调用渲染器撤下几何的子区间。时间字段以纳秒计，`epoch_ms` 可与同一次运行的 `game.jfr` 对齐。`summary.json` 分别汇总全部帧、执行捕获批次的帧和开始移动后的帧。采样从场景目录准备后的首个构建帧开始。
+`world-profile.tsv` 保存逐帧墙钟、JVM 进程和渲染线程 CPU、已到达列数、捕获、原生批次、退役、RR 准备与提交耗时。`retire_geometry_ns` 是退役循环中调用渲染器撤下几何的子区间。时间字段以纳秒计，`epoch_ms` 可与同一次运行的 `game.jfr` 对齐。`summary.json` 分别汇总全部帧、执行捕获批次的帧和开始移动后的帧。采样从场景目录就绪且有效视距达到 32 后开始。每个工作批次记录派发和收回的帧号，回归检查二者恰好相差一帧，并报告收回时的等待分位数。
 
 ## Virtual section 离线导出
 
@@ -141,7 +141,7 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 - Java 按 Rust 请求转发原版方块及生物群系的调色板和压缩存储字。资源换代时转发模型、状态属性、遮挡形状、生物群系颜色目录与采样参数。Rust 依据 Minecraft 26.3 的原版规则选择群系、计算颜色和面遮挡。
 - 区块管理器持有每批的 section 网格、着色属性和 BLAS。局部修改只捕获受影响的 section，重建所属批次的 BLAS。发布时从待生效的覆盖集合构建 TLAS，复用其余 BLAS。内部及一圈邻域共 6×6×6 个 section 必须同时就绪。MC 26.3 的 FULL 列提供维度高度内的全部 section，因此捕获前检查 36 列；缺列时挂起请求，直到加载通知补齐再捕获。已知空气和高度范围外按空处理。
-- 视频设置 **Prime Build Budget** 手动控制每帧可请求的 virtual section 数量，默认 8，范围 0–64。一个 virtual section 约含 4×4×4 个 Minecraft section。6×6 列全部 FULL 后，同一请求的脏槽共享一份带边界的压缩邻域。Rust 用 Rayon 并行解码和建网，缺列的请求挂起等待通知。额度耗尽仍发布已完成的覆盖并清退域外区块。调节预算即时生效。
+- 视频设置 **Prime Build Budget** 手动控制每帧可请求的 virtual section 数量，默认 8，范围 0–64。一个 virtual section 约含 4×4×4 个 Minecraft section。6×6 列全部 FULL 后，同一请求的脏槽共享一份带边界的压缩邻域。缺列的请求挂起等待通知。帧 N 完成规划和原始捕获，在绘制前把整批派给 Rayon，并行解码、建网和准备材质。帧 N+1 可以先规划并捕获新请求，绘制前才等待上一批、验证编辑或移动撤销的票据、录制上传并发布。每次至多一批在途。额度耗尽仍发布已完成的覆盖并清退域外区块。调节预算即时生效。
 - 资源换代时捕获整个方块状态目录，预计算确定性模型分支。地形更新时将所有静态方块和流体的可见面烘焙进所在 4×4×4 section 批次的 BLAS，同时写入 UV、裁切标志和生物群系乘色。每个非空虚拟 section 对应一个 BLAS 和一个静态 TLAS 实例。内部按材质解码键排列 geometry，射线用实例 SBT 基址和 GeometryIndex 选择命中记录。所有可独立放置的无染色烘焙部件都在资源初始化时构建模板，支持下落实体。
 - 生物基础模型复用原版姿态、皮肤和刚性部件，启用或资源换代时枚举基础部件、成年和幼年模型，预建整代模板 BLAS 并上传资源包 textures/entity 下的皮肤。Vulkan 渲染器独占模板和设备地址表。帧内按固定槽号借用，撤下旧 TLAS 并等待在途工作结束后才能释放旧代。下落方块复用完整未染色方块模板，单四边形粒子共享单位平面。当前覆盖基础外观，装备层、运行时下载皮肤和自定义粒子绘制尚待接入。粒子采用首命中 alpha 裁切。
 - 静态覆盖的 Vulkan 实例和命中属性地址表常驻 GPU。动态帧只上传当前姿态和着色参数，GPU 复制静态记录、生成动态实例并构建 TLAS。纯静态覆盖未变时只更新帧参数。光追着色器直接采样 Minecraft 的方块、粒子和物品图集。两条管线都在 raygen 写入最终 RGBA8。两者都通过同一图形队列复制到游戏主颜色附件。宿主拥有 Vulkan 设备、队列、图集及颜色附件。实时路径没有像素回读，复用提交资源仍需等待 fence。离线诊断命令回读数据以生成文件。

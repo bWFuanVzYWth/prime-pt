@@ -8,7 +8,8 @@ mod projection_tests;
 mod reconstruction;
 mod replay;
 pub use geometry::{
-    PreparedSection, SectionMaterials, build_static_quads, quad_lights, static_decode_keys,
+    FrameMaterials, PreparedSection, SectionMaterials, build_static_quads, quad_lights,
+    static_decode_keys,
 };
 pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
@@ -443,6 +444,23 @@ impl LiveRenderer {
         };
         (materials, self.dispatch.as_mut())
     }
+    /// 将 CPU 材质所有权交给构建批次。归还前只能使用已经上传的 GPU 资源绘制。
+    pub fn take_frame_materials(&mut self) -> FrameMaterials {
+        FrameMaterials {
+            mode: self.mode,
+            keys: std::mem::take(&mut self.hit_keys),
+            atlas: self.presets.take(),
+            mapped: self
+                .dispatch
+                .as_ref()
+                .is_some_and(|d| d.micromap_limits().is_some()),
+        }
+    }
+    /// 在下一帧发布、模板访问或目录更新前归还同代 CPU 材质。
+    pub fn restore_frame_materials(&mut self, materials: FrameMaterials) {
+        self.hit_keys = materials.keys;
+        self.presets = materials.atlas;
+    }
     /// 同时借用动态模板构建器与同代方块光学目录，二者在安装模板前保持有效。
     pub fn begin_templates(
         &mut self,
@@ -515,7 +533,7 @@ impl LiveRenderer {
                 camera.position[1] as f32,
                 p.sun,
             )?;
-            p.has_materials = u32::from(self.presets.is_some());
+            p.has_materials = u32::from(self.materials != 0);
             p.materials = self.materials;
             p.energy_lut = self.energy_lut;
             p.atlas_ticks = atlas_ticks;

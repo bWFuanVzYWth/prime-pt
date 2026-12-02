@@ -221,7 +221,7 @@ pub unsafe extern "C" fn prime_bench_frame(
     sample: *mut u64,
     words: u32,
 ) -> i32 {
-    if !matches!(words, 17 | 28) || sample.is_null() {
+    if !matches!(words, 17 | 28 | 31) || sample.is_null() {
         return -1;
     }
     app.bench_visible(drain != 0, unsafe {

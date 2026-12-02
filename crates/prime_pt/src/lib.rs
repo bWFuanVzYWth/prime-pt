@@ -5,6 +5,7 @@ pub use prime_renderer::{
 };
 pub use world::TerrainEvent;
 use world::World;
+mod terrain_frame;
 mod world;
 
 pub struct App {
@@ -34,7 +35,7 @@ impl App {
     /// 查询已发布到静态实例前缀的 BLAS 数量。最终采样可等待本会话帧 fence。
     #[cfg(feature = "upload-bench")]
     pub fn bench_visible(&mut self, drain: bool, sample: &mut [u64]) -> Result<usize> {
-        if !matches!(sample.len(), 17 | 28) {
+        if !matches!(sample.len(), 17 | 28 | 31) {
             return Err("invalid frame sample length".into());
         }
         if drain {
@@ -51,7 +52,7 @@ impl App {
         sample[14] = ns(times.first_ready);
         sample[15] = ns(times.receive_wait);
         sample[16] = times.sampled_slots as u64;
-        if sample.len() == 28 {
+        if sample.len() >= 28 {
             sample[17..22].copy_from_slice(
                 &[
                     times.region_plan,
@@ -65,6 +66,9 @@ impl App {
             sample[22..26].copy_from_slice(&self.world.renderer.draw_times);
             sample[26] = ns(times.retire_geometry);
             sample[27] = times.retired_regions;
+        }
+        if sample.len() == 31 {
+            sample[28..31].copy_from_slice(&[times.frame, times.received_frame, times.issued_jobs]);
         }
         Ok(self.world.static_count)
     }
@@ -149,7 +153,7 @@ impl App {
     }
 
     /// 消费本轮唯一的捕获响应。前八字节为小端 6×6 缺列掩码，位号为 z*6+x。
-    /// 返回后宿主可覆盖输入缓冲；完整槽包的建网和错误报告可延后到本帧的汇合点。
+    /// 返回后宿主可覆盖输入缓冲；完整槽包在本帧绘制前派发，下一帧绘制前收回结果并报告计算错误。
     /// 接着的八字节为下帧续捕的槽位。缺列掩码非零时只允许资源目录，保留构建请求直至依赖补齐；重复或未请求的响应返回错误。
     pub fn publish(&mut self, packet: &[u8]) -> Result<()> {
         let (mask, payload) = packet
@@ -165,6 +169,7 @@ impl App {
     }
     /// 显式构建整代实例模板，撤回旧 TLAS 后一起替换目录和皮肤。
     pub fn models(&mut self, packet: &[u8]) -> Result<()> {
+        self.world.collect_for_models()?;
         self.instances
             .models(&mut self.world.renderer, &self.world.catalog, packet)
     }
@@ -225,6 +230,7 @@ impl App {
         {
             self.world.timings.dynamic += dynamic.elapsed();
         }
+        self.world.dispatch_captures()?;
         let status = unsafe {
             self.world.renderer.draw(
                 camera,

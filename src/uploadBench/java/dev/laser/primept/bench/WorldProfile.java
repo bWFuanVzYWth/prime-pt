@@ -20,14 +20,15 @@ public final class WorldProfile {
         /** 返回与当前原生设备同寿命的采样器。 */
         WorldProfile profile();
     }
-    private static final int WORDS = 28;
+    private static final int WORDS = 31;
     private static final String HEADER =
         "epoch_ms elapsed_ns gap_ns cpu_ns render_cpu_ns budget distance columns x y z "
         + "capture_ns plan_ns plans response_ns packets missing bytes draw_ns event_ns events "
         + "visible host_upload_ns mesh_peak_ns merge_peak_ns assemble_peak_ns material_peak_ns "
         + "batch_ns fence_ns decode_ns route_ns encode_ns concat_ns quads groups attr_bytes "
         + "first_ready_ns receive_wait_ns slots region_plan_ns coverage_ns retire_ns dynamic_ns "
-        + "presented_ns draw_setup_ns sky_ns rr_ns submit_ns retire_geometry_ns retired_regions";
+        + "presented_ns draw_setup_ns sky_ns rr_ns submit_ns retire_geometry_ns retired_regions "
+        + "frame_number received_frame issued_jobs";
     private final OperatingSystemMXBean os =
         ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
     private final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
@@ -50,7 +51,7 @@ public final class WorldProfile {
     }
     /** 从进图的首个有效构建帧开始，25 秒后让服务端移动玩家，再观察 35 秒。 */
     public void begin(Minecraft mc, BlockPos pos, int budget) throws IOException {
-        if (finished)
+        if (finished || (start == 0 && mc.options.getEffectiveRenderDistance() != 32))
             return;
         long now = System.nanoTime(), process = os.getProcessCpuTime(),
              render = threads.getCurrentThreadCpuTime();

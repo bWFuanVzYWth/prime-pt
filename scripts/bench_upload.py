@@ -9,7 +9,7 @@ import platform
 import re
 import shutil
 import subprocess
-import tempfile
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,8 +66,9 @@ def native_distributions(messages, verify, frames):
 
 
 def run(args):
-    with tempfile.TemporaryDirectory(prefix="prime-upload-") as tmp:
-        game = Path(tmp)
+    game = ROOT / "build/upload-bench-runs" / uuid4().hex
+    game.mkdir(parents=True)
+    try:
         host = game / "saves/host"
         for name in ("level.dat", "data/minecraft/world_gen_settings.dat"):
             dest = host / name
@@ -103,6 +104,8 @@ def run(args):
                   for row in csv.DictReader(lines[2:], delimiter="\t")]
         if not frames or frames[-1]["visible"] != 64 or info["visible"] != 64 or info["seed"] != args.seed:
             raise RuntimeError("incomplete upload benchmark")
+        if frames[0]["visible"] or frames[0]["sampled_slots"] or frames[0]["host_upload_ns"]:
+            raise RuntimeError("terrain result was consumed in its issuing frame")
         gpu = re.search(r"Using graphics device: (.*)", messages)
         scene = re.search(r"Prepared REALTIME_PT scene \((.*?)\)", messages)
         binary = re.search(r"prime_bench_native ([0-9a-f]{64})", messages)
@@ -140,6 +143,8 @@ def run(args):
             "geometry": {k: sum(f[k] for f in frames) for k in ("quads", "groups", "attribute_bytes")},
             "frames": frames,
         }
+    finally:
+        shutil.rmtree(game)
 
 
 def main():

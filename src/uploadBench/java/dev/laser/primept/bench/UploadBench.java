@@ -40,7 +40,7 @@ public final class UploadBench {
     private long rawCopy, rawBytes;
     private long stones, requested, start, frameStart, captureEnd, drawStart, drawTime, drain,
         finish;
-    private int warmFrames, count;
+    private int warmFrames, count, expectedVisible;
     private boolean saved;
 
     /** 在正式捕获前填充原版区块容器，预热和创建输入的时间不计入测量。 */
@@ -200,6 +200,7 @@ public final class UploadBench {
             saved = true;
             Minecraft.getInstance().execute(Minecraft.getInstance()::stop);
         }
+        expectedVisible = Long.bitCount(requested);
         frameStart = now;
         frameCpu = cpu;
         rawCopy = rawBytes = 0;
@@ -212,7 +213,7 @@ public final class UploadBench {
     public void recordPacket(int bytes) {
         rawBytes += bytes;
     }
-    /** FFM 捕获交接完成，随后由原生帧排空建网与发布工作。 */
+    /** FFM 捕获交接完成，原生帧随后回收上一批并派发本批。 */
     public void endCapture() {
         captureEnd = System.nanoTime();
     }
@@ -232,8 +233,8 @@ public final class UploadBench {
         }
         count = (int)visible.invokeExact(app, 0, timing, TIMING_WORDS);
         stages = timing.toArray(JAVA_LONG);
-        if (count < 0 || count > 64)
-            throw new IllegalStateException("invalid visibility");
+        if (count != expectedVisible)
+            throw new IllegalStateException("terrain publication did not match the previous frame");
         if (count == 64 && finish == 0) {
             long wait = System.nanoTime();
             if ((int)visible.invokeExact(app, 1, timing, TIMING_WORDS) != 64)

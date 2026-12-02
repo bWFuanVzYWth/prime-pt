@@ -1,9 +1,11 @@
 //! 管理三维覆盖、每块的捕获缓存与 BLAS，以及引用已发布覆盖的 TLAS。
+use crate::terrain_frame::{
+    BuildInput, CapturedBuild, FrameWork, FrameWorker, RegionMeshes, SlotPacket,
+};
 use laser_engine::chunk_manager::{
     self, Bounds, Budget, Build, Chunk, Config, Handle, Plan, State, Target, Ticket, VisibleChange,
 };
 use prime_renderer::{LiveRenderer, RayGeometry, Result};
-use rayon::prelude::*;
 use std::collections::HashMap;
 use terrain::{Terrain, VirtualSection};
 
@@ -41,8 +43,7 @@ fn block_regions(pos: [i32; 3], mut visit: impl FnMut([i64; 3], u64)) {
 }
 
 struct Region {
-    rectangles: terrain::RectangleCache,
-    batch: VirtualSection,
+    meshes: RegionMeshes,
     geometry: Option<RayGeometry>,
     dirty: u64,
 }
@@ -61,76 +62,10 @@ enum Capture {
 struct PartialBatch {
     build: Build,
     remaining: u64,
+    pieces: Vec<SlotPacket>,
     batch: VirtualSection,
     center: [i64; 3],
 }
-/// 宿主复用 FFM 缓冲，故仅保存目录后方的槽数据。请求由区块管理器独占至帧末。
-struct CapturedBuild {
-    build: Build,
-    mask: u64,
-    slots: Vec<u8>,
-    batch: VirtualSection,
-}
-
-struct PreparedBuild {
-    #[cfg(feature = "upload-bench")]
-    stages: [std::time::Duration; 4],
-    #[cfg(feature = "upload-bench")]
-    slots: Vec<[u64; 6]>,
-    #[cfg(feature = "upload-bench")]
-    bands: Vec<[u64; 3]>,
-    batch: VirtualSection,
-    rectangles: terrain::RectangleCache,
-    geometry: Option<prime_renderer::PreparedSection>,
-}
-
-impl CapturedBuild {
-    fn prepare(
-        &mut self,
-        previous: Option<&Region>,
-        catalog: &Terrain,
-        materials: prime_renderer::SectionMaterials<'_>,
-    ) -> Result<Option<PreparedBuild>> {
-        let mut batch = std::mem::take(&mut self.batch);
-        #[cfg(feature = "upload-bench")]
-        let start = std::time::Instant::now();
-        #[cfg(feature = "upload-bench")]
-        let slots = catalog.profile_captured(&self.slots, &mut batch, self.mask)?;
-        #[cfg(not(feature = "upload-bench"))]
-        catalog.build_captured(&self.slots, &mut batch, self.mask)?;
-        if previous.is_some_and(|old| !batch.retain_changes(&old.batch)) {
-            return Ok(None);
-        }
-        #[cfg(feature = "upload-bench")]
-        let meshed = std::time::Instant::now();
-        let mut packer = terrain::RectanglePacker::default();
-        let ((v, a, i, e), rectangles) = batch.pack_update(
-            previous.map(|r| (&r.batch, &r.rectangles)),
-            catalog,
-            &mut packer,
-        );
-        #[cfg(feature = "upload-bench")]
-        let packed = std::time::Instant::now();
-        let geometry = materials.prepare(v, a, i, e, catalog.worker_pool())?;
-        Ok(Some(PreparedBuild {
-            #[cfg(feature = "upload-bench")]
-            slots,
-            #[cfg(feature = "upload-bench")]
-            bands: packer.band_times,
-            #[cfg(feature = "upload-bench")]
-            stages: [
-                meshed - start,
-                packer.merge_time,
-                (packed - meshed).saturating_sub(packer.merge_time),
-                packed.elapsed(),
-            ],
-            batch,
-            rectangles,
-            geometry,
-        }))
-    }
-}
-
 #[cfg(feature = "upload-bench")]
 #[derive(Default)]
 pub(super) struct UploadTimings {
@@ -139,6 +74,9 @@ pub(super) struct UploadTimings {
     pub retire: std::time::Duration,
     pub retire_geometry: std::time::Duration,
     pub retired_regions: u64,
+    pub frame: u64,
+    pub received_frame: u64,
+    pub issued_jobs: u64,
     pub dynamic: std::time::Duration,
     pub presented: std::time::Duration,
     pub upload: std::time::Duration,
@@ -162,6 +100,13 @@ pub(super) struct World {
     pub(super) band_samples: Vec<[u64; 3]>,
     pending_opacity: Option<mc_opacity::Catalog>,
     pending_presets: Option<Vec<u8>>,
+    worker: Option<FrameWorker>,
+    in_flight: bool,
+    #[cfg(feature = "upload-bench")]
+    frame: u64,
+    tickets: Vec<Build>,
+    catalog_deltas: Vec<Vec<u8>>,
+    retired: Vec<RegionMeshes>,
     captures: Vec<CapturedBuild>,
     partial: Option<PartialBatch>,
     center: [i64; 3],
@@ -195,6 +140,13 @@ impl World {
             band_samples: Vec::new(),
             pending_opacity: None,
             pending_presets: None,
+            worker: None,
+            in_flight: false,
+            #[cfg(feature = "upload-bench")]
+            frame: 0,
+            tickets: Vec::new(),
+            catalog_deltas: Vec::new(),
+            retired: Vec::new(),
             captures: Vec::new(),
             renderer,
             origin: [0; 3],
@@ -225,6 +177,16 @@ impl World {
             self.regions
                 .cancel(capture.build.ticket)
                 .expect("queued capture");
+        }
+        if let Some(i) = self
+            .tickets
+            .iter()
+            .position(|b| Some(b.chunk) == self.regions.chunk(handle))
+        {
+            let build = self.tickets.swap_remove(i);
+            self.regions
+                .cancel(build.ticket)
+                .expect("in-flight capture");
         }
         if let Some(partial) = &mut self.partial {
             if self.regions.chunk(handle) == Some(partial.build.chunk) {
@@ -308,7 +270,7 @@ impl World {
         heights: [i32; 2],
         allow_build: bool,
     ) -> Result<([i32; 3], u64)> {
-        self.plan_with_scene(
+        let result = self.plan_with_scene(
             pos,
             settings,
             reload,
@@ -320,7 +282,11 @@ impl World {
                     .replace_translations(geometry, placements)?;
                 Ok(())
             },
-        )
+        )?;
+        if !allow_build && !reload {
+            self.dispatch_captures()?;
+        }
+        Ok(result)
     }
 
     pub(super) fn plan_with_scene(
@@ -340,14 +306,15 @@ impl World {
         if self.capture.is_some() {
             return Err("missing capture response".into());
         }
-        let new_center = pos.map(|v| i64::from(v.div_euclid(64)));
-        if reload || self.settings != Some(settings) {
-            // 域或目录换代时后面的 State 将整体替换；队列中还没有 GPU 资源。
-            self.captures.clear();
-        } else if !allow_build || new_center != self.center {
-            self.finish_captures()?;
+        self.center = pos.map(|v| i64::from(v.div_euclid(64)));
+        // 当前帧的规划和原始捕获与上一批并行。只有绘制前的发布或资源换代需要归还目录。
+        if self.in_flight && (!allow_build || reload || self.settings != Some(settings)) {
+            self.collect_frame(reload || self.settings != Some(settings))?;
         }
-        self.center = new_center;
+        if reload || self.settings != Some(settings) {
+            self.captures.clear();
+            self.catalog_deltas.clear();
+        }
         if let Some(partial) = self.partial.take_if(|partial| {
             reload || self.settings != Some(settings) || partial.center != self.center
         }) {
@@ -399,6 +366,7 @@ impl World {
             &mut self.output,
         );
         for canceled in self.output.coverage.cancellations() {
+            self.tickets.retain(|build| build.ticket != canceled.ticket);
             self.captures
                 .retain(|work| work.build.ticket != canceled.ticket);
             self.partial
@@ -450,6 +418,7 @@ impl World {
                     self.timings.retire_geometry += gpu.elapsed();
                 }
             }
+            self.retired.push(region.meshes);
         }
         #[cfg(feature = "upload-bench")]
         {
@@ -465,12 +434,7 @@ impl World {
             return Ok((build.chunk.coord.map(|v| (v * 4) as i32), mask));
         }
         let build = match self.output.builds.requests() {
-            [] => {
-                if allow_build {
-                    self.finish_captures()?;
-                }
-                return Ok(([0; 3], 0));
-            }
+            [] => return Ok(([0; 3], 0)),
             &[build] => build,
             _ => return Err("single capture plan exceeded its request budget".into()),
         };
@@ -547,9 +511,17 @@ impl World {
             self.origin = origin;
         }
         publication.commit_with(|old, next| {
-            next.batch.inherit_unchanged(&mut old.batch);
-            next.rectangles.inherit(&mut old.rectangles);
+            next.meshes.batch.inherit_unchanged(&mut old.meshes.batch);
+            next.meshes.rectangles.inherit(&mut old.meshes.rectangles);
         });
+        Ok(())
+    }
+
+    /// 稀有的动态模板独立重载也需要完整地形目录。
+    pub(super) fn collect_for_models(&mut self) -> Result<()> {
+        if self.in_flight {
+            self.collect_frame(false)?;
+        }
         Ok(())
     }
 
@@ -579,10 +551,6 @@ impl World {
         missing: u64,
         remaining: u64,
     ) -> Result<()> {
-        // 目录可含已有状态的覆盖。先结束依赖旧目录的任务，纯槽包共享同一只读代。
-        if !self.captures.is_empty() && self.catalog.changes_captured_rules(packet)? {
-            self.finish_captures()?;
-        }
         let (build, mask) = match self.capture.take().ok_or("unexpected capture response")? {
             Capture::Catalog if missing == 0 && remaining == 0 => {
                 if self.pending_presets.is_some() {
@@ -619,138 +587,245 @@ impl World {
             Capture::Sections(build, _)
                 if missing != 0 && missing < (1 << 36) && remaining == 0 =>
             {
+                let (delta, slots) = Terrain::split_capture(packet)?;
+                if !slots.is_empty() {
+                    return Err("unexpected slots for missing columns".into());
+                }
+                if !delta.is_empty() {
+                    self.catalog_deltas.push(delta.to_vec());
+                }
                 self.partial = None;
-                self.catalog
-                    .apply(packet, &mut VirtualSection::default(), 0)?;
                 self.waiting.insert(build.chunk, (build.ticket, missing));
                 return Ok(());
             }
             _ => return Err("invalid dependency mask".into()),
         };
-        let mut batch = self
+        let (mut pieces, batch) = self
             .partial
             .take()
-            .map(|partial| partial.batch)
+            .map(|p| (p.pieces, p.batch))
             .unwrap_or_default();
-        let slots = self.catalog.install_catalog_delta(packet)?;
+        let slots = self.queue_delta(packet)?;
+        pieces.push(SlotPacket {
+            epoch: self.catalog_deltas.len(),
+            mask,
+            slots: slots.to_vec(),
+        });
         if remaining != 0 {
-            self.catalog.prepare_workers()?;
-            self.catalog.build_captured(slots, &mut batch, mask)?;
             self.partial = Some(PartialBatch {
                 build,
                 remaining,
+                pieces,
                 batch,
                 center: self.center,
             });
-            return Ok(());
+        } else {
+            self.captures.push(CapturedBuild {
+                build,
+                pieces,
+                batch,
+            });
         }
-        self.captures.push(CapturedBuild {
-            build,
-            mask,
-            slots: slots.to_vec(),
-            batch,
-        });
         Ok(())
     }
 
-    fn finish_captures(&mut self) -> Result<()> {
-        if self.captures.is_empty() {
+    fn queue_delta<'a>(&mut self, packet: &'a [u8]) -> Result<&'a [u8]> {
+        let (delta, slots) = Terrain::split_capture(packet)?;
+        if !delta.is_empty() {
+            self.catalog_deltas.push(delta.to_vec());
+        }
+        Ok(slots)
+    }
+
+    /// 每个绘制帧恰好调用一次。上一批必须已归还，宿主在下一帧才消费本次派发的结果。
+    pub(super) fn dispatch_captures(&mut self) -> Result<()> {
+        debug_assert!(!self.in_flight);
+        #[cfg(feature = "upload-bench")]
+        {
+            self.frame += 1;
+            self.timings.frame = self.frame;
+            self.timings.issued_jobs = self.captures.len() as u64;
+        }
+        if self.captures.is_empty() && self.catalog_deltas.is_empty() {
+            if !self.retired.is_empty() {
+                self.catalog.prepare_workers()?;
+                let retired = std::mem::take(&mut self.retired);
+                RegionMeshes::retire(retired, &self.catalog);
+            }
             return Ok(());
         }
         self.catalog.prepare_workers()?;
-        #[cfg(feature = "upload-bench")]
-        let batch_start = std::time::Instant::now();
-        let catalog = &self.catalog;
-        let pool = catalog.worker_pool().expect("prepared section workers");
-        let (materials, mut gpu) = self.renderer.section_upload();
-        let regions = &self.regions;
-        let captures = &mut self.captures;
-        let mut ready = Vec::with_capacity(captures.len());
-        // 渲染线程在池外消费。发送者随并行遍历结束而关闭，队列上限就是本轮请求数。
-        let result: Result<()> = pool.in_place_scope(|scope| {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let work = &mut captures[..];
-            scope.spawn(move |_| {
-                let _ = work
-                    .par_iter_mut()
-                    .enumerate()
-                    .try_for_each(|(index, job)| {
-                        let prepared = (|| -> Result<_> {
-                            let handle = regions
-                                .find(job.build.chunk)
-                                .ok_or("capture lost its region")?;
-                            Ok((
-                                handle,
-                                job.prepare(regions.resource(handle), catalog, materials)?,
-                            ))
-                        })();
-                        sender.send((index, prepared)).map_err(|_| ())
-                    });
+        if self.worker.is_none() {
+            self.worker = Some(FrameWorker::new()?);
+        }
+        let mut inputs = Vec::with_capacity(self.captures.len());
+        for capture in self.captures.drain(..) {
+            let build = capture.build;
+            let handle = self
+                .regions
+                .find(build.chunk)
+                .ok_or("capture lost its region")?;
+            let previous = self
+                .regions
+                .resource_mut(handle)
+                .map(|r| std::mem::take(&mut r.meshes));
+            self.tickets.push(build);
+            inputs.push(BuildInput {
+                handle,
+                capture,
+                previous,
             });
-            loop {
-                #[cfg(feature = "upload-bench")]
-                let wait = std::time::Instant::now();
-                let Ok((index, prepared)) = receiver.recv() else {
-                    break;
-                };
-                #[cfg(feature = "upload-bench")]
-                {
-                    self.timings.receive_wait += wait.elapsed();
-                    if ready.is_empty() {
-                        self.timings.first_ready += batch_start.elapsed();
-                    }
+        }
+        let partial = self
+            .partial
+            .as_mut()
+            .filter(|p| !p.pieces.is_empty() && !self.catalog_deltas.is_empty())
+            .map(|p| CapturedBuild {
+                build: p.build,
+                pieces: std::mem::take(&mut p.pieces),
+                batch: std::mem::take(&mut p.batch),
+            });
+        let work = FrameWork {
+            #[cfg(feature = "upload-bench")]
+            frame: self.frame,
+            partial,
+            deltas: std::mem::take(&mut self.catalog_deltas),
+            catalog: std::mem::take(&mut self.catalog),
+            materials: self.renderer.take_frame_materials(),
+            inputs,
+            retired: std::mem::take(&mut self.retired),
+        };
+        self.worker.as_ref().unwrap().submit(work)?;
+        self.in_flight = true;
+        Ok(())
+    }
+
+    /// 归还目录与旧缓存，检查仍有效的票据，再按规划顺序上传。换代时撤销整批。
+    fn collect_frame(&mut self, discard: bool) -> Result<()> {
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
+        let output = self.worker.as_ref().unwrap().receive()?;
+        self.in_flight = false;
+        self.catalog = output.catalog;
+        self.renderer.restore_frame_materials(output.materials);
+        #[cfg(feature = "upload-bench")]
+        {
+            self.timings.received_frame = output.frame;
+            let wait = start.elapsed();
+            self.timings.first_ready += wait;
+            self.timings.receive_wait += wait;
+            self.timings.batch += wait;
+        }
+        let mut builds = output.builds;
+        for job in &mut builds {
+            if let Some(old) = job.previous.take() {
+                if let Some(region) = self.regions.resource_mut(job.handle) {
+                    region.meshes = old;
+                } else {
+                    self.retired.push(old);
                 }
-                let (handle, prepared) = prepared?;
+            }
+        }
+        if let Some(capture) = output.partial {
+            let ticket = capture.build.ticket;
+            if let Some(partial) = self.partial.as_mut().filter(|p| p.build.ticket == ticket) {
+                partial.batch = capture.batch;
+            } else if let Some(complete) =
+                self.captures.iter_mut().find(|p| p.build.ticket == ticket)
+            {
+                complete.batch = capture.batch;
+            }
+        }
+        if let Err(error) = output.status {
+            for job in self.tickets.drain(..) {
+                self.regions.fail(job.ticket)?;
+            }
+            return Err(error);
+        }
+        // 零额度帧可以直接到达新位置，尚未运行捕获规划。先撤回域外根，再检查或上传结果。
+        if !discard {
+            let target = Target::new(self.center)?;
+            let config = *self.regions.config();
+            for i in (0..self.tickets.len()).rev() {
+                if !config.contains_root(self.tickets[i].chunk, target) {
+                    self.regions.cancel(self.tickets.swap_remove(i).ticket)?;
+                }
+            }
+        }
+        let (builds, stale): (Vec<_>, Vec<_>) = builds
+            .into_iter()
+            .partition(|job| !discard && self.tickets.iter().any(|b| b.ticket == job.build.ticket));
+        if !stale.is_empty() {
+            self.catalog
+                .worker_pool()
+                .unwrap()
+                .spawn_fifo(move || drop(stale));
+        }
+        if discard {
+            for job in self.tickets.drain(..) {
+                self.regions.cancel(job.ticket)?;
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "upload-bench")]
+        let start = std::time::Instant::now();
+        let mut ready = Vec::with_capacity(builds.len());
+        let result: Result<()> = (|| {
+            let validated = builds
+                .into_iter()
+                .map(|job| Ok((job.build, job.handle, job.result?)))
+                .collect::<Result<Vec<_>>>()?;
+            for (build, handle, prepared) in validated {
                 let region = if let Some(prepared) = prepared {
                     #[cfg(feature = "upload-bench")]
                     {
                         self.timings.sampled_slots += prepared.slots.len();
                         self.slot_samples.extend(prepared.slots);
                         self.band_samples.extend(prepared.bands);
-                    }
-                    #[cfg(feature = "upload-bench")]
-                    if let Some(mesh) = &prepared.geometry {
-                        for (peak, time) in
-                            self.timings.material.iter_mut().zip(mesh.material_times)
-                        {
+                        if let Some(mesh) = &prepared.geometry {
+                            for (peak, time) in
+                                self.timings.material.iter_mut().zip(mesh.material_times)
+                            {
+                                *peak = (*peak).max(time);
+                            }
+                            for (sum, value) in
+                                self.timings.counts.iter_mut().zip(mesh.bench_counts())
+                            {
+                                *sum += value;
+                            }
+                        }
+                        for (peak, time) in self.timings.stages.iter_mut().zip(prepared.stages) {
                             *peak = (*peak).max(time);
                         }
-                        for (sum, value) in self.timings.counts.iter_mut().zip(mesh.bench_counts())
-                        {
-                            *sum += value;
-                        }
                     }
                     #[cfg(feature = "upload-bench")]
-                    let start = std::time::Instant::now();
+                    let upload = std::time::Instant::now();
                     let geometry = match prepared.geometry {
-                        Some(mesh) => Some(
-                            mesh.upload(gpu.as_deref_mut().ok_or("missing material catalog")?)?,
-                        ),
+                        Some(mesh) => Some(mesh.upload(self.renderer.dispatch()?)?),
                         None => None,
                     };
                     #[cfg(feature = "upload-bench")]
                     {
-                        self.timings.upload += start.elapsed();
-                        for (peak, stage) in self.timings.stages.iter_mut().zip(prepared.stages) {
-                            *peak = (*peak).max(stage);
-                        }
+                        self.timings.upload += upload.elapsed();
                     }
                     Some(Region {
-                        batch: prepared.batch,
-                        rectangles: prepared.rectangles,
+                        meshes: RegionMeshes {
+                            batch: prepared.batch,
+                            rectangles: prepared.rectangles,
+                        },
                         geometry,
                         dirty: 0,
                     })
                 } else {
                     None
                 };
-                ready.push((index, handle, region));
+                ready.push((build, handle, region));
             }
             Ok(())
-        });
+        })();
         #[cfg(feature = "upload-bench")]
         {
-            self.timings.batch += batch_start.elapsed();
+            self.timings.batch += start.elapsed();
         }
         if let Err(error) = result {
             for (_, _, region) in ready {
@@ -758,20 +833,19 @@ impl World {
                     self.renderer.dispatch()?.release_geometry(id)?;
                 }
             }
-            for work in captures.drain(..) {
-                self.regions.fail(work.build.ticket)?;
+            for job in self.tickets.drain(..) {
+                self.regions.fail(job.ticket)?;
             }
             return Err(error);
         }
-        // 录制顺序由就绪时间决定，覆盖仍按规划的顺序发布。
-        ready.sort_unstable_by_key(|row| row.0);
-        let mut pending = captures.drain(..).zip(ready);
-        while let Some((work, (_, handle, region))) = pending.next() {
-            let ticket = work.build.ticket;
+        self.tickets.clear();
+        let mut ready = ready.into_iter();
+        while let Some((build, handle, region)) = ready.next() {
+            let ticket = build.ticket;
             let result = if let Some(region) = region {
                 self.regions
                     .complete(ticket, region)
-                    .map_err(|rejected| (rejected.error, rejected.resource.geometry))
+                    .map_err(|r| (r.error, r.resource.geometry))
             } else {
                 self.regions
                     .complete_unchanged(ticket)
@@ -783,17 +857,17 @@ impl World {
                                 .dirty = 0;
                         }
                     })
-                    .map_err(|error| (error, None))
+                    .map_err(|e| (e, None))
             };
             if let Err((error, geometry)) = result {
                 if let Some(id) = geometry {
                     self.renderer.dispatch()?.release_geometry(id)?;
                 }
-                for (job, (_, _, region)) in pending {
+                for (job, _, region) in ready {
                     if let Some(id) = region.and_then(|r| r.geometry) {
                         self.renderer.dispatch()?.release_geometry(id)?;
                     }
-                    self.regions.fail(job.build.ticket)?;
+                    self.regions.fail(job.ticket)?;
                 }
                 return Err(error.into());
             }
@@ -855,6 +929,9 @@ mod tests {
             assert_eq!(world.regions.visible().count(), 0);
         }
         assert_eq!(world.plan([0; 3], 0, false, [0, 3], false).unwrap().1, 0);
+        assert!(world.in_flight);
+        assert_eq!(world.regions.visible().count(), 0);
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
         assert_eq!(world.output.coverage.patches().len(), 4);
         assert_eq!(world.regions.visible().count(), 4);
         world.plan([0; 3], 0, false, [0, 3], false).unwrap();
@@ -888,7 +965,8 @@ mod tests {
         world
             .respond_slice(bytemuck::cast_slice(&[0u32; 4]), 0, 0)
             .unwrap();
-        assert!(world.finish_captures().is_err());
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
+        assert!(world.plan([0; 3], 0, false, [0, 3], false).is_err());
         assert_eq!(world.regions.visible().count(), 0);
         for _ in 0..2 {
             assert_eq!(plan(&mut world).1, u64::MAX);
@@ -897,7 +975,77 @@ mod tests {
                 .unwrap();
         }
         world.plan([0; 3], 0, false, [0, 3], false).unwrap();
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
         assert_eq!(world.regions.visible().count(), 2);
+    }
+
+    #[test]
+    fn edit_between_frames_replaces_the_in_flight_ticket() {
+        let mut world = World::new(LiveRenderer::default());
+        world.regions =
+            State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
+        world.settings = Some(0);
+        let plan = |w: &mut World, capture| w.plan([0; 3], 0, false, [0, 3], capture).unwrap().1;
+        let mut empty = vec![0u32; 4];
+        for slot in 0..64 {
+            empty.extend([slot, 0]);
+        }
+        assert_eq!(plan(&mut world, true), u64::MAX);
+        world
+            .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+            .unwrap();
+        plan(&mut world, false);
+        let old = world.tickets[0].ticket;
+        world.terrain_event([8; 3], TerrainEvent::BlockChanged);
+        assert_eq!(plan(&mut world, true), u64::MAX);
+        assert!(world.in_flight);
+        world
+            .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+            .unwrap();
+        plan(&mut world, false);
+        assert_eq!(world.regions.visible().count(), 0);
+        assert_ne!(world.tickets[0].ticket, old);
+        plan(&mut world, false);
+        assert_eq!(world.regions.visible().count(), 1);
+        assert!(!world.in_flight);
+    }
+
+    #[test]
+    fn zero_budget_teleport_discards_out_of_range_jobs_before_upload() {
+        let mut world = World::new(LiveRenderer::default());
+        world.regions =
+            State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
+        world.settings = Some(0);
+        world.plan([0; 3], 0, false, [0, 3], true).unwrap();
+        // 若处理了已过期的候选，消费帧会报告槽包错误。
+        world.respond_slice(&[0; 16], 0, 0).unwrap();
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
+        world.plan([64000, 0, 0], 0, false, [0, 3], false).unwrap();
+        assert_eq!(world.regions.visible().count(), 0);
+        assert!(!world.in_flight);
+    }
+
+    #[test]
+    fn reload_discards_the_previous_frames_geometry() {
+        let mut world = World::new(LiveRenderer::default());
+        world.regions =
+            State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
+        world.settings = Some(0);
+        world.plan([0; 3], 0, false, [0, 3], true).unwrap();
+        let mut empty = vec![0u32; 4];
+        for slot in 0..64 {
+            empty.extend([slot, 0]);
+        }
+        world
+            .respond_slice(bytemuck::cast_slice(&empty), 0, 0)
+            .unwrap();
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
+        assert!(world.in_flight);
+        world.plan([0; 3], 0, true, [0, 3], false).unwrap();
+        assert!(!world.in_flight);
+        assert!(world.tickets.is_empty());
+        assert_eq!(world.regions.visible().count(), 0);
+        assert!(matches!(world.capture, Some(Capture::Catalog)));
     }
 
     #[test]
@@ -930,6 +1078,8 @@ mod tests {
             .unwrap();
         assert_eq!(plan(&mut world), 0);
         assert_eq!(world.plan([0; 3], 0, false, [0, 3], false).unwrap().1, 0);
+        assert_eq!(world.regions.visible().count(), 0);
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
         assert_eq!(world.regions.visible().count(), 1);
     }
 
@@ -959,7 +1109,44 @@ mod tests {
             .unwrap();
         assert_eq!(plan(&mut world), 0);
         assert_eq!(world.plan([0; 3], 0, false, [0, 3], false).unwrap().1, 0);
+        assert_eq!(world.regions.visible().count(), 0);
+        world.plan([0; 3], 0, false, [0, 3], false).unwrap();
         assert_eq!(world.regions.visible().count(), 1);
+    }
+
+    #[test]
+    fn partial_catalog_delta_returns_to_a_capture_completed_next_frame() {
+        let mut world = World::new(LiveRenderer::default());
+        world.regions =
+            State::new(config().with_bounds(Some(Bounds::new([0; 3], [1; 3]).unwrap())));
+        world.settings = Some(0);
+        let plan = |w: &mut World, capture| w.plan([0; 3], 0, false, [0, 3], capture).unwrap().1;
+        assert_eq!(plan(&mut world, true), u64::MAX);
+        // 含一个状态对增量和槽 0，必须在工作帧持有的目录中解包。
+        let first = [0u32, 0, 0, 12, 0, 0, 0, 0, 0];
+        world
+            .respond_slice(bytemuck::cast_slice(&first), 0, !1)
+            .unwrap();
+        plan(&mut world, false);
+        assert!(world.in_flight);
+        assert_eq!(plan(&mut world, true), !1);
+        let mut packet = vec![0u32; 4];
+        for slot in 1..64 {
+            packet.extend([slot, 0]);
+        }
+        world
+            .respond_slice(bytemuck::cast_slice(&packet), 0, 0)
+            .unwrap();
+        plan(&mut world, false);
+        assert_eq!(world.regions.visible().count(), 0);
+        plan(&mut world, false);
+        let handle = world.regions.find(Chunk::new([0; 3], 0)).unwrap();
+        let mut first_only = VirtualSection::default();
+        world
+            .catalog
+            .build_captured(bytemuck::cast_slice(&[0u32, 0]), &mut first_only, 1)
+            .unwrap();
+        assert!(!first_only.retain_changes(&world.regions.resource(handle).unwrap().meshes.batch));
     }
 
     #[test]
@@ -973,7 +1160,7 @@ mod tests {
                 let (_, mask) = world.plan([0, y, 0], 0, false, [-4, 47], true).unwrap();
                 if mask == 0 {
                     world.plan([0, y, 0], 0, false, [-4, 47], false).unwrap();
-                    if world.output.coverage.patches().is_empty() {
+                    if !world.in_flight && world.output.coverage.patches().is_empty() {
                         return;
                     }
                     continue;
@@ -1025,6 +1212,8 @@ mod tests {
         );
         assert!(world.output.coverage.patches().is_empty());
         assert_eq!(world.static_generation, generation);
+        world.plan([0, 512, 0], 0, false, [-4, 47], false).unwrap();
+        world.plan([0, 512, 0], 0, false, [-4, 47], false).unwrap();
         assert_eq!(world.regions.resource(overlap).unwrap().dirty, 0);
         // 即使本帧构建额度已耗尽，瞬移也会在一次规划中撤下所有旧叶。
         assert!(world.regions.visible().count() > 8);

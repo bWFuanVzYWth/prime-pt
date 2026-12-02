@@ -614,6 +614,26 @@ pub struct SectionMaterials<'a> {
     pub(super) mapped: bool,
 }
 
+/// 工作帧独占的 CPU 材质目录。GPU 地址及绘制状态仍属于渲染器。
+pub struct FrameMaterials {
+    pub(super) mode: Renderer,
+    pub(super) keys: Vec<DecodeKey>,
+    pub(super) atlas: Option<mers::Atlas>,
+    pub(super) mapped: bool,
+}
+
+impl FrameMaterials {
+    /// 在同一批次的并行计算中借用已冻结的材质与 SBT 顺序。
+    pub fn view(&self) -> SectionMaterials<'_> {
+        SectionMaterials {
+            mode: self.mode,
+            keys: &self.keys,
+            atlas: self.atlas.as_ref(),
+            mapped: self.mapped,
+        }
+    }
+}
+
 /// 已完成 CPU 材质分组的单区块。仅由持有对应 Vulkan 资源代的调用者提交。
 pub struct PreparedSection {
     /// 材质解码、分桶、各段编码和 BLAS 属性拼装的墙钟时间，供区块基准采样。

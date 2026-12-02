@@ -79,6 +79,17 @@ def summarize(output, world, fly):
                "first_position": [frames[0][k] for k in ("x", "y", "z")],
                "last_position": [frames[-1][k] for k in ("x", "y", "z")],
                "max_client_columns": max(f["columns"] for f in frames), "longest_frames": worst}
+    if "received_frame" in frames[0]:
+        received = [f for f in frames if f["received_frame"]]
+        if not received or any(f["received_frame"] + 1 != f["frame_number"] for f in received):
+            raise RuntimeError("terrain batch crossed the wrong frame boundary")
+        if any(prev["issued_jobs"] and cur["received_frame"] != prev["frame_number"]
+               for prev, cur in zip(frames, frames[1:])):
+            raise RuntimeError("terrain batch was not received on the following frame")
+        waits = sorted(f["receive_wait_ns"] / 1e6 for f in received)
+        summary["pipeline"] = {"received_batches": len(received),
+                               "wait_ms": {k: waits[math.ceil(q * len(waits)) - 1]
+                                           for k, q in (("p50", .5), ("p95", .95), ("max", 1))}}
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf8")
     return summary
 
