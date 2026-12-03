@@ -34,8 +34,8 @@ struct ShadingPoint {
     float3 normal, view;
 };
 
-// 32 个标量 / 128 B：跨阴影查询的表面状态，无资源指针，无完整 OpaqueState。
-// bsdf.ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
+// 30 个标量 / 120 B：跨阴影查询的表面状态，无资源指针，无完整 OpaqueState。
+// bsdf.energy_ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
 struct PreparedSurface {
     ShadingPoint point;
     openpbr::kernel::CompactOpaqueState bsdf;

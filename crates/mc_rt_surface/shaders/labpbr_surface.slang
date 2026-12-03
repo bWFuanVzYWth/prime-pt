@@ -1,5 +1,6 @@
 module labpbr_surface;
 import contract_surface;
+import compact_opaque;
 
 namespace labpbr {
 /// 从命中处已过滤、调色后的线性底色构造不透明 OpenPBR 材料。各参数满足 OpenPBR 的输入域，
@@ -14,8 +15,8 @@ public func opaque_material(color : float3, roughness : float, ior : float, meta
     material.surface = float4(ior, metalness, thin_subsurface, 0);
     if (thin_subsurface > 0) {
         // 薄层将 2/3 能量分给反射。底色表示期望的反射颜色，反推反照率并等比封顶。
-        let peak = max(color.x, max(color.y, color.z));
-        material.set_subsurface_albedo(saturate(color * (1.5 / max(1.0, 1.5 * peak))));
+        material.set_subsurface_albedo(
+            saturate(color * openpbr::kernel::mers_subsurface_scale(color)));
     }
     return material;
 }

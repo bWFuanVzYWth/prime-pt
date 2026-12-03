@@ -13,7 +13,6 @@ import opaque_state;
 import service_sample;
 import service_sanitization;
 import materials;
-import labpbr_surface;
 import brdf;
 import camera;
 import math;

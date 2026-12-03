@@ -13,13 +13,11 @@ func prepare_surface(MaterialHit hit, float3 view) -> PreparedSurface {
     PreparedSurface surface = {};
     surface.point = {hit.endpoint, hit.normal_or_extinction, view};
     if (hit.ior > 0.) {
-        let material = labpbr::opaque_material(saturate(hit.color), hit.roughness, hit.ior,
-                                               hit.metalness, hit.thin, true);
         EnergyLut energy = {};
         let frame = openpbr::kernel::frame_from_normal(surface.point.normal);
         surface.bsdf = openpbr::kernel::prepare_compact_opaque(
-            energy, material.base_roughness.xyz, material.subsurface_albedo(), hit.roughness,
-            hit.ior, hit.thin, hit.metalness, openpbr::kernel::to_local(frame, view));
+            energy, saturate(hit.color), hit.roughness, hit.ior, hit.thin, hit.metalness,
+            openpbr::kernel::to_local(frame, view));
     } else {
         surface.bsdf.color = hit.color;
     }
@@ -56,7 +54,7 @@ func sample_direct_family(uint family, PreparedSurface surface, sampling::Cycles
     DirectLightWork work = {};
     let point = surface.point;
     let bsdf = surface.bsdf;
-    if (bsdf.ior > 0. && bsdf.metalness == 1. && bsdf.alpha < 1e-4)
+    if (bsdf.energy_ior > 0. && bsdf.metalness == 1. && bsdf.alpha < 1e-4)
         return work;
     if (family == 0) {
         work.density = lighting::sample_local(point.endpoint, sampler, domain, work.light, work.wi);
@@ -84,7 +82,7 @@ func evaluate_direct_response(PreparedSurface surface, float3 wi, float density,
         (surface.bsdf.subsurface <= 0. && dot(geometric, wi) <= 0.))
         return 0.;
     openpbr::kernel::SurfaceEvaluation e;
-    if (surface.bsdf.ior > 0.) {
+    if (surface.bsdf.energy_ior > 0.) {
         let frame = openpbr::kernel::frame_from_normal(point.normal);
         let expanded = openpbr::kernel::expand_compact_opaque(surface.bsdf);
         let value =
@@ -133,7 +131,7 @@ func advance_surface(PreparedSurface surface, sampling::CyclesPure sampler, uint
     let uv = sampler.sample_2d(domain | BSDF_UV);
     float3 outgoing;
     float pdf;
-    if (surface.bsdf.ior > 0.) {
+    if (surface.bsdf.energy_ior > 0.) {
         let frame = openpbr::kernel::frame_from_normal(point.normal);
         let expanded = openpbr::kernel::expand_compact_opaque(surface.bsdf);
         let scatter = openpbr::kernel::sample_opaque_marginal(

@@ -12,8 +12,8 @@ OpenPBR 的持久状态和纯算术展开位于引擎 `openpbr/shaders/compact_o
 | `MaterialHit` | 24 words / 96 B | 一次材质追踪的查询输入/命中输出 |
 | `PathState` | 11 words / 44 B | raygen 的吞吐、介质和前一跳 MIS 状态 |
 | `ShadingPoint` | 13 words / 52 B | 当前表面的几何误差界、法线、入射方向 |
-| `CompactOpaqueState` | 19 words / 76 B | 该入射方向的一份材质/能量/提案权重 |
-| `PreparedSurface` | 32 words / 128 B | 包含上面 point 与 compact BSDF，跨两次阴影查询 |
+| `CompactOpaqueState` | 17 words / 68 B | MERS 材质、能量、SSS 缩放量和提案权重 |
+| `PreparedSurface` | 30 words / 120 B | 包含上面 point 与 compact BSDF，跨两次阴影查询 |
 | `DirectLightWork` | 14 words / 56 B | 一个灯族的选点与评估，返回前丢弃方向和 PDF |
 | `ShadowSample` | 10 words / 40 B | 一个灯族的阴影查询，消费后释放 |
 | `emitter::HitTriangle` | 9 words / 36 B | 仅命中解码阶段，供位置、法线、面积 PDF 复用 |
@@ -44,12 +44,16 @@ OpenPBR 的持久状态和纯算术展开位于引擎 `openpbr/shaders/compact_o
 
 全部保存为 FP32，没有降低概率、PDF、IOR 或几何误差界精度。
 LUT 的反射补偿与方向反射率被缓存；三组 proposal 的两项权重均原样保存，包含零总能量状态。
-各向同性 alpha 保存一个标量；Fresnel 白色常量、重复基色、kind、透过率等只在使用阶段展开。
-此表示专用于 `metallic_state` 的各向同性不透明支持域，不替代通用 OpenPBR 材料状态。
+各向同性 alpha 保存一个标量；有效 IOR 和导体补偿比例在准备阶段计算一次。
+SSS 颜色由底色和一个缩放量重建，不保存独立 RGB；其余常量、kind、透过率按阶段展开。
+此表示刚好覆盖 MERS 的各向同性不透明支持域，保持完整金属/SSS 混合与多次散射补偿。
+漫反射统一使用余弦半球采样，允许具体路径与旧 EON 映射不同；随机维度及边缘 PDF 契约不变。
+能量表的 44×32×159 RGBA16F 布局、原始数据和硬件插值均保持不变。
 
 ## 验证
 
-引擎 GPU 测试 `compact_state_preserves_observables_and_reads_energy_once`：11,664 个 case，
-对照独立响应/PDF/采样 oracle，检查方向、flags、76 B 布局和 LUT 调用次数。
+引擎 GPU 测试 `mers_compact_state_preserves_observables_and_reads_energy_once`：38,880 个 case，
+对照 CPU 导出的薄层颜色及通用二维 GGX oracle，检查方向、flags、68 B 布局和 LUT 调用次数。
 每个 invocation 独占计数位置，不使用共享/原子计数；两次 evaluate 与一次 sample 的展开不会增加 LUT 查询。
+另有 360 个解析用例检查余弦方向、SSS 两半球响应和完整边缘 PDF，与旧随机方向对齐无关。
 Prime 继续运行 RR 投影/运动、材质特化、介质、天空与两类直接光测试。
