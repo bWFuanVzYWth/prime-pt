@@ -16,6 +16,8 @@ struct Skin {
 [[vk::binding(6, 0)]] public Texture2D<float4> blockAtlas;
 [[vk::binding(7, 0)]] Texture2D<float4> particleAtlas;
 [[vk::binding(8, 0)]] Texture2D<float4> itemAtlas;
+// 图集与 tint 均为 UNORM8；线性色彩表由会话在启动时上传。
+[[vk::binding(18, 0)]] StructuredBuffer<float> srgb8;
 
 // OMM 单面 BLAS 在实例上开启绕序剔除，其余实例显式禁用硬件裁背。
 public extern static const bool USE_OMM = false;
@@ -153,6 +155,13 @@ struct DecodePolicy {
     UvRules overlay_rules;
 };
 
+// 提案和发光查询在同一重复单元内复用 Java 随机 UV 叶；跨单元的浮点舍入退回原选择。
+public struct UvSelection {
+    public uint2 cell;
+    public uint leaf;
+    public bool overlay, valid;
+};
+
 // 按灯号采样其他实例时，从面和动态帧表恢复纹理来源。
 func texture_source(face : Face, instance : uint) -> TextureSource {
     if ((face.flags & TILED) != 0)
@@ -186,6 +195,14 @@ public func bone_pixels(uint instance) -> uint * {
 
 public func light_uv<let attribute_words : uint, let hit_record : bool>(Face face, uint instance,
                                                                         uint2 cell) -> LightUV {
+    UvSelection selected;
+    return light_uv<attribute_words, hit_record>(face, instance, cell, selected);
+}
+public func light_uv<let attribute_words : uint, let hit_record : bool>(Face face, uint instance,
+                                                                        uint2 cell,
+                                                                        out UvSelection selected)
+    -> LightUV {
+    selected = {};
     let src = hit_record ? TextureSource(TEXTURE_SOURCE) : texture_source(face, instance);
     let record = face.words + 1 + face.count + 8 * face.quad;
     if (face.fixedRect || src == TextureSource.Tile) {
@@ -198,9 +215,12 @@ public func light_uv<let attribute_words : uint, let hit_record : bool>(Face fac
         } else {
             let rules = face.words + 1 + (9 + attribute_words) * face.count;
             var root = record[0];
+            let overlay = (face.flags & OVERLAY) != 0 && (rules[root + 1] >> 24) > 1;
             if ((face.flags & OVERLAY) != 0)
-                root += (rules[root + 1] >> 24) > 1 ? 2 : rules[root];
-            let leaf = rules + select_uv(rules, root, record, cell, ALL_UV_RULES);
+                root += overlay ? 2 : rules[root];
+            let offset = select_uv(rules, root, record, cell, ALL_UV_RULES);
+            selected = {cell, offset, overlay, true};
+            let leaf = rules + offset;
             mapping = leaf[1];
             coords = leaf + 2;
         }
@@ -252,7 +272,10 @@ public func light_uv<let attribute_words : uint, let hit_record : bool>(Face fac
 
 public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     static func decode_rgb(value : float3) -> float3 {
-        return linear_rgb ? color::Bt709(value).to_linear_bt709().value() : value;
+        if (!linear_rgb)
+            return value;
+        let p = uint3(round(saturate(value) * 255.));
+        return float3(srgb8[p.x], srgb8[p.y], srgb8[p.z]);
     }
     static func decode_texel(value : float4) -> float4 {
         return float4(decode_rgb(value.rgb), value.a);
@@ -280,29 +303,40 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     }
 
     static func sample_tile(face : Face, rect : uint *, rules : uint *, primitive : uint,
-                            bary : float2, policy : DecodePolicy) -> SurfaceSample {
+                            bary : float2, policy : DecodePolicy, selected : UvSelection)
+        -> SurfaceSample {
         let tile = locate_tile(rect, primitive, bary);
         var root = rect[0];
+        uint leaf;
+        int2 pixel;
+        float4 texel;
+        uint tint = face.flags;
+        bool on_overlay = false;
+        let reuse = selected.valid && all(selected.cell == tile.cell);
         if (policy.overlay) {
-            let leaf = select_uv(rules, root + 2, rect, tile.cell, policy.overlay_rules);
-            let pixel = leaf_texel(rules + leaf, tile, policy.overlay_rules);
-            let top = blockAtlas.Load(int3(pixel, 0));
-            if (top.a >= CUTOUT_ALPHA)
-                return {decode_texel(top) * float4(tint_rgb(rules[root + 1]), 1),
-                        rules[root + 1] >> 24,
-                        pixel,
-                        0,
-                        true,
-                        leaf};
-            root += rules[root];
+            leaf = reuse && selected.overlay
+                       ? selected.leaf
+                       : select_uv(rules, root + 2, rect, tile.cell, policy.overlay_rules);
+            pixel = leaf_texel(rules + leaf, tile, policy.overlay_rules);
+            texel = blockAtlas.Load(int3(pixel, 0));
+            on_overlay = texel.a >= CUTOUT_ALPHA;
+            if (on_overlay)
+                tint = rules[root + 1];
+            else
+                root += rules[root];
         }
-        let leaf = select_uv(rules, root, rect, tile.cell, policy.base_rules);
-        let pixel = leaf_texel(rules + leaf, tile, policy.base_rules);
-        return {decode_texel(blockAtlas.Load(int3(pixel, 0))) * float4(tint_rgb(face.flags), 1),
-                0,
+        if (!on_overlay) {
+            leaf = reuse && !selected.overlay
+                       ? selected.leaf
+                       : select_uv(rules, root, rect, tile.cell, policy.base_rules);
+            pixel = leaf_texel(rules + leaf, tile, policy.base_rules);
+            texel = blockAtlas.Load(int3(pixel, 0));
+        }
+        return {decode_texel(texel) * float4(tint_rgb(tint), 1),
+                on_overlay ? tint >> 24 : 0,
                 pixel,
                 0,
-                false,
+                on_overlay,
                 leaf};
     }
 
@@ -342,13 +376,13 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     }
 
     static func sample(face : Face, instance : uint, primitive : uint, bary : float2,
-                       policy : DecodePolicy) -> SurfaceSample {
+                       policy : DecodePolicy, selected : UvSelection) -> SurfaceSample {
         let count = face.count;
         let records = face.words + 1 + count;
         let uv = records + 8 * face.quad;
         if (policy.source == TextureSource.Tile)
             return sample_tile(face, uv, records + (8 + attribute_words) * count, primitive, bary,
-                               policy);
+                               policy, selected);
 
         let coord = quad_uv(uv, primitive, bary);
         let tint = float4(tint_rgb(face.flags), 1);
@@ -401,16 +435,20 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         let base = UvRules.from_mask(BASE_UV);
         let top = UvRules.from_mask(OVERLAY_UV);
         return sample(face, instance, primitive, bary,
-                      DecodePolicy(TextureSource(TEXTURE_SOURCE), HAS_OVERLAY, base, top));
+                      DecodePolicy(TextureSource(TEXTURE_SOURCE), HAS_OVERLAY, base, top), {});
     }
 
     public static func sample_dynamic(face : Face, instance : uint, primitive : uint, bary : float2)
         -> SurfaceSample {
+        return sample_dynamic(face, instance, primitive, bary, {});
+    }
+    public static func sample_dynamic(face : Face, instance : uint, primitive : uint, bary : float2,
+                                      selected : UvSelection) -> SurfaceSample {
         if (face.fixedRect)
             return sample_fixed_rectangle(face, primitive, bary);
         let policy = DecodePolicy(texture_source(face, instance), (face.flags & OVERLAY) != 0,
                                   ALL_UV_RULES, ALL_UV_RULES);
-        return sample(face, instance, primitive, bary, policy);
+        return sample(face, instance, primitive, bary, policy, selected);
     }
 };
 

@@ -15,7 +15,12 @@ public static const uint NATIVE_EMISSION = 1u << 9;
 public static const uint STATIC_GEOMETRY = 1u << 10;
 public static const uint DIELECTRIC = 1u << 11;
 public static const uint METALLIC = 1u << 12;
-public static const uint ALL = (STATIC_GEOMETRY - 1) | DIELECTRIC | METALLIC;
+public static const uint NONMETAL = 1u << 13;
+public static const uint DELTA = 1u << 14;
+public static const uint CONTINUOUS = 1u << 15;
+public static const uint MIXED_METAL = 1u << 16;
+public static const uint ALL =
+    (STATIC_GEOMETRY - 1) | DIELECTRIC | METALLIC | NONMETAL | DELTA | CONTINUOUS | MIXED_METAL;
 
 public struct Sample {
     public float4 channels;

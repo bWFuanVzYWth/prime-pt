@@ -243,6 +243,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optical_ranges_do_not_duplicate_surface_decode_records() {
+        use mers::features::*;
+        let decode = PRESET | METALLIC | NONMETAL;
+        let key = |mask| DecodeKey::BLOCK.with_material(mask, true, false);
+        assert_eq!(key(decode), key(decode | DELTA | CONTINUOUS | MIXED_METAL));
+        assert_ne!(key(decode), key(PRESET | METALLIC));
+        assert_eq!(
+            ALL & (DELTA | CONTINUOUS | MIXED_METAL),
+            DELTA | CONTINUOUS | MIXED_METAL
+        );
+    }
+
+    #[test]
     fn material_capabilities_follow_geometry_and_all_uv_leaves() {
         use mers::features::*;
         let id = b"minecraft:block/oak_leaves";
@@ -279,7 +292,7 @@ mod tests {
         );
         let metal = DecodeKey::BLOCK.with_material(PRESET | SUBSURFACE, true, false);
         assert_eq!(metal.material, PRESET | STATIC_GEOMETRY);
-        assert_eq!(
+        assert_ne!(
             metal,
             DecodeKey::BLOCK.with_material(PRESET | NONMETAL, true, false)
         );

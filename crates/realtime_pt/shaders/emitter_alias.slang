@@ -11,12 +11,18 @@ float cross2(float2 a, float2 b) {
 // 采到裁剪区域外会产生空样本。少量均匀分量为动画亮度变化、贴层和非仿射 UV 保留完整支持。
 public func proposal<let draw : bool>(Face face, uint instance, inout float2 q, float2 choice,
                                       float2 jitter) -> float {
+    UvSelection selected;
+    return proposal<draw>(face, instance, q, choice, jitter, selected);
+}
+public func proposal<let draw : bool>(Face face, uint instance, inout float2 q, float2 choice,
+                                      float2 jitter, out UvSelection selected) -> float {
+    selected = {};
     if (params.alias_offset == 0)
         return 1.;
     let extent = light_extent(face);
     let cell = min(uint2(q * extent), extent - 1);
     var local = q * extent - float2(cell);
-    var uv = light_uv<13, !draw>(face, instance, cell);
+    var uv = light_uv<13, !draw>(face, instance, cell, selected);
     // 任意四角 UV 沿原映射的对角线分片。选中半区的概率也计入相对于整个方形的密度。
     let split = any(uv.warp != 0.);
     let side = uv.other_diagonal ? local.x + local.y > 1. : local.x >= local.y;

@@ -36,25 +36,34 @@ func attributes(face : Face) -> uint * {
 func vertex(p : uint *) -> float3 {
     return asfloat(uint3(p[0], p[1], p[2]));
 }
-public func surface_point(face : Face, primitive : uint, bary : float2) -> pt::SurfacePoint {
+
+/// 解码阶段的 9 个标量 / 36 B 临时量，供命中点、法线和面积 PDF 共用；不进入 payload。
+public struct HitTriangle {
+    public float3 a, b, c;
+};
+/// 同一命中只读取一次三角形属性。矩阵由 RT 内建量提供，不保存在此状态中。
+public func load_hit_triangle(Face face, uint primitive) -> HitTriangle {
     let p = attributes(face);
     let middle = 3 * (1 + (primitive & 1));
-    return pt::triangle_point(vertex(p), vertex(p + middle), vertex(p + middle + 3), bary,
-                              ObjectToWorld3x4(), WorldToObject3x4());
+    return {vertex(p), vertex(p + middle), vertex(p + middle + 3)};
+}
+/// 从已读取的三角形重建误差界与命中点。
+public func surface_point(HitTriangle triangle, float2 bary) -> pt::SurfacePoint {
+    return pt::triangle_point(triangle.a, triangle.b, triangle.c, bary, ObjectToWorld3x4(),
+                              WorldToObject3x4());
 }
 
+/// UV 导数沿用可见叶，几何边向量复用已读取的顶点。
 public func shading_normal(Face face, uint primitive, float2 bary, float3 normal, float3 view,
-                           float2 encoded, SurfaceSample hit) -> float3 {
+                           float2 encoded, SurfaceSample hit, HitTriangle triangle) -> float3 {
     float2 ab, ac;
     MaterialSurface.normal_uv_edges(face, primitive, bary, hit, ab, ac);
     let det = ab.x * ac.y - ab.y * ac.x;
     if (det == 0.)
         return normal;
-    let p = attributes(face);
-    let middle = 3 * (1 + (primitive & 1));
     let transform = (float3x3)ObjectToWorld3x4();
-    let b = mul(transform, vertex(p + middle) - vertex(p));
-    let c = mul(transform, vertex(p + middle + 3) - vertex(p));
+    let b = mul(transform, triangle.b - triangle.a);
+    let c = mul(transform, triangle.c - triangle.a);
     let u = (b * ac.y - c * ab.y) * sign(det);
     let v = (c * ab.x - b * ac.x) * sign(det);
     let t = normalize(u - normal * dot(u, normal));
@@ -85,25 +94,43 @@ public func rec2020(float3 rgb) -> float3 {
 }
 
 // 对同一个面内概率取倒数，供 BSDF 命中时计算互补的 MIS 权重。
-public func inverse_area_pdf(Face face, uint instance, uint primitive, float2 bary) -> float {
-    let p = attributes(face);
-    let a = vertex(p);
-    let mid = 3 * (1 + (primitive & 1));
+
+/// 复用已读取的顶点计算 BSDF 命中灯光的面积概率密度倒数。
+public func inverse_area_pdf(Face face, uint instance, uint primitive, float2 bary,
+                             HitTriangle triangle) -> float {
     let transform = (float3x3)ObjectToWorld3x4();
-    let b = mul(transform, vertex(p + mid) - a);
-    let c = mul(transform, vertex(p + mid + 3) - a);
+    let b = mul(transform, triangle.b - triangle.a);
+    let c = mul(transform, triangle.c - triangle.a);
     var q = emitter_alias::square(primitive, bary);
     return length(cross(b, c)) / emitter_alias::proposal<false>(face, instance, q, 0., 0.);
 }
 
 // 面积样本包含整个 quad，因此在终点计入覆盖率。
 public func radiance(Face face, uint instance, uint primitive, float2 bary) -> float3 {
-    let sampled = MaterialSurface.sample_dynamic(face, instance, primitive, bary);
+    return radiance(face, instance, primitive, bary, {});
+}
+public func radiance(Face face, uint instance, uint primitive, float2 bary, UvSelection selected)
+    -> float3 {
+    let sampled = MaterialSurface.sample_dynamic(face, instance, primitive, bary, selected);
     let texel = sampled.texel;
     let opacity = (face.flags & (CUTOUT | TRANSLUCENT)) == CUTOUT && texel.a < CUTOUT_ALPHA
                       ? float(dielectric::entry_at(sampled) != 0)
                       : 1.;
     let preset = material_texel<true>(sampled, face.flags);
     return rec2020(texel.rgb) * (gain(face, instance, sampled, preset) * opacity);
+}
+
+public func surface_point(face : Face, primitive : uint, bary : float2) -> pt::SurfacePoint {
+    return surface_point(load_hit_triangle(face, primitive), bary);
+}
+
+public func shading_normal(Face face, uint primitive, float2 bary, float3 normal, float3 view,
+                           float2 encoded, SurfaceSample hit) -> float3 {
+    return shading_normal(face, primitive, bary, normal, view, encoded, hit,
+                          load_hit_triangle(face, primitive));
+}
+
+public func inverse_area_pdf(Face face, uint instance, uint primitive, float2 bary) -> float {
+    return inverse_area_pdf(face, instance, primitive, bary, load_hit_triangle(face, primitive));
 }
 } // namespace emitter

@@ -14,15 +14,21 @@ pub const STATIC_GEOMETRY: u32 = 1 << 10;
 pub const DIELECTRIC: u32 = 1 << 11;
 /// 可达帧中存在非零金属度。纯零材质可以裁去导体分支。
 pub const METALLIC: u32 = 1 << 12;
+/// 存在金属度小于一的可达纹素。
+pub const NONMETAL: u32 = 1 << 13;
+/// 粗糙度平方可能落在 OpenPBR 的离散反射阈值以下。
+pub const DELTA: u32 = 1 << 14;
+/// 粗糙度平方可能达到连续反射阈值。
+pub const CONTINUOUS: u32 = 1 << 15;
+/// 单个样本可产生分数金属度；包括动画端点的凸组合。
+pub const MIXED_METAL: u32 = 1 << 16;
 /// 仅供 CPU 区分纯介质和混合表面。
 pub const NON_DIELECTRIC: u32 = 1 << 30;
 /// 可传入命中着色器的全部材质解码能力。静态几何由建网方另外证明。
-pub const ALL_DECODE: u32 = (STATIC_GEOMETRY - 1) | DIELECTRIC | METALLIC;
-
-/// 仅在 CPU 上判断薄层 SSS 是否可达，建好命中键后丢弃。
-pub const NONMETAL: u32 = 1 << 31;
+/// 光学范围保留在资源目录中；BSDF 移到 raygen 后不再用它们区分 SBT 解码记录。
+pub const ALL_DECODE: u32 = (STATIC_GEOMETRY - 1) | DIELECTRIC | METALLIC | NONMETAL;
 /// 未知纹素的保守可达集合，同时覆盖 CPU 的薄层判定。
-pub const ALL: u32 = ALL_DECODE | NONMETAL | NON_DIELECTRIC;
+pub const ALL: u32 = ALL_DECODE | DELTA | CONTINUOUS | MIXED_METAL | NON_DIELECTRIC;
 
 /// 帧目录给出动画所能访问的最大帧号，静态预设只含首帧。
 pub(super) fn preset(bytes: &[u8]) -> u32 {
@@ -53,18 +59,51 @@ pub(super) fn preset(bytes: &[u8]) -> u32 {
     }
     let first = 4 * (9 + 3 * period);
     let stride = 4 * area * (1 + usize::from(aux));
+    let mut low = [255u8; 2];
+    let mut high = [0u8; 2];
+    // GPU 对 MERS 显式 Load 第零级，只对时间做凸插值；空间邻格和 mip 不会参与。
+    // 分别包围粗糙度和法线分布的极值，再组合可保守覆盖动画产生的中间值。
     for frame in 0..=last as usize {
-        for p in bytes[first + stride * frame..first + stride * frame + 4 * area].chunks_exact(4) {
+        let plane = first + stride * frame;
+        for (i, p) in bytes[plane..plane + 4 * area].chunks_exact(4).enumerate() {
             if p[0] != 0 {
                 mask |= METALLIC;
             }
             if p[0] != 255 {
                 mask |= NONMETAL;
             }
+            if p[0] != 0 && p[0] != 255 {
+                mask |= MIXED_METAL;
+            }
+            let distribution = if aux {
+                bytes[plane + 4 * area + 4 * i + 2]
+            } else {
+                0
+            };
+            for (axis, value) in [p[2], distribution].into_iter().enumerate() {
+                low[axis] = low[axis].min(value);
+                high[axis] = high[axis].max(value);
+            }
             if p[3] != 0 {
                 mask |= SUBSURFACE;
             }
         }
+    }
+    if mask & INTERPOLATED != 0 && mask & METALLIC != 0 && mask & NONMETAL != 0 {
+        mask |= MIXED_METAL;
+    }
+    let alpha = |v: [u8; 2]| {
+        v.into_iter()
+            .map(|x| (f64::from(x) / 255.).powi(4))
+            .sum::<f64>()
+            .min(1.)
+            .sqrt()
+    };
+    if alpha(low) < 1.000001e-4 {
+        mask |= DELTA;
+    }
+    if alpha(high) >= 0.999999e-4 {
+        mask |= CONTINUOUS;
     }
     mask
 }
@@ -80,10 +119,34 @@ mod tests {
         bytes.extend([0, 0, 3, 0, 0, 0, 0, 255, 255, 0, 150, 1, 0, 0, 0, 255]);
         assert_eq!(
             preset(&bytes),
-            PRESET | AUX | NORMAL | ANIMATED | INTERPOLATED | METALLIC | NONMETAL | SUBSURFACE
+            PRESET
+                | AUX
+                | NORMAL
+                | ANIMATED
+                | INTERPOLATED
+                | METALLIC
+                | NONMETAL
+                | SUBSURFACE
+                | MIXED_METAL
+                | CONTINUOUS
         );
         let capabilities = preset(&bytes);
         bytes[header.len() * 4 + 2] = 0;
-        assert_eq!(preset(&bytes), capabilities);
+        assert_eq!(preset(&bytes), capabilities | DELTA);
+    }
+
+    #[test]
+    fn binary_nearest_materials_preserve_endpoints_but_animation_can_mix() {
+        let mut data: Vec<_> = [2u32, 1, 0, 0, 0, 0, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        data.extend([0, 0, 0, 0, 255, 0, 255, 0]);
+        assert_eq!(
+            preset(&data),
+            PRESET | METALLIC | NONMETAL | DELTA | CONTINUOUS
+        );
+        data[36] = 127;
+        assert_ne!(preset(&data) & MIXED_METAL, 0);
     }
 }

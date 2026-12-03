@@ -134,7 +134,7 @@ impl Renderer {
                 sun: glam::Vec3::from_array(sun).normalize_or_zero().to_array(),
                 frame,
                 materials: 0,
-                energy_lut: 0,
+                material_padding: [0; 2],
                 atlas_ticks: [0; 2],
                 has_materials: 0,
                 roulette_start: SequenceOptions::default().roulette_start,
@@ -248,7 +248,6 @@ pub struct LiveRenderer {
     dispatch: Option<RayDispatch>,
     hit_keys: Vec<DecodeKey>,
     materials: u64,
-    energy_lut: u64,
     alias_offset: u32,
     presets: Option<mers::Atlas>,
 }
@@ -257,14 +256,9 @@ fn upload_resources(
     dispatch: &mut RayDispatch,
     atlas: Option<&mers::Atlas>,
     aliases: &[u32],
-) -> Result<(u64, u64, u32)> {
-    let mut words = atlas.map_or_else(Vec::new, mers::Atlas::gpu_words);
-    let lut_offset = (words.len() * 4) as u64;
-    words.extend(
-        laser_engine::openpbr::energy_bytes()
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
-    );
+) -> Result<(u64, u32)> {
+    // 偏移零是“没有 alias 表”的哨兵；无 MERS 目录时也要保留一个头字。
+    let mut words = atlas.map_or_else(|| vec![0], mers::Atlas::gpu_words);
     let alias_offset = if aliases.is_empty() {
         0
     } else {
@@ -272,7 +266,7 @@ fn upload_resources(
     };
     words.extend_from_slice(aliases);
     let address = dispatch.replace_shader_resources(bytemuck::cast_slice(&words))?;
-    Ok((address, address + lut_offset, alias_offset))
+    Ok((address, alias_offset))
 }
 
 impl LiveRenderer {
@@ -346,10 +340,10 @@ impl LiveRenderer {
         };
         dispatch.prepare_instance_pipeline()?;
         if self.mode == Renderer::RealtimePt {
+            realtime_pt::initialize_tables(&mut dispatch)?;
             dispatch.initialize_atmosphere()?;
         }
         self.materials = 0;
-        self.energy_lut = 0;
         self.alias_offset = 0;
         self.presets = None;
         self.dispatch = Some(dispatch);
@@ -371,13 +365,12 @@ impl LiveRenderer {
     pub fn install_material_atlas(&mut self, presets: Option<mers::Atlas>) -> Result<()> {
         let Some(presets) = presets else {
             self.materials = 0;
-            self.energy_lut = 0;
             self.alias_offset = 0;
             self.presets = None;
             return Ok(());
         };
         if self.mode == Renderer::RealtimePt {
-            (self.materials, self.energy_lut, self.alias_offset) =
+            (self.materials, self.alias_offset) =
                 upload_resources(self.dispatch()?, Some(&presets), presets.emitter_tables())?;
         }
         let [blocks, items] = presets.matched();
@@ -534,7 +527,6 @@ impl LiveRenderer {
             p.air = realtime_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
             p.has_materials = u32::from(self.materials != 0);
             p.materials = self.materials;
-            p.energy_lut = self.energy_lut;
             p.alias_offset = self.alias_offset;
             p.atlas_ticks = atlas_ticks;
             p.history_frames = self.history.accepted_frames();

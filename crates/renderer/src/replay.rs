@@ -218,6 +218,9 @@ pub(super) fn prepare(
         },
     )?;
     let [w, h] = capture.atlas_size;
+    if mode == super::Renderer::RealtimePt {
+        realtime_pt::initialize_tables(&mut dispatch)?;
+    }
     if atlas.is_some_and(|a| a.block_size() != [w, h]) {
         return Err("preset and color atlas sizes differ".into());
     }
@@ -304,8 +307,7 @@ pub(super) fn prepare(
                 &snapshot
             }
         };
-        (p.materials, p.energy_lut, p.alias_offset) =
-            super::upload_resources(&mut dispatch, atlas, aliases)?;
+        (p.materials, p.alias_offset) = super::upload_resources(&mut dispatch, atlas, aliases)?;
         p.air = match capture.world_y {
             Some(y) => realtime_pt::Air::earth(&mut dispatch, y, p.sun)?,
             None => realtime_pt::Air::simple(p.sun),

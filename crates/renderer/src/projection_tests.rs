@@ -288,15 +288,9 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             255,
             u32::from_le_bytes([if name == "mapped-mirror" { 160 } else { 128 }, 128, 0, 85]),
         ]);
-        let lut_offset = 4 * words.len() as u64;
-        words.extend(
-            laser_engine::openpbr::energy_bytes()
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes(c.try_into().unwrap())),
-        );
+        realtime_pt::initialize_tables(&mut gpu)?;
         p.alias_offset = 0;
         p.materials = gpu.replace_shader_resources(bytemuck::cast_slice(&words))?;
-        p.energy_lut = p.materials + lut_offset;
         let mut errors = [Vec::new(), Vec::new()];
         for (j, shift) in [[0., 0.], [0.44, 0.07], [-3.95, -0.052]]
             .into_iter()

@@ -3,6 +3,16 @@ mod air;
 pub use air::Air;
 mc_rt_surface::ray_programs!();
 
+/// 在首次提交前安装精确 sRGB8 解码表和 OpenPBR 能量纹理，由 dispatch 独占至会话结束。
+/// 材质目录换代不需要重传；裸用 program() 的调用方也必须先调用此函数。
+pub fn initialize_tables(dispatch: &mut laser_vulkan::RayDispatch) -> laser_vulkan::Result<()> {
+    dispatch.set_shader_tables(
+        &laser_engine::color::srgb8::decode_table(),
+        laser_engine::openpbr::ENERGY_EXTENT,
+        laser_engine::openpbr::energy_bytes(),
+    )
+}
+
 /// 对应 path_trace.slang 的绑定 5。太阳向量由着色点指向太阳，零向量关闭太阳。
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Zeroable, bytemuck::Pod)]
@@ -11,7 +21,8 @@ pub struct Params {
     pub sun: [f32; 3],
     pub frame: u32,
     pub materials: u64,
-    pub energy_lut: u64,
+    /// 保持随后 camera / Air 的 std140 对齐；能量表改用绑定 19。
+    pub material_padding: [u32; 2],
     pub atlas_ticks: [u32; 2],
     pub has_materials: u32,
     pub roulette_start: u32,

@@ -10,7 +10,7 @@ public struct Params {
     public float3 sun;
     public uint frame;
     public uint *materials;
-    public uint *energy_lut;
+    public uint2 material_padding;
     public uint2 atlas_ticks;
     public uint has_materials;
     public uint roulette_start, seed, sample_group;
@@ -37,23 +37,10 @@ public func material_texel<let emission_only : bool = false>(SurfaceSample hit, 
                                        params.atlas_ticks, coverage, features);
 }
 
+[[vk::binding(19, 0)]] Texture3D<float4> energy_table;
+[[vk::binding(20, 0)]] SamplerState table_sampler;
 public struct EnergyLut : openpbr::IEnergyLut {
-    public uint *words;
-    func fetch(uint3 p) -> float4 {
-        let addr = words + 2 * ((p.z * 32 + p.y) * 44 + p.x);
-        let pair = loadAligned<4>((uint2 *)addr);
-        return float4(unpackHalf2x16ToFloat(pair.x), unpackHalf2x16ToFloat(pair.y));
-    }
     public func lookup(float3 uvw) -> float4 {
-        let size = uint3(44, 32, 159);
-        let p = clamp(uvw * float3(size) - 0.5, 0., float3(size - 1));
-        let lo = uint3(p);
-        let hi = min(lo + 1, size - 1);
-        let f = frac(p);
-        let a = lerp(fetch(lo), fetch(uint3(hi.x, lo.yz)), f.x);
-        let b = lerp(fetch(uint3(lo.x, hi.y, lo.z)), fetch(uint3(hi.xy, lo.z)), f.x);
-        let c = lerp(fetch(uint3(lo.xy, hi.z)), fetch(uint3(hi.x, lo.y, hi.z)), f.x);
-        let d = lerp(fetch(uint3(lo.x, hi.yz)), fetch(hi), f.x);
-        return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+        return energy_table.SampleLevel(table_sampler, uvw, 0);
     }
 };

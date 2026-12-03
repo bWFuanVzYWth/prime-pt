@@ -69,9 +69,10 @@ public func sample_local(pt::SurfacePoint from, sampling::CyclesPure rng, uint d
     // 单位方形的两个半区各映射到一个真实三角形。用该三角形的雅可比换算面积密度。
     var q = rng.sample_2d(domain | LIGHT_AREA);
     let face = load_face(selected.instance, 2 * selected.quad);
+    UvSelection mapping;
     let density =
         emitter_alias::proposal<true>(face, selected.instance, q, rng.sample_2d(domain | 7),
-                                      rng.sample_2d(0x80000000u | domain | LIGHT_AREA));
+                                      rng.sample_2d(0x80000000u | domain | LIGHT_AREA), mapping);
     if (density <= 0.)
         return 0.;
     let first = q.x >= q.y;
@@ -97,7 +98,7 @@ public func sample_local(pt::SurfacePoint from, sampling::CyclesPure rng, uint d
     light.origin = ray.origin;
     light.direction = ray.direction;
     light.limit = ray.t_max;
-    light.contribution = emitter::radiance(face, selected.instance, primitive, bary);
+    light.contribution = emitter::radiance(face, selected.instance, primitive, bary, mapping);
     return selected.pmf * density * r2 / projected;
 }
 } // namespace lighting
