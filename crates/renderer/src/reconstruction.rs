@@ -42,7 +42,7 @@ pub(crate) unsafe fn prepare(
     p: &mut realtime_pt::Params,
     quality: laser_engine::streamline::Quality,
 ) -> Result<()> {
-    let (addr, input) = unsafe { dispatch.prepare_reconstruction(APPLICATION, quality)? };
+    let input = unsafe { dispatch.prepare_reconstruction(APPLICATION, quality)? };
     let (camera, proj) = projection(p.camera);
     let (previous, old_proj) = projection(p.previous_camera);
     let view = camera.inverse();
@@ -86,8 +86,6 @@ pub(crate) unsafe fn prepare(
         previous_to_clip: (proj * view * previous * old_proj.inverse()).to_cols_array(),
         images: Default::default(),
     })?;
-    p.rr_planes = addr;
-    p.rr_enabled = 1;
     p.rr_jitter = jitter;
     Ok(())
 }

@@ -166,6 +166,90 @@ func texture_source(face : Face, instance : uint) -> TextureSource {
 }
 
 // CPU 的属性布局在整条管线中固定。线性材质分别解码纹理和乘色后再相乘。
+// 局部灯的提案坐标。合并面先选重复单元，再在该单元中映射纹素。
+public struct LightUV {
+    public float2 base, du, dv, warp;
+    public uint source;
+    public bool other_diagonal;
+};
+public func light_extent(Face face) -> uint2 {
+    if ((face.flags & TILED) == 0 && !face.fixedRect)
+        return 1;
+    let r = face.fixedRect ? face.rectangle() : face.words + 1 + face.count + 8 * face.quad;
+    return face.fixedRect ? uint2(r[2], r[3]) : uint2(r[1], r[2]);
+}
+public func bone_pixels(uint instance) -> uint * {
+    let ranges = frameData.Load3(0);
+    let skins = 16 + 24 * (ranges.y - ranges.x);
+    return frameData.Load<Skin>(skins + 8 * (instance - ranges.y)).pixels;
+}
+
+public func light_uv<let attribute_words : uint, let hit_record : bool>(Face face, uint instance,
+                                                                        uint2 cell) -> LightUV {
+    let src = hit_record ? TextureSource(TEXTURE_SOURCE) : texture_source(face, instance);
+    let record = face.words + 1 + face.count + 8 * face.quad;
+    if (face.fixedRect || src == TextureSource.Tile) {
+        uint mapping;
+        uint *coords = face.words;
+        if (face.fixedRect) {
+            let r = face.rectangle();
+            mapping = r[1];
+            coords = r + 4;
+        } else {
+            let rules = face.words + 1 + (9 + attribute_words) * face.count;
+            var root = record[0];
+            if ((face.flags & OVERLAY) != 0)
+                root += (rules[root + 1] >> 24) > 1 ? 2 : rules[root];
+            let leaf = rules + select_uv(rules, root, record, cell, ALL_UV_RULES);
+            mapping = leaf[1];
+            coords = leaf + 2;
+        }
+        if ((mapping & 2) != 0) {
+            let a = float2(coords[0] & 65535, coords[0] >> 16);
+            let span = float2(coords[1] & 65535, coords[1] >> 16) - a;
+            let swap = (mapping & 4) != 0;
+            return {a,
+                    swap ? float2(0, span.y) : float2(span.x, 0),
+                    swap ? float2(span.x, 0) : float2(0, span.y),
+                    0.,
+                    0,
+                    false};
+        }
+        let a = asfloat(uint2(coords[4], coords[5]));
+        let b = asfloat(uint2(coords[6], coords[7]));
+        let d = asfloat(uint2(coords[10], coords[11]));
+        let c = asfloat(uint2(coords[8], coords[9]));
+        return {float2(coords[0], coords[1]) + a, b - a, d - a, (c - d) - (b - a), 0, mapping != 0};
+    }
+    var a = asfloat(uint2(record[0], record[1]));
+    var du = asfloat(uint2(record[2], record[3])) - a;
+    var dv = asfloat(uint2(record[6], record[7])) - a;
+    var warp = (asfloat(uint2(record[4], record[5])) - asfloat(uint2(record[6], record[7]))) - du;
+    uint source = src == TextureSource.Bone ? 3u : 0u;
+    if (src == TextureSource.Particle) {
+        let offset = 16 + 24 * (instance - frameData.Load(0));
+        let rect = asfloat(frameData.Load4(offset + 8));
+        source = min(frameData.Load(offset), 2u);
+        a = lerp(rect.xy, rect.zw, a);
+        du *= rect.zw - rect.xy;
+        dv *= rect.zw - rect.xy;
+        warp *= rect.zw - rect.xy;
+    }
+    uint w, h;
+    if (source == 3) {
+        let data = bone_pixels(instance);
+        w = data[0];
+        h = data[1];
+    } else if (source == 1)
+        particleAtlas.GetDimensions(w, h);
+    else if (source == 2)
+        itemAtlas.GetDimensions(w, h);
+    else
+        blockAtlas.GetDimensions(w, h);
+    let size = float2(w, h);
+    return {a * size, du * size, dv * size, warp * size, source, false};
+}
+
 public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
     static func decode_rgb(value : float3) -> float3 {
         return linear_rgb ? color::Bt709(value).to_linear_bt709().value() : value;

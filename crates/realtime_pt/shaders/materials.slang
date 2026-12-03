@@ -17,10 +17,8 @@ public struct Params {
     public uint4 *history_read;
     public Camera previous_camera;
     public uint4 *history_write;
-    public uint use_history, same_camera, history_frames, padding;
+    public uint use_history, same_camera, history_frames, alias_offset;
     public Air air;
-    public uint *rr_planes;
-    public uint rr_enabled, rr_pad;
     public float2 rr_jitter;
 };
 [[vk::binding(5, 0)]] public ConstantBuffer<Params> params;

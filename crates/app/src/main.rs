@@ -64,7 +64,7 @@ struct Args {
         requires = "temporal"
     )]
     yaw: f32,
-    /// CyclesPure power-of-two group size, or 0 for independent PCG
+    /// Sobol power-of-two group size (0 is an alias for 1)
     #[arg(long, default_value_t = SequenceOptions::default().sample_group)]
     sample_group: u32,
     #[arg(long, default_value_t = 0)]
@@ -190,12 +190,11 @@ fn main() -> Result<()> {
         atlas: export.rgba,
         regions,
     };
-    let mut session = OffscreenPt::new(scene, &atlas, args.validate)?;
-    if args.rr {
-        unsafe {
-            session.enable_rr();
-        }
-    }
+    let mut session = if args.rr {
+        unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
+    } else {
+        OffscreenPt::new(scene, &atlas, args.validate)?
+    };
     let options = SequenceOptions {
         reproject: args.reproject,
         strafe_blocks: args.strafe,

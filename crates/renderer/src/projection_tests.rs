@@ -157,11 +157,13 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
     // Streamline 按模块位置加载签名 DLL；复用构建脚本已部署到 profile 的副本。
     let exe = std::env::current_exe()?;
     let dir = exe.parent().unwrap();
-    if !dir.join("sl.interposer.dll").is_file() {
-        let profile = dir
-            .ancestors()
-            .find(|p| p.join("sl.interposer.dll").is_file())
-            .ok_or("missing deployed Streamline libraries")?;
+    let profile = dir
+        .ancestors()
+        .skip(1)
+        .find(|p| p.join("sl.interposer.dll").is_file())
+        .unwrap_or(dir);
+    if profile != dir {
+        // SDK 更新后旧测试目录仍可能含 DLL；每次使用当前构建部署的版本。
         for name in [
             "sl.common.dll",
             "sl.dlss_d.dll",
@@ -171,6 +173,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             std::fs::copy(profile.join(name), dir.join(name))?;
         }
     }
+    check_output_orientation()?;
     let extent = if std::env::var_os("PRIME_AUDIT_4K").is_some() {
         [3840, 2160]
     } else {
@@ -264,6 +267,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             Some(&atlas),
             [0; 2],
             true,
+            true,
         )?
         else {
             unreachable!()
@@ -290,6 +294,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
                 .chunks_exact(4)
                 .map(|c| u32::from_le_bytes(c.try_into().unwrap())),
         );
+        p.alias_offset = 0;
         p.materials = gpu.replace_shader_resources(bytemuck::cast_slice(&words))?;
         p.energy_lut = p.materials + lut_offset;
         let mut errors = [Vec::new(), Vec::new()];
@@ -360,4 +365,41 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn check_output_orientation() -> Result<()> {
+    let size = [768, 432];
+    let camera = audit_camera(size, [0.; 2], 0., 0.62);
+    let mut scene = fixture(&[(2., false, WALL)], camera, size);
+    // 上半幅为白色发光面，下半幅为空。两个公开读回接口均约定底行在前。
+    for corner in &mut scene.regions[0].positions[0] {
+        corner[1] = corner[1].max(0.);
+    }
+    scene.regions[0].emission = vec![4.];
+    let atlas = material_fixture()?;
+    let mut pt = unsafe { OffscreenPt::new_rr(scene, &atlas, true)? };
+    pt.render_frames(Default::default(), std::num::NonZeroU32::new(4).unwrap())?;
+    let hdr = pt.read_hdr()?;
+    let display = pt.read_display()?;
+    let [w, h] = size.map(|n| n as usize);
+    assert_eq!(hdr.len(), w * h * 16);
+    assert_eq!(display.len(), w * h * 4);
+    for (y, bright) in [(h / 4, false), (3 * h / 4, true)] {
+        let i = y * w + w / 2;
+        let linear = f32::from_le_bytes(hdr[i * 16..i * 16 + 4].try_into().unwrap());
+        assert!(
+            if bright {
+                linear > 0.5
+            } else {
+                linear.abs() < 0.05
+            },
+            "row {y}: HDR {linear}"
+        );
+        let red = display[i * 4];
+        assert!(
+            if bright { red > 100 } else { red < 32 },
+            "row {y}: display {red}"
+        );
+    }
+    pt.close()
 }

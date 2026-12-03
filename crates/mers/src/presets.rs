@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 static INDEX: &[(&str, u32)] = include!("../assets/vanilla_pbr/index.in");
 static PLANES: &[u8] = include_bytes!("../assets/vanilla_pbr/planes.bin");
 
-fn word(input: &mut Cursor<&[u8]>) -> Result<u32> {
+pub(super) fn word(input: &mut Cursor<&[u8]>) -> Result<u32> {
     let mut bytes = [0; 4];
     input.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
@@ -16,7 +16,9 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
     let mut input = Cursor::new(packet);
     let mut words = vec![0; 8];
     let mut features_by_preset = std::collections::BTreeMap::new();
+    let mut block_rects = Vec::new();
     let mut block_size = [0; 2];
+    let mut item_size = [0; 2];
     let mut matched = [0; 2];
     for slot in [1, 4] {
         let (width, height, count) = (word(&mut input)?, word(&mut input)?, word(&mut input)?);
@@ -25,6 +27,8 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
         }
         if slot == 1 {
             block_size = [width, height];
+        } else {
+            item_size = [width, height];
         }
         let mut rectangles = Vec::new();
         let mut boundaries = Vec::new();
@@ -44,6 +48,9 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
             input.set_position((at + n) as u64);
             if w == 0 || h == 0 || w > width || h > height || x > width - w || y > height - h {
                 return Err("invalid sprite extent".into());
+            }
+            if slot == 1 {
+                block_rects.push([x, y, w, h]);
             }
             let name = std::str::from_utf8(id)?;
             let sprite = name.trim_end_matches("#optical");
@@ -104,20 +111,34 @@ pub fn material_resources(packet: &[u8]) -> Result<Atlas> {
             }
         }
     }
-    if input.position() != packet.len() as u64 {
-        return Err("trailing preset atlas bytes".into());
-    }
+
     words[0] = u32::try_from(words.len())?;
-    Ok(Atlas {
+    let mut atlas = Atlas {
         directory: words,
         block_size,
+        block_rects,
+        item_size,
         matched,
-    })
+        light_tables: Vec::new(),
+    };
+    if input.position() != packet.len() as u64 {
+        if word(&mut input)? != 0x3154494c {
+            return Err("invalid emitter texture extension".into());
+        }
+        atlas.light_tables = crate::emitter_alias::capture_tables(&atlas, &mut input)?;
+        if input.position() != packet.len() as u64 {
+            return Err("trailing emitter atlas bytes".into());
+        }
+    }
+    Ok(atlas)
 }
 
 /// 当前两张游戏图集的空间索引；原版纹理数据由本 crate 共享。
 pub struct Atlas {
     matched: [usize; 2],
+    pub(super) item_size: [u32; 2],
+    pub(super) block_rects: Vec<[u32; 4]>,
+    pub(super) light_tables: Vec<u32>,
     directory: Vec<u32>,
     block_size: [u32; 2],
 }
@@ -224,6 +245,27 @@ impl Atlas {
         });
         self.block_features(bounds.map(|b| b[0]), bounds.map(|b| b[1]))
     }
+    pub(super) fn emission_plane(&self, source: usize, x: u32, y: u32) -> Option<&[u8]> {
+        let slot = match source {
+            0 => 1,
+            2 => 4,
+            _ => return None,
+        };
+        let [grid, stride, shift] = self.directory[slot..slot + 3].try_into().unwrap();
+        let entry = *self
+            .directory
+            .get((grid + (y >> shift) * stride + (x >> shift)) as usize)?;
+        if entry == 0 {
+            return None;
+        }
+        let pos = self.directory[entry as usize + 1];
+        if pos != (x | y << 16) {
+            return None;
+        }
+        let plane = &PLANES[4 * self.directory[entry as usize] as usize..];
+        (plane[12] != 0).then_some(plane)
+    }
+
     /// 当前 sprite 的全动画周期发光上界，用于建立灯光树的提案。
     pub fn block_emission(&self, pixel: [u32; 2]) -> f32 {
         let [base, stride, shift] = self.directory[1..4].try_into().unwrap();

@@ -235,3 +235,140 @@ fn vanilla_materials_drive_animated_emission_and_thin_sheet_transport() -> Resul
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn one_sample_sums_local_and_solar_lighting() -> Result<()> {
+    let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
+    // 相机只看见漫反射接收面。使用相同的 Sobol 样本，单帧即可检查两种策略的逐像素可加性。
+    let render = |lamp, sun, group| -> Result<Vec<f32>> {
+        let mut attributes = vec![2, 0xffffff, 0xffffff];
+        attributes.extend([0.5f32.to_bits(); 16]);
+        let scene = ReplayScene {
+            world_y: None,
+            sun,
+            camera: [
+                [0., 1., 0., 0.],
+                [0., -1., 0., 0.],
+                [0.2, 0., 0., 0.],
+                [0., 0., 0.2, 0.],
+            ],
+            extent: [16, 16],
+            atlas_size: [1, 1],
+            atlas: vec![255; 4],
+            regions: vec![ReplayRegion {
+                positions: vec![floor(0., 0., 1.), floor(1., 1.5, 0.4)],
+                attributes,
+                offset: [0.; 3],
+                emission: vec![0., lamp],
+            }],
+        };
+        let mut pt = prime_renderer::OffscreenPt::new(scene, &atlas, true)?;
+        pt.render_frames(
+            prime_renderer::SequenceOptions {
+                sample_group: group,
+                ..Default::default()
+            },
+            1u32.try_into()?,
+        )?;
+        let hdr = pt.read_hdr()?;
+        pt.close()?;
+        Ok(hdr
+            .chunks_exact(16)
+            .map(|p| f32::from_le_bytes(p[..4].try_into().unwrap()))
+            .collect())
+    };
+    let sun = [0., 1., 0.];
+    let local = render(4., [0.; 3], 1)?;
+    let solar = render(0., sun, 1)?;
+    let both = render(4., sun, 0)?;
+    for ((a, b), sum) in local.into_iter().zip(solar).zip(both) {
+        assert!(a > 0. && b > 0.);
+        assert!(
+            (sum - (a + b)).abs() <= 2e-5 * sum.max(1.),
+            "local={a} sun={b} combined={sum}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn emitter_alias_preserves_energy_and_finds_sparse_emission() -> Result<()> {
+    let mut packet = Vec::new();
+    for word in [9u32, 8, 2] {
+        packet.extend(word.to_le_bytes());
+    }
+    for (x, width) in [(0u32, 8u32), (8, 1)] {
+        for word in [x, 0, width, 8, 1] {
+            packet.extend(word.to_le_bytes());
+        }
+        packet.push(b'x');
+    }
+    packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
+    let importance = mers::material_resources(&packet)?;
+    // 空目录使用均匀提案，两次渲染共享同一张非均匀发光贴图和光树。
+    packet.extend(
+        [0x3154494cu32, 9, 8, 0, 1, 1, 0, 1, 1, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    let uniform = mers::material_resources(&packet)?;
+    let render = |atlas: &mers::Atlas| -> Result<(f64, f64)> {
+        let mut rgba = Vec::new();
+        for y in 0..8 {
+            for x in 0..9 {
+                let v = if x == 8 || (x == 4 && y == 3) { 255 } else { 0 };
+                rgba.extend([v, v, v, 255]);
+            }
+        }
+        let mut attributes = vec![2, 0xffffff, 0xffffff];
+        for _ in 0..4 {
+            attributes.extend([(8.5f32 / 9.).to_bits(), 0.5f32.to_bits()]);
+        }
+        for uv in [[0f32, 0.], [8. / 9., 0.], [8. / 9., 1.], [0., 1.]] {
+            attributes.extend(uv.map(f32::to_bits));
+        }
+        let scene = ReplayScene {
+            world_y: None,
+            sun: [0.; 3],
+            camera: [
+                [0., 1., 0., 0.],
+                [0., -1., 0., 0.],
+                [0.001, 0., 0., 0.],
+                [0., 0., 0.001, 0.],
+            ],
+            extent: [48, 32],
+            atlas_size: [9, 8],
+            atlas: rgba,
+            regions: vec![ReplayRegion {
+                positions: vec![floor(0., 0., 1.), floor(0., 2., 0.65)],
+                attributes,
+                emission: vec![0., 40.],
+                offset: [0.; 3],
+            }],
+        };
+        let mut pt = prime_renderer::OffscreenPt::new(scene, atlas, true)?;
+        pt.render_frames(Default::default(), 1u32.try_into()?)?;
+        let red = |b: &[u8]| {
+            b.chunks_exact(16)
+                .map(|p| f32::from_le_bytes(p[..4].try_into().unwrap()) as f64)
+                .collect::<Vec<_>>()
+        };
+        let first = red(&pt.read_hdr()?);
+        let n = first.len() as f64;
+        let mean = first.iter().sum::<f64>() / n;
+        let variance = first.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+        pt.render_frames(Default::default(), 64u32.try_into()?)?;
+        let energy = red(&pt.read_hdr()?).iter().sum::<f64>() / n;
+        pt.close()?;
+        Ok((energy, variance))
+    };
+    let (reference, v0) = render(&uniform)?;
+    let (energy, v1) = render(&importance)?;
+    eprintln!(
+        "sparse emitter: uniform mean={reference} variance={v0}, alias mean={energy} variance={v1}"
+    );
+    assert!(reference > 0. && (energy / reference - 1.).abs() < 0.07 && v1 < v0 * 0.15);
+    Ok(())
+}

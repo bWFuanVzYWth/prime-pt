@@ -1,6 +1,7 @@
 module emitter;
 
 import color;
+import emitter_alias;
 import pt;
 import surface;
 import materials;
@@ -83,20 +84,20 @@ public func rec2020(float3 rgb) -> float3 {
     return color::LinearBt709(rgb).to_linear_bt2020().value();
 }
 
-// BSDF 路径命中时，以两个世界空间三角形的总面积恢复与直接采样相同的面积 PDF。
-public func area_at_hit(face : Face) -> float {
+// 对同一个面内概率取倒数，供 BSDF 命中时计算互补的 MIS 权重。
+public func inverse_area_pdf(Face face, uint instance, uint primitive, float2 bary) -> float {
     let p = attributes(face);
     let a = vertex(p);
+    let mid = 3 * (1 + (primitive & 1));
     let transform = (float3x3)ObjectToWorld3x4();
-    let b = mul(transform, vertex(p + 3) - a);
-    let c = mul(transform, vertex(p + 6) - a);
-    let d = mul(transform, vertex(p + 9) - a);
-    return 0.5 * (length(cross(b, c)) + length(cross(c, d)));
+    let b = mul(transform, vertex(p + mid) - a);
+    let c = mul(transform, vertex(p + mid + 3) - a);
+    var q = emitter_alias::square(primitive, bary);
+    return length(cross(b, c)) / emitter_alias::proposal<false>(face, instance, q, 0., 0.);
 }
 
-// 被阴影挡住的样本无需解码发光纹素。面积样本包含整个 quad，因此在终点计入覆盖率。
-public func radiance(instance : uint, primitive : uint, bary : float2) -> float3 {
-    let face = load_face(instance, primitive);
+// 面积样本包含整个 quad，因此在终点计入覆盖率。
+public func radiance(Face face, uint instance, uint primitive, float2 bary) -> float3 {
     let sampled = MaterialSurface.sample_dynamic(face, instance, primitive, bary);
     let texel = sampled.texel;
     let opacity = (face.flags & (CUTOUT | TRANSLUCENT)) == CUTOUT && texel.a < CUTOUT_ALPHA

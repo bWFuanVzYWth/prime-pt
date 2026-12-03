@@ -11,27 +11,8 @@ mc_rt_surface = { path = "../mc_rt_surface" }
 laser_engine = { workspace = true, features = ["vulkan"] }
 
 [build-dependencies]
-half = "2"
 atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 offline_pt = { path = "../../../laser-engine/crates/offline_pt" }
 mers = { path = "../mers" }
 laser_engine = { workspace = true, features = ["shader-build"] }
 mc_rt_surface = { path = "../mc_rt_surface", features = ["build"] }
-
-[features]
-bake-sky = ["atmosphere/vulkan", "dep:laser_compute", "dep:pollster"]
-
-[dependencies.laser_compute]
-path = "../../../laser-engine/crates/laser_compute"
-optional = true
-
-[dependencies.half]
-version = "2"
-
-[dependencies.pollster]
-version = "1"
-optional = true
-
-[[example]]
-name = "bake_sky"
-required-features = ["bake-sky"]

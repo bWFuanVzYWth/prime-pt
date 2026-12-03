@@ -213,7 +213,9 @@ public final class ClientSession {
         try {
             if (Files.isRegularFile(CONFIG)) {
                 return switch (Files.readString(CONFIG).trim()) {
-                    case "true", "REALTIME_PT" -> Mode.REALTIME_PT;
+                    case "true", "REALTIME_PT", "RESTIR_ENHANCED", "RESTIR_CONDITIONAL",
+                        "RESTIR_CONDITIONAL_PAIRED" ->
+                        Mode.REALTIME_PT;
                     case "REALTIME_RR" -> Mode.REALTIME_RR;
                     case "VANILLA_RT" -> Mode.VANILLA_RT;
                     default -> Mode.OFF;

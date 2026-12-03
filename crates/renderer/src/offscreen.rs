@@ -85,6 +85,21 @@ impl Length {
 impl OffscreenPt {
     /// 创建生产 Realtime PT 的 HDR 输出和静态场景。
     pub fn new(capture: ReplayScene, atlas: &mers::Atlas, validate: bool) -> Result<Self> {
+        Self::create(capture, atlas, validate, false)
+    }
+
+    /// 创建使用 DLSS RR 性能档的离屏 PT 会话。
+    /// # Safety
+    /// 调用方独占进程的 Streamline 生命周期，直到此会话关闭。
+    pub unsafe fn new_rr(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+    ) -> Result<Self> {
+        Self::create(capture, atlas, validate, true)
+    }
+
+    fn create(capture: ReplayScene, atlas: &mers::Atlas, validate: bool, rr: bool) -> Result<Self> {
         let size = capture.extent;
         if size.contains(&0) {
             return Err("empty render extent".into());
@@ -101,6 +116,7 @@ impl OffscreenPt {
             Some(atlas),
             [0; 2],
             true,
+            rr,
         )?
         else {
             unreachable!()
@@ -111,15 +127,8 @@ impl OffscreenPt {
             size,
             history: [0; 2],
             temporal: FrameHistory::default(),
-            rr: false,
+            rr,
         })
-    }
-
-    /// 启用性能档超分辨率 DLSS Ray Reconstruction。调用方独占此进程的 SDK。
-    /// # Safety
-    /// 在此会话关闭之前，进程内不得同时启用其他 Streamline 会话。
-    pub unsafe fn enable_rr(&mut self) {
-        self.rr = true;
     }
 
     /// 设置两个图集动画时钟，用于下一次离屏序列。
@@ -199,7 +208,8 @@ impl OffscreenPt {
             return Err("RR owns the reconstruction history".into());
         }
         let mut p = self.base;
-        p.sample_group = options.sample_group;
+        // 旧序列用零表示逐帧独立。组长一在每帧更换 Sobol 扰乱种子。
+        p.sample_group = options.sample_group.max(1);
         p.seed = options.seed;
         p.use_history = u32::from(options.reproject);
         p.roulette_start = options.roulette_start;

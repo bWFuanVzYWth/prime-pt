@@ -114,7 +114,12 @@ impl Instances {
                         return Err("invalid skin".into());
                     }
                     let (data, tail) = bytes.split_at_checked(len).ok_or("truncated skin")?;
-                    next.skins.push(builder.upload_shader_data(data)?);
+                    let mut packed = data.to_vec();
+                    if mode == prime_renderer::Renderer::RealtimePt {
+                        let table = prime_renderer::skin_alias([w, h], &data[8..])?;
+                        packed.extend_from_slice(bytemuck::cast_slice(&table));
+                    }
+                    next.skins.push(builder.upload_shader_data(&packed)?);
                     bytes = tail;
                 }
                 _ => return Err("invalid model resource".into()),

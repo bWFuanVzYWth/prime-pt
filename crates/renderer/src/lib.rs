@@ -1,4 +1,5 @@
 //! 组装 Minecraft 光追管线与回放输出。
+pub use mers::skin_alias;
 mod geometry;
 mod history;
 pub use history::{FrameHistory, GlobalReset};
@@ -40,9 +41,10 @@ fn append_pt_attributes(words: &mut Vec<u32>, points: &[[[f32; 3]; 4]], emission
 }
 
 impl Renderer {
-    fn output(self) -> laser_engine::vulkan::RayOutput<'static> {
+    fn output(self, rr: bool) -> laser_engine::vulkan::RayOutput<'static> {
         use laser_engine::{drt::DisplayTransform, vulkan::RayOutput};
         match self {
+            Self::RealtimePt if rr => RayOutput::Reconstruction(DisplayTransform::PrimeDrt),
             Self::RealtimePt => RayOutput::AutoExposure(DisplayTransform::PrimeDrt),
             Self::VanillaRt => RayOutput::Rgba8,
         }
@@ -144,11 +146,9 @@ impl Renderer {
                 use_history: 0,
                 same_camera: 0,
                 history_frames: 0,
-                padding: [0; 3],
+                alias_offset: 0,
+                padding: [0; 2],
                 air: Default::default(),
-                rr_planes: 0,
-                rr_enabled: 0,
-                rr_pad: 0,
                 rr_jitter: [0.; 2],
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
@@ -249,29 +249,30 @@ pub struct LiveRenderer {
     hit_keys: Vec<DecodeKey>,
     materials: u64,
     energy_lut: u64,
+    alias_offset: u32,
     presets: Option<mers::Atlas>,
-    sky: u64,
 }
 
 fn upload_resources(
     dispatch: &mut RayDispatch,
     atlas: Option<&mers::Atlas>,
-) -> Result<(u64, u64, u64)> {
-    let mut words: Vec<_> = realtime_pt::sky_resources().collect();
-    let material_offset = (words.len() * 4) as u64;
-    if let Some(atlas) = atlas {
-        words.extend(atlas.gpu_words());
-    }
+    aliases: &[u32],
+) -> Result<(u64, u64, u32)> {
+    let mut words = atlas.map_or_else(Vec::new, mers::Atlas::gpu_words);
     let lut_offset = (words.len() * 4) as u64;
-    if atlas.is_some() {
-        words.extend(
-            laser_engine::openpbr::energy_bytes()
-                .chunks_exact(4)
-                .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
-        );
-    }
+    words.extend(
+        laser_engine::openpbr::energy_bytes()
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+    );
+    let alias_offset = if aliases.is_empty() {
+        0
+    } else {
+        u32::try_from(words.len())?
+    };
+    words.extend_from_slice(aliases);
     let address = dispatch.replace_shader_resources(bytemuck::cast_slice(&words))?;
-    Ok((address, address + material_offset, address + lut_offset))
+    Ok((address, address + lut_offset, alias_offset))
 }
 
 impl LiveRenderer {
@@ -317,10 +318,14 @@ impl LiveRenderer {
         let host = self.host.ok_or("missing host device")?;
         let start = std::time::Instant::now();
         let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
-        let (program, any_hit) = self.mode.program(RayFeatures {
+        let (mut program, any_hit) = self.mode.program(RayFeatures {
             opacity_micromap: host.opacity_micromap,
             shader_reorder: host.shader_reorder,
         });
+        if self.rr {
+            program.raygen =
+                realtime_pt::rr_raygen(host.opacity_micromap, host.shader_reorder, false);
+        }
         let mut dispatch = unsafe {
             RayDispatch::new_borrowed(
                 host,
@@ -329,25 +334,24 @@ impl LiveRenderer {
                 &[],
                 program
                     .with_hit_constants(&constants)
-                    .with_reconstruction_guides(
-                        (self.mode == Renderer::RealtimePt)
+                    .with_guide_stages(
+                        self.rr
                             .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
                     )
                     .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
                 self.mode.uniform_bytes(),
-                self.mode.output(),
+                self.mode.output(self.rr),
             )?
         };
         dispatch.prepare_instance_pipeline()?;
+        if self.mode == Renderer::RealtimePt {
+            dispatch.initialize_atmosphere()?;
+        }
         self.materials = 0;
         self.energy_lut = 0;
+        self.alias_offset = 0;
         self.presets = None;
-        self.sky = if self.mode == Renderer::RealtimePt {
-            upload_resources(&mut dispatch, None)?.0
-        } else {
-            0
-        };
         self.dispatch = Some(dispatch);
         self.invalidate_history(GlobalReset::SceneDomainReplaced);
         eprintln!(
@@ -368,12 +372,13 @@ impl LiveRenderer {
         let Some(presets) = presets else {
             self.materials = 0;
             self.energy_lut = 0;
+            self.alias_offset = 0;
             self.presets = None;
             return Ok(());
         };
         if self.mode == Renderer::RealtimePt {
-            (self.sky, self.materials, self.energy_lut) =
-                upload_resources(self.dispatch()?, Some(&presets))?;
+            (self.materials, self.energy_lut, self.alias_offset) =
+                upload_resources(self.dispatch()?, Some(&presets), presets.emitter_tables())?;
         }
         let [blocks, items] = presets.matched();
         eprintln!("Installed vanilla PBR for {blocks} block-atlas and {items} item-atlas sprites");
@@ -526,16 +531,11 @@ impl LiveRenderer {
         if let Uniforms::Path(p) = &mut uniforms {
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
-            let medium = self.sky;
-            p.air = realtime_pt::Air::earth(
-                self.dispatch()?,
-                medium,
-                camera.position[1] as f32,
-                p.sun,
-            )?;
+            p.air = realtime_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
             p.has_materials = u32::from(self.materials != 0);
             p.materials = self.materials;
             p.energy_lut = self.energy_lut;
+            p.alias_offset = self.alias_offset;
             p.atlas_ticks = atlas_ticks;
             p.history_frames = self.history.accepted_frames();
             #[cfg(feature = "upload-bench")]

@@ -48,6 +48,44 @@ final class VanillaMaterials {
             }
             packet.patch(countAt, count);
         }
+        // 扩展尾段使用游戏实际加载的 mip 0，包含资源包和每个动画帧的持续时间。
+        packet.integer(0x3154494c);
+        for (var location :
+             new Identifier[] {TextureAtlas.LOCATION_BLOCKS, TextureAtlas.LOCATION_PARTICLES,
+                               TextureAtlas.LOCATION_ITEMS}) {
+            var atlas = atlas(mc, location);
+            int w = atlas.getTexture().getWidth(0), h = atlas.getTexture().getHeight(0);
+            packet.integer(w);
+            packet.integer(h);
+            packet.integer(atlas.sprites.size());
+            for (var sprite : atlas.sprites) {
+                var contents = sprite.contents();
+                var image = contents.byMipLevel[0];
+                int width = contents.width(), height = contents.height();
+                packet.integer(Math.round(sprite.getU0() * w));
+                packet.integer(Math.round(sprite.getV0() * h));
+                packet.integer(width);
+                packet.integer(height);
+                var animation = contents.animatedTexture;
+                int cols = image.getWidth() / width;
+                int frames = animation == null ? 1 : cols * (image.getHeight() / height);
+                packet.integer(frames);
+                packet.integer(animation == null ? 0 : animation.frames.size());
+                packet.integer(animation != null && animation.interpolateFrames ? 1 : 0);
+                if (animation != null) {
+                    for (var step : animation.frames) {
+                        packet.integer(step.index());
+                        packet.integer(step.time());
+                    }
+                }
+                for (int f = 0; f < frames; f++) {
+                    int sx = f % cols * width, sy = f / cols * height;
+                    for (int y = 0; y < height; y++)
+                        for (int x = 0; x < width; x++)
+                            packet.integer(image.getPixel(sx + x, sy + y));
+                }
+            }
+        }
         return packet;
     }
     static long ticks(Minecraft mc) {

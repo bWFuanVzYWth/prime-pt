@@ -12,10 +12,12 @@ pub const SCALED: u32 = 1 << 8;
 pub const NATIVE_EMISSION: u32 = 1 << 9;
 pub const STATIC_GEOMETRY: u32 = 1 << 10;
 pub const DIELECTRIC: u32 = 1 << 11;
+/// 可达帧中存在非零金属度。纯零材质可以裁去导体分支。
+pub const METALLIC: u32 = 1 << 12;
 /// 仅供 CPU 区分纯介质和混合表面。
 pub const NON_DIELECTRIC: u32 = 1 << 30;
 /// 可传入命中着色器的全部材质解码能力。静态几何由建网方另外证明。
-pub const ALL_DECODE: u32 = (STATIC_GEOMETRY - 1) | DIELECTRIC;
+pub const ALL_DECODE: u32 = (STATIC_GEOMETRY - 1) | DIELECTRIC | METALLIC;
 
 /// 仅在 CPU 上判断薄层 SSS 是否可达，建好命中键后丢弃。
 pub const NONMETAL: u32 = 1 << 31;
@@ -53,6 +55,9 @@ pub(super) fn preset(bytes: &[u8]) -> u32 {
     let stride = 4 * area * (1 + usize::from(aux));
     for frame in 0..=last as usize {
         for p in bytes[first + stride * frame..first + stride * frame + 4 * area].chunks_exact(4) {
+            if p[0] != 0 {
+                mask |= METALLIC;
+            }
             if p[0] != 255 {
                 mask |= NONMETAL;
             }
@@ -75,7 +80,7 @@ mod tests {
         bytes.extend([0, 0, 3, 0, 0, 0, 0, 255, 255, 0, 150, 1, 0, 0, 0, 255]);
         assert_eq!(
             preset(&bytes),
-            PRESET | AUX | NORMAL | ANIMATED | INTERPOLATED | NONMETAL | SUBSURFACE
+            PRESET | AUX | NORMAL | ANIMATED | INTERPOLATED | METALLIC | NONMETAL | SUBSURFACE
         );
         let capabilities = preset(&bytes);
         bytes[header.len() * 4 + 2] = 0;

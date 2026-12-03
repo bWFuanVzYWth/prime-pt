@@ -3,7 +3,7 @@
   "id": "prime_pt",
   "version": "${modVersion}",
   "name": "Prime PT",
-  "description": "Laser Engine Vulkan renderer experiment",
+  "description": "Laser Engine Vulkan ray tracing renderers for Minecraft",
   "accessWidener": "prime_pt.accesswidener",
   "environment": "client",
   "mixins": ["prime_pt.mixins.json"],

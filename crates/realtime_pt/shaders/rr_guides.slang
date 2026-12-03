@@ -20,7 +20,7 @@ struct RrGuide {
     float depth, roughness;
     float2 motion, spec_motion;
 };
-func rr_primary(PathPayload hit, RayDesc ray, float incident) -> RrGuide {
+func rr_primary(MaterialHit hit, RayDesc ray, float incident) -> RrGuide {
     var g : RrGuide = {};
     let sky = hit.status == PathStatus.Miss;
     g.point = sky ? ray.Direction : hit.endpoint.position;
@@ -43,25 +43,20 @@ func rr_primary(PathPayload hit, RayDesc ray, float incident) -> RrGuide {
     g.specular = ior > 0. ? lerp(float3(ratio * ratio), base, hit.metalness) : 0.;
     return g;
 }
-func rr_pair(float2 v) -> uint {
-    return packHalf2x16(v);
-}
+[[vk::binding(12, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> rr_depth;
+[[vk::binding(13, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> rr_velocity;
+[[vk::binding(14, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> rr_normal;
+[[vk::binding(15, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> rr_diffuse;
+[[vk::binding(16, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> rr_specular;
+[[vk::binding(17, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> rr_spec_velocity;
+
 func rr_store(uint2 pixel, RrGuide g) {
-    let size = DispatchRaysDimensions().xy;
-    let stride = (size.x * size.y + 1u) & ~1u;
-    let i = pixel.y * size.x + pixel.x;
-    let outp = params.rr_planes;
-    outp[2 * stride + i] = asuint(g.depth);
-    outp[3 * stride + 2 * i] = asuint(g.motion.x);
-    outp[3 * stride + 2 * i + 1] = asuint(g.motion.y);
-    outp[5 * stride + 2 * i] = rr_pair(g.normal.xy);
-    outp[5 * stride + 2 * i + 1] = rr_pair(float2(g.normal.z, g.roughness));
-    outp[7 * stride + 2 * i] = rr_pair(g.diffuse.xy);
-    outp[7 * stride + 2 * i + 1] = rr_pair(float2(g.diffuse.z, 1.));
-    outp[9 * stride + 2 * i] = rr_pair(g.specular.xy);
-    outp[9 * stride + 2 * i + 1] = rr_pair(float2(g.specular.z, 1.));
-    outp[11 * stride + 2 * i] = asuint(g.spec_motion.x);
-    outp[11 * stride + 2 * i + 1] = asuint(g.spec_motion.y);
+    rr_depth[pixel] = g.depth;
+    rr_velocity[pixel] = g.motion;
+    rr_normal[pixel] = float4(g.normal, g.roughness);
+    rr_diffuse[pixel] = float4(g.diffuse, 1.);
+    rr_specular[pixel] = float4(g.specular, 1.);
+    rr_spec_velocity[pixel] = g.spec_motion;
 }
 
 // 沿本帧实际命中的静态切平面反解上一帧针孔方向。几何法线用于相交，
@@ -131,7 +126,7 @@ func optical_previous(Boundary chain[MAX_BOUNCES], uint count, pt::SurfacePoint 
 }
 
 // 单一确定光路；到达非离散面即停止，预算或投影退化时使用首个真实界面。
-func optical_path(RayDesc camera, PathPayload first, RrGuide fallback, float incident,
+func optical_path(RayDesc camera, MaterialHit first, RrGuide fallback, float incident,
                   bool force_reflection, out bool first_reflects) -> RrGuide {
     var ray = camera;
     var hit = first;
@@ -210,7 +205,7 @@ func optical_path(RayDesc camera, PathPayload first, RrGuide fallback, float inc
 
 [shader("raygeneration")] func raygen_main() {
     let ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
-    var first : PathPayload = {};
+    var first : MaterialHit = {};
     trace_material(ray, first);
     let incident = params.camera.origin.w != 0. ? 1.333 : 1.;
     let front = rr_primary(first, ray, incident);

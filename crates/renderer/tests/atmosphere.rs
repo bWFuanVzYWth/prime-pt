@@ -1,7 +1,7 @@
 use prime_renderer::{OffscreenPt, ReplayRegion, ReplayScene, Result};
 use std::num::NonZeroU32;
 
-// 黑色远墙隔离空气自身的辐亮度。顶盖只挡太阳，始终处于水平相机视锥之外。
+// 黑墙隔离表面贡献；增减顶盖均不应在眼睛与墙之间产生空气散射。
 fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
     let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
     let mut positions = vec![[
@@ -33,7 +33,7 @@ fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
         ],
         extent: [16, 16],
         atlas_size: [1, 1],
-        atlas: vec![255; 4],
+        atlas: vec![0, 0, 0, 255],
         regions: vec![ReplayRegion {
             positions,
             attributes,
@@ -58,13 +58,60 @@ fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
-fn terrain_shadows_reduce_scattering_in_front_of_a_black_wall() -> Result<()> {
+fn air_segments_add_no_light_in_front_of_a_black_wall() -> Result<()> {
     let sun = [0., 0.6, 0.8];
     let lit = air_radiance(false, sun)?;
     let covered = air_radiance(true, sun)?;
     let night = air_radiance(false, [0., -1., 0.])?;
     eprintln!("Air HDR mean: clear={lit}, shaded={covered}, night={night}");
-    assert!(lit > 1e-4 && covered < 0.5 * lit && night.abs() < 1e-7);
+    assert!([lit, covered, night].iter().all(|x| x.abs() < 1e-7));
+    Ok(())
+}
+
+// 同一张 HDR 图同时覆盖圆心、盘边和盘外。离开边界一个像素以上时，抖动不影响归类。
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn uniform_solar_disk_preserves_projected_irradiance() -> Result<()> {
+    let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
+    let angle = atmosphere::Parameters::earth().sun_angular_radius();
+    let extent = 128usize;
+    let half_width = 2. * angle.tan();
+    let scene = ReplayScene {
+        world_y: None,
+        sun: [0., 1., 0.],
+        camera: [
+            [0.; 4],
+            [0., 1., 0., 0.],
+            [half_width, 0., 0., 0.],
+            [0., 0., half_width, 0.],
+        ],
+        extent: [extent as u32; 2],
+        atlas_size: [1, 1],
+        atlas: vec![255; 4],
+        regions: vec![],
+    };
+    let mut session = OffscreenPt::new(scene, &atlas, true)?;
+    session.render_frames(Default::default(), NonZeroU32::new(16).unwrap())?;
+    let hdr = session.read_hdr()?;
+    session.close()?;
+    let dx = 2. * half_width / extent as f32;
+    let mut irradiance = 0.;
+    for (i, pixel) in hdr.chunks_exact(16).enumerate() {
+        let x = (i % extent) as f32 + 0.5;
+        let y = (i / extent) as f32 + 0.5;
+        let r = (dx * x - half_width).hypot(dx * y - half_width);
+        let disk = f32::from_le_bytes(pixel[..4].try_into()?) - 0.12;
+        if r < angle.tan() - dx {
+            assert!((disk * angle.sin().powi(2) - 1.).abs() < 1e-4);
+        } else if r > angle.tan() + dx {
+            assert!(disk.abs() < 1e-5);
+        }
+        // 针孔像平面的立体角雅可比再乘入射余弦。
+        irradiance += disk * dx * dx / (1. + r * r).powi(2);
+    }
+    let relative = irradiance / std::f32::consts::PI - 1.;
+    eprintln!("solar disk projected irradiance relative error: {relative}");
+    assert!(relative.abs() < 0.005);
     Ok(())
 }
 

@@ -1,37 +1,42 @@
-use atmosphere::{MEDIUM, Parameters};
+use atmosphere::Parameters;
 use bytemuck::{Pod, Zeroable};
-const TAU: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/earth-tau.le"));
 
-/// 静态天空与相函数共用一次设备上传，地址在渲染会话内有效。
-pub fn sky_resources() -> impl Iterator<Item = u32> {
-    MEDIUM
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-}
-
-/// 对应着色器空气参数。地形邻域以观察高度的局部介质近似，四波长保留到积分结束。
+/// SkyView 的三个地址由设备持有。圆盘的 xyz 是线性 Rec.2020 辐亮度，w 是 1−cos(角半径)。
 #[repr(C)]
 #[derive(Clone, Copy, Default, Zeroable, Pod)]
 pub struct Air {
     sky: u64,
-    phase: u64,
     parameters: u64,
     mapping: u64,
-    settings: [f32; 4],
-    irradiance: [f32; 4],
-    solar_rgb: [f32; 4],
-    solar_spectrum: [f32; 4],
-    extinction: [f32; 4],
-    scattering: [[f32; 4]; 5],
-    matrix: [[f32; 4]; 4],
+    sky_scale: f32,
+    horizon: f32,
+    disk: [f32; 4],
 }
 
 impl Air {
-    /// 根据绝对海拔与太阳高度建立当前帧的查表坐标、太阳光谱与局部介质系数。
+    /// 缺少海拔的旧回放沿用均匀天空和法向辐照度 π，圆盘角半径与 Earth 一致。
+    pub fn simple(sun: [f32; 3]) -> Self {
+        let angle = Parameters::earth().sun_angular_radius();
+        let radiance = if sun != [0.; 3] && sun[1] > -angle.sin() {
+            1. / angle.sin().powi(2)
+        } else {
+            0.
+        };
+        Self {
+            disk: [
+                radiance,
+                radiance,
+                radiance,
+                2. * (0.5 * angle).sin().powi(2),
+            ],
+            ..Self::default()
+        }
+    }
+
+    /// 根据绝对海拔与太阳高度建立当前帧的查表坐标、太阳圆盘辐亮度。
     /// world_y 是方块坐标，海平面 63 格对应旧版的 0.5 km。零太阳关闭天光。
     pub fn earth(
         dispatch: &mut laser_vulkan::RayDispatch,
-        address: u64,
         world_y: f32,
         sun: [f32; 3],
     ) -> laser_vulkan::Result<Self> {
@@ -44,88 +49,24 @@ impl Air {
         let (parameters, mapping, sky) = if sun == [0.; 3] {
             (0, 0, 0)
         } else {
-            dispatch.sky_view(
-                h,
-                mu.asin(),
-                [
-                    TAU,
-                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-source.le")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-mean.le")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-ground.le")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/earth-high.le")),
-                ],
-            )?
+            dispatch.sky_view(h, mu.asin())?
         };
         let mut result = Self {
             sky,
             parameters,
             mapping,
-            phase: address + u64::from(words[19]) * 16,
-            matrix: p.spectral_to_rgb(),
-            solar_spectrum: p.solar_irradiance(),
+            horizon,
             ..Self::default()
         };
         let rgb = p.solar_irradiance_rgb();
         let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
-        result.settings = [
-            horizon.asin(),
-            if sun == [0.; 3] { 0. } else { scale },
-            p.sun_angular_radius().cos(),
-            1. / (std::f32::consts::PI * p.sun_angular_radius().sin().powi(2)),
-        ];
-        let row = |i: usize, k: usize| {
-            f32::from_le_bytes(
-                MEDIUM[16 * i + 4 * k..16 * i + 4 * k + 4]
-                    .try_into()
-                    .unwrap(),
-            )
-        };
-        let profile = words[18] as usize;
-        let count = words[22] as usize;
-        let mut lo = 0;
-        let mut hi = count - 1;
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            if row(profile + mid * 7, 0) <= h {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+        result.sky_scale = if sky == 0 { 0. } else { scale };
+        let angle = p.sun_angular_radius();
+        result.disk[3] = 2. * (0.5 * angle).sin().powi(2);
+        if sky != 0 && mu.asin() + angle > horizon.asin() {
+            result.disk[..3].copy_from_slice(&dispatch.sky_sun_radiance(h, mu, scale)?);
         }
-        let a = profile + 7 * lo;
-        let b = profile + 7 * hi;
-        let t = ((h - row(a, 0)) / (row(b, 0) - row(a, 0))).clamp(0., 1.);
-        let coeff =
-            |j: usize| std::array::from_fn(|k| row(a + j, k) + (row(b + j, k) - row(a + j, k)) * t);
-        result.extinction = coeff(1);
-        result.scattering = std::array::from_fn(|j| coeff(j + 2));
-        if mu > horizon && result.settings[1] > 0. {
-            // 与 atmosphere_sampling::sun_transmittance 的非线性节点和半纹素约定相同。
-            let segments = &words[64..88];
-            let seg = (0..5)
-                .take_while(|i| h.sqrt() > f32::from_bits(segments[4 * i]))
-                .count();
-            let height = (h.sqrt() * f32::from_bits(segments[4 * seg + 1])
-                + f32::from_bits(segments[4 * seg + 2]))
-            .clamp(0., 1.);
-            let width = words[15] as usize;
-            let x = ((mu - horizon) / (1. - horizon)).clamp(0., 1.).cbrt() * (width - 1) as f32;
-            let y = height * (words[14] - 1) as f32;
-            let ix = (x as usize).min(width - 2);
-            let iy = (y as usize).min(words[14] as usize - 2);
-            for k in 0..4 {
-                let tau = |i, j| {
-                    let o: usize = 8 * (j * width + i) + 2 * k;
-                    half::f16::from_le_bytes(TAU[o..o + 2].try_into().unwrap()).to_f32()
-                };
-                let at = |j| tau(ix, j) + (x - ix as f32) * (tau(ix + 1, j) - tau(ix, j));
-                let optical = at(iy) + (y - iy as f32) * (at(iy + 1) - at(iy));
-                result.irradiance[k] = scale * p.solar_irradiance()[k] * (-optical).exp();
-                for c in 0..3 {
-                    result.solar_rgb[c] += result.irradiance[k] * result.matrix[k][c];
-                }
-            }
-        }
+        result.disk[..3].iter_mut().for_each(|c| *c = c.max(0.));
         Ok(result)
     }
 }

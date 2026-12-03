@@ -58,6 +58,10 @@ pub fn compile_ray_programs(
         let mut guides = options.clone();
         guides.push("-DOPTICAL_GUIDES=1");
         compile("closest_hit_main", "closesthit", "_guides", &guides)?;
+        compile("miss_main", "miss", "_guides", &guides)?;
+        let mut hdr = options.clone();
+        hdr.push("-DACCUMULATE=1");
+        compile("closest_hit_main", "closesthit", "_hdr", &hdr)?;
     }
     compile("miss_main", "miss", "", &options)?;
     for (omm, suffix, ser_suffix) in [(false, "", "_ser"), (true, "_omm", "_omm_ser")] {
@@ -88,6 +92,16 @@ pub fn compile_ray_programs(
         for (name, flags) in [(suffix, &options), (ser_suffix, &ser)] {
             compile("raygen_main", "raygeneration", name, flags)?;
             if accumulate {
+                let mut rr = flags.clone();
+                rr.push("-DRR_COLOR=1");
+                compile("raygen_main", "raygeneration", &format!("{name}_rr"), &rr)?;
+                rr.push("-DACCUMULATE=1");
+                compile(
+                    "raygen_main",
+                    "raygeneration",
+                    &format!("{name}_hdr_rr"),
+                    &rr,
+                )?;
                 let mut hdr = flags.clone();
                 hdr.push("-DACCUMULATE=1");
                 compile("raygen_main", "raygeneration", &format!("{name}_hdr"), &hdr)?;

@@ -42,7 +42,8 @@ fn render(
     attributes.extend(vec![0.5f32.to_bits(); 8 * flags.len()]);
     let scene = ReplayScene {
         world_y: None,
-        sun: if sky { [0., 1., 0.] } else { [0., -1., 0.] },
+        // 透射率以均匀背景 0.12 为参考，视线避开有限太阳圆盘。
+        sun: if sky { [0., 0.6, -0.8] } else { [0., -1., 0.] },
         camera,
         extent: [48, 32],
         atlas_size: [1, 1],

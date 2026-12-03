@@ -113,6 +113,7 @@ pub fn replay_with_presets(
         atlas,
         ticks,
         false,
+        false,
     )?;
     dispatch.submit(uniforms.bytes())?;
     let path = output.join(match mode {
@@ -153,6 +154,7 @@ pub(super) fn prepare(
     atlas: Option<&mers::Atlas>,
     ticks: [u32; 2],
     accumulate: bool,
+    rr: bool,
 ) -> Result<(RayDispatch, super::Uniforms)> {
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
@@ -181,7 +183,7 @@ pub(super) fn prepare(
         empty_scene(),
         &[],
         mode.uniform_bytes(),
-        mode.output(),
+        mode.output(rr),
         requested,
         mode.program(RayFeatures::default()).0.debug_info,
         |enabled| {
@@ -191,17 +193,24 @@ pub(super) fn prepare(
             );
             let (mut program, any_hit) = mode.program(enabled);
             if accumulate {
+                program.closest_hit = realtime_pt::ACCUMULATED_HIT;
                 program.raygen = realtime_pt::accumulated_raygen(
                     enabled.opacity_micromap,
                     enabled.shader_reorder,
                 );
             }
+            if rr {
+                program.raygen = realtime_pt::rr_raygen(
+                    enabled.opacity_micromap,
+                    enabled.shader_reorder,
+                    accumulate,
+                );
+            }
             (
                 program
                     .with_hit_constants(&constants)
-                    .with_reconstruction_guides(
-                        (mode == Renderer::RealtimePt)
-                            .then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
+                    .with_guide_stages(
+                        rr.then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
                     )
                     .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
@@ -287,11 +296,20 @@ pub(super) fn prepare(
         0,
     );
     if let super::Uniforms::Path(p) = &mut uniforms {
-        let sky;
-        (sky, p.materials, p.energy_lut) = super::upload_resources(&mut dispatch, atlas)?;
-        if let Some(y) = capture.world_y {
-            p.air = realtime_pt::Air::earth(&mut dispatch, sky, y, p.sun)?;
-        }
+        let snapshot;
+        let aliases = match atlas.map(mers::Atlas::emitter_tables) {
+            Some(data) if !data.is_empty() => data,
+            _ => {
+                snapshot = mers::snapshot_alias([w, h], &capture.atlas, atlas)?;
+                &snapshot
+            }
+        };
+        (p.materials, p.energy_lut, p.alias_offset) =
+            super::upload_resources(&mut dispatch, atlas, aliases)?;
+        p.air = match capture.world_y {
+            Some(y) => realtime_pt::Air::earth(&mut dispatch, y, p.sun)?,
+            None => realtime_pt::Air::simple(p.sun),
+        };
         p.has_materials = u32::from(atlas.is_some());
         p.atlas_ticks = ticks;
     }

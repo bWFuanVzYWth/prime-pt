@@ -1,6 +1,6 @@
 //! 逐帧独立采样的OpenPBR 路径追踪管线。
 mod air;
-pub use air::{Air, sky_resources};
+pub use air::Air;
 mc_rt_surface::ray_programs!();
 
 /// 对应 path_trace.slang 的绑定 5。太阳向量由着色点指向太阳，零向量关闭太阳。
@@ -23,15 +23,13 @@ pub struct Params {
     pub use_history: u32,
     pub same_camera: u32,
     pub history_frames: u32,
-    pub padding: [u32; 3],
+    pub alias_offset: u32,
+    pub padding: [u32; 2],
     pub air: Air,
-    pub rr_planes: u64,
-    pub rr_enabled: u32,
-    pub rr_pad: u32,
     pub rr_jitter: [f32; 2],
 }
 
-/// 离屏线性累积使用同一条追踪路径及命中程序，仅替换 raygen 的输出格式。
+/// 离屏累积 raygen 支持重投影与可配置的采样序列，须配套使用累积 closest-hit。
 pub fn accumulated_raygen(omm: bool, ser: bool) -> &'static [u8] {
     match (omm, ser) {
         (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_hdr.spv")),
@@ -41,18 +39,45 @@ pub fn accumulated_raygen(omm: bool, ser: bool) -> &'static [u8] {
     }
 }
 
+/// 写入 RR 的左上原点 RGBA16F 输入，离屏变体使用可配置的采样序列。
+pub fn rr_raygen(omm: bool, ser: bool, offline: bool) -> &'static [u8] {
+    match (omm, ser, offline) {
+        (false, false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_rr.spv")),
+        (false, false, true) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_hdr_rr.spv")),
+        (false, true, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_ser_rr.spv")),
+        (false, true, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_ser_hdr_rr.spv"))
+        }
+        (true, false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_rr.spv")),
+        (true, false, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_hdr_rr.spv"))
+        }
+        (true, true, false) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_ser_rr.spv"))
+        }
+        (true, true, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_ser_hdr_rr.spv"))
+        }
+    }
+}
+
+/// 与累积 raygen 使用相同的种子、采样组和重投影载荷。
+pub const ACCUMULATED_HIT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main_hdr.spv"));
+
 // std140 嵌套结构体必须从 16 B 边界开始。
 const _: () = assert!(std::mem::offset_of!(Params, air) == 224);
 
 /// 独立 RR 导引程序，与照明管线共享相同的材质记录及覆盖率规则。
-pub fn optical_guides(omm: bool) -> (&'static [u8], &'static [u8]) {
+pub fn optical_guides(omm: bool) -> [&'static [u8]; 3] {
     let raygen: &[u8] = if omm {
         include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_guides.spv"))
     } else {
         include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_guides.spv"))
     };
-    (
+    [
         raygen,
+        include_bytes!(concat!(env!("OUT_DIR"), "/miss_main_guides.spv")),
         include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main_guides.spv")),
-    )
+    ]
 }

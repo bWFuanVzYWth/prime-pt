@@ -20,30 +20,27 @@ pub unsafe extern "C" fn prime_device(
     device: u64,
     queue: u64,
     family: u32,
-    vanilla_rt: i32,
+    renderer: i32,
     omm: i32,
     ser: i32,
 ) -> *mut App {
-    match unsafe {
-        App::new(
-            BorrowedDevice {
-                instance,
-                physical,
-                device,
-                queue,
-                family,
-                opacity_micromap: omm != 0,
-                shader_reorder: ser != 0,
-            },
-            if vanilla_rt != 1 {
-                prime_pt::Renderer::RealtimePt
-            } else {
-                prime_pt::Renderer::VanillaRt
-            },
-        )
-    } {
+    let host = BorrowedDevice {
+        instance,
+        physical,
+        device,
+        queue,
+        family,
+        opacity_micromap: omm != 0,
+        shader_reorder: ser != 0,
+    };
+    let result = match renderer {
+        0 | 2 => unsafe { App::new(host, prime_pt::Renderer::RealtimePt) },
+        1 => unsafe { App::new(host, prime_pt::Renderer::VanillaRt) },
+        _ => Err("unknown renderer".into()),
+    };
+    match result {
         Ok(mut app) => {
-            if vanilla_rt == 2 {
+            if renderer == 2 {
                 unsafe { app.enable_rr() };
             }
             Box::into_raw(Box::new(app))

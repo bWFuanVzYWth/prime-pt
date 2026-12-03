@@ -2,6 +2,8 @@
 pub mod features;
 mod plane;
 pub use plane::{DEFAULT_AUX, Level, Material, Plane, blend_mers};
+mod emitter_alias;
+pub use emitter_alias::{skin_alias, snapshot_alias};
 mod presets;
 pub use presets::{Atlas, material_resources};
 

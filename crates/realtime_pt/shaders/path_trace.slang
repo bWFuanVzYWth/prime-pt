@@ -13,8 +13,6 @@ import materials;
 import labpbr_surface;
 import brdf;
 import camera;
-import atmosphere_sampling;
-import earth;
 import math;
 import color;
 import emitter;
@@ -42,18 +40,16 @@ static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
 enum PathStatus {
-    Stop,
+    Shadow,
     Scatter,
     Dielectric,
     Guide,
     Miss
 };
 
-// 命中程序只解码本 SBT 记录需要的材质；所有记录在 raygen 共用灯光树与 BSDF 代码。
-struct PathPayload {
+struct MaterialHit {
     PathStatus status;
     pt::SurfacePoint endpoint;
-    // Scatter 保存着色法线，Dielectric 在同一载荷槽保存透射侧的消光系数。
     float3 normal_or_extinction;
     float3 color;
     float roughness, ior, metalness, thin;
@@ -61,17 +57,49 @@ struct PathPayload {
     uint instance, quad;
 };
 
-struct Scatter {
+func path_sampler() -> sampling::CyclesPure {
+#if ACCUMULATE
+    return sampling::CyclesPure(DispatchRaysIndex().xy, params.frame, 0xc6c9dc26u ^ params.seed,
+                                params.sample_group);
+#else
+    return sampling::CyclesPure(DispatchRaysIndex().xy, params.frame, 0xc6c9dc26u, 256);
+#endif
+}
+
+func direct_response(float3 wi, float density, float3 normal, float3 geometric, float thin,
+                     bool use_pbr, float3 color, openpbr::kernel::Frame frame, float3 local_view,
+                     openpbr::kernel::OpaqueState state, bool keep_sampling) -> float3 {
+    if (dot(normal, wi) * dot(geometric, wi) <= 0. || (thin <= 0. && dot(geometric, wi) <= 0.))
+        return 0.;
+    openpbr::kernel::SurfaceEvaluation e;
+    if (use_pbr) {
+        let evaluated = openpbr::kernel::opaque_evaluate(
+            local_view, openpbr::kernel::to_local(frame, wi), state);
+        e = openpbr::kernel::sanitize_surface_evaluation({evaluated.response.value, evaluated.pdf},
+                                                         evaluated.response.flags != 0);
+    } else {
+        e.pdf = brdf::lambertian_pdf(normal, wi);
+        e.response = color * e.pdf;
+    }
+    let weight = keep_sampling ? lighting::power_weight(density, e.pdf) : 1.;
+    return e.response * (weight / density);
+}
+
+// 输入为上一跳吞吐、介质及 MIS 状态。命中返回下一跳和已加权的光照，raygen 只判阴影。
+struct PathPayload {
+    PathStatus status;
+    uint bounce;
+    float4 medium;
     float3 throughput;
     float3 previous_point;
-    float bsdf_over_local;
+    float bsdf_pdf;
     float3 origin, outgoing;
-    bool delta;
-    lighting::LightSample light;
-    float3 shadow_origin, direct, emitted;
+    lighting::ShadowSample local, solar;
+    float3 emitted;
+    uint2 guide_key;
 
-    [mutating] func shade(PathPayload hit, float3 view, lighting::PathSampler sampler,
-                          uint bounce) {
+    [mutating] func shade(MaterialHit hit, float3 view, sampling::CyclesPure sampler,
+                          uint depth_index) {
         let endpoint = hit.endpoint;
         let geometric = dot(endpoint.normal, view) < 0. ? -endpoint.normal : endpoint.normal;
         let normal = hit.normal_or_extinction;
@@ -79,24 +107,15 @@ struct Scatter {
         let roughness = hit.roughness;
         let thin = hit.thin;
         let metalness = hit.metalness;
-        let use_pbr = hit.ior > 0.;
-        if (hit.intensity > 0.)
-            emitted = throughput * color *
-                      (hit.intensity * lighting::emission_weight(endpoint, hit.area, hit.quad,
-                                                                 hit.instance, previous_point,
-                                                                 bsdf_over_local));
-        let keep_sampling = bounce + 1 < MAX_BOUNCES;
-        let domain = bounce << 3;
-        let sun_visible = params.sun.y > 0. && (thin > 0. || dot(normal, params.sun) > 0.);
-        let local_p = lighting::local_probability(sun_visible);
-        // 先完成灯光树遍历，避免遍历期间保持整个 OpenPBR 闭包状态和局部坐标架。
+        let use_pbr = can_decode(mers::PRESET) && hit.ior > 0.;
+        let keep_sampling = depth_index + 1 < MAX_BOUNCES;
+        let domain = depth_index << 3;
+        let continuous = !(use_pbr && metalness == 1. && roughness * roughness < 1e-4);
+        // 先遍历光树并读取发光纹素，再建立两个直接光样本及下一跳共用的 BSDF。
         float3 wi = 0.;
         float density = 0.;
-        if ((sun_visible || local_p > 0.) &&
-            !(use_pbr && metalness == 1. && roughness * roughness < 1e-4)) {
-            density = lighting::sample(endpoint, params.sun, local_p, sampler, domain, light, wi,
-                                       shadow_origin);
-        }
+        if (continuous)
+            density = lighting::sample_local(endpoint, sampler, domain, local, wi);
         let frame = openpbr::kernel::frame_from_normal(normal);
         let local_view = openpbr::kernel::to_local(frame, view);
         EnergyLut lut = {params.energy_lut};
@@ -108,25 +127,28 @@ struct Scatter {
                                                     material.subsurface_albedo(), roughness,
                                                     hit.ior, thin, metalness, local_view);
         }
-        if (density > 0. && (dot(normal, wi) * dot(geometric, wi) > 0.) &&
-            (thin > 0. || dot(geometric, wi) > 0.)) {
-            openpbr::kernel::SurfaceEvaluation e;
-            if (use_pbr) {
-                let evaluated = openpbr::kernel::opaque_evaluate(
-                    local_view, openpbr::kernel::to_local(frame, wi), state);
-                e = openpbr::kernel::sanitize_surface_evaluation(
-                    {evaluated.response.value, evaluated.pdf}, evaluated.response.flags != 0);
-            } else {
-                e.pdf = brdf::lambertian_pdf(normal, wi);
-                e.response = color * e.pdf;
-            }
-            let weight = keep_sampling && light.instance != lighting::SUN
-                             ? lighting::power_weight(density, e.pdf)
-                             : 1.;
-            direct = throughput * e.response * (weight / density);
+        if (density > 0.) {
+            local.contribution *=
+                throughput * direct_response(wi, density, normal, geometric, thin, use_pbr, color,
+                                             frame, local_view, state, keep_sampling);
+            if (any(medium.xyz > 0.))
+                local.contribution *= exp(-medium.xyz * (local.limit * length(local.direction)));
         }
-        if (!any(direct > 0.))
-            light.t_max = 0.;
+        if (continuous && any(params.air.disk.xyz > 0.) &&
+            (thin > 0. || dot(normal, params.sun) >= -sqrt(2. * params.air.disk.w))) {
+            let sun_wi = lighting::sun_direction(params.sun, sampler, domain);
+            if (sun_wi.y > params.air.horizon) {
+                solar.contribution =
+                    throughput * params.air.disk.xyz *
+                    direct_response(sun_wi, lighting::sun_pdf(), normal, geometric, thin, use_pbr,
+                                    color, frame, local_view, state, keep_sampling);
+                if (any(medium.xyz > 0.))
+                    solar.contribution *= exp(-medium.xyz * lighting::FAR_DISTANCE);
+                solar.origin = pt::offset_origin(endpoint, sun_wi);
+                solar.direction = sun_wi;
+                solar.limit = lighting::FAR_DISTANCE;
+            }
+        }
         if (!keep_sampling)
             return;
         let uv = sampler.sample_2d(domain | BSDF_UV);
@@ -152,26 +174,18 @@ struct Scatter {
             throughput *= color;
             pdf = brdf::lambertian_pdf(normal, outgoing);
         }
-        delta = pdf == 0.;
         origin = pt::offset_origin(endpoint, outgoing);
         previous_point = endpoint.position;
-        bsdf_over_local = local_p > 0. ? pdf / local_p : 0.;
+        bsdf_pdf = pdf;
     }
 };
 
-[shader("miss")] func miss_main(inout hit : PathPayload) { hit.status = PathStatus.Miss; }
-
-    [shader("closesthit")] func
-    closest_hit_main(inout hit : PathPayload, attr : BuiltInTriangleIntersectionAttributes) {
+void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
+                bool emission_mis) {
+    hit = {};
     let instance = InstanceID();
     let primitive = PrimitiveIndex();
     let face = load_hit_face(instance, primitive, can_decode(mers::STATIC_GEOMETRY));
-    if (hit.status == PathStatus.Guide) {
-        hit.endpoint.position = WorldRayOrigin() + RayTCurrent() * WorldRayDirection();
-        hit.instance = instance;
-        hit.quad = face.first_quad + face.quad;
-        return;
-    }
     let texel = emitter::MaterialSurface.decode(face, instance, primitive, attr.barycentrics);
     hit.status = PathStatus.Scatter;
     hit.endpoint = emitter::surface_point(face, primitive, attr.barycentrics);
@@ -202,8 +216,8 @@ struct Scatter {
     }
 #if !OPTICAL_GUIDES
     hit.intensity = emitter::gain(face, instance, texel, preset, HIT_MATERIAL);
-    if (hit.intensity > 0.) {
-        hit.area = emitter::area_at_hit(face);
+    if (emission_mis && hit.intensity > 0.) {
+        hit.area = emitter::inverse_area_pdf(face, instance, primitive, attr.barycentrics);
         hit.instance = instance;
         hit.quad = face.first_quad + face.quad;
     }
@@ -214,7 +228,7 @@ struct Scatter {
         return;
     let use_pbr = can_decode(mers::PRESET) && (!can_decode(mers::FALLBACK) || preset.valid);
     hit.ior = use_pbr ? 1. + 1.5 * preset.auxiliary.w : 0.;
-    hit.metalness = preset.channels.x;
+    hit.metalness = can_decode(mers::METALLIC) ? preset.channels.x : 0.;
     let r2 = preset.channels.z * preset.channels.z;
     let d2 = preset.auxiliary.z * preset.auxiliary.z;
     hit.roughness =
@@ -229,6 +243,72 @@ struct Scatter {
                                       preset.auxiliary.xy, texel)
             : geometric;
 }
+
+#if OPTICAL_GUIDES
+[shader("closesthit")] void closest_hit_main(inout MaterialHit hit,
+                                             BuiltInTriangleIntersectionAttributes attr) {
+    decode_hit(hit, attr, false);
+}
+
+    [shader("miss")] void miss_main(inout MaterialHit hit) {
+    hit.status = PathStatus.Miss;
+}
+#else
+[shader("miss")] void miss_main(inout PathPayload path) {
+    if (path.status == PathStatus.Scatter) {
+        let dir = WorldRayDirection();
+        float3 sky = params.air.background(dir, params.sun);
+        // 小角度用弦长判盘边，避免单位向量点积在 1 附近的舍入扩大太阳盘。
+        let chord = dir - params.sun;
+        if (dir.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk.w)
+            sky += params.air.disk.xyz *
+                   (path.bsdf_pdf > 0. ? lighting::power_weight(path.bsdf_pdf, lighting::sun_pdf())
+                                       : 1.);
+        path.emitted = path.throughput * sky;
+        if (any(path.medium.xyz > 0.))
+            path.emitted *= exp(-path.medium.xyz * RayTCurrent());
+    }
+    path.status = PathStatus.Miss;
+}
+
+    [shader("closesthit")] void closest_hit_main(inout PathPayload path,
+                                                 BuiltInTriangleIntersectionAttributes attr) {
+#if ACCUMULATE
+    if (path.status == PathStatus.Guide) {
+        let face = load_hit_face(InstanceID(), PrimitiveIndex(), can_decode(mers::STATIC_GEOMETRY));
+        path.origin = WorldRayOrigin() + RayTCurrent() * WorldRayDirection();
+        path.guide_key = uint2(InstanceID(), face.first_quad + face.quad);
+        return;
+    }
+#endif
+    MaterialHit hit;
+    decode_hit(hit, attr, path.bsdf_pdf > 0.);
+    let sampler = path_sampler();
+    let dir = WorldRayDirection();
+    if (any(path.medium.xyz > 0.))
+        path.throughput *= exp(-path.medium.xyz * RayTCurrent());
+    path.emitted = 0.;
+    path.local.contribution = 0.;
+    path.solar.contribution = 0.;
+    if (hit.intensity > 0.)
+        path.emitted = path.throughput * hit.color * hit.intensity *
+                       lighting::emission_weight(hit.endpoint, hit.area, hit.quad, hit.instance,
+                                                 path.previous_point, path.bsdf_pdf);
+    if (hit.status == PathStatus.Dielectric) {
+        let n = dot(dir, hit.endpoint.normal) < 0. ? hit.endpoint.normal : -hit.endpoint.normal;
+        float3 weight;
+        if (dielectric::scatter(dir, n, hit.ior / path.medium.w,
+                                sampler.sample_1d((path.bounce << 3) | BSDF_COMPONENT),
+                                path.outgoing, weight))
+            path.medium = float4(hit.normal_or_extinction, hit.ior);
+        path.throughput *= weight;
+        path.origin = pt::offset_origin(hit.endpoint, path.outgoing);
+        path.bsdf_pdf = 0.;
+    } else {
+        path.shade(hit, -dir, sampler, path.bounce);
+    }
+}
+#endif
 
 // 介质边界两面都参与追踪；叶片等遮罩保持逐纹素裁切。
 [shader("anyhit")] func any_hit_main(inout hit : PathPayload,
@@ -256,157 +336,60 @@ struct Scatter {
     IgnoreHit();
 }
 
-func visible(float3 origin, float3 direction, float limit, float t_min) -> bool {
-    var shadow : PathPayload = {};
-    RayDesc ray = {origin, t_min, direction, limit};
+#if !OPTICAL_GUIDES
+func visible_light(lighting::ShadowSample light) -> float3 {
+    if (!any(light.contribution > 0.))
+        return 0.;
+    var shadow : PathPayload = {PathStatus.Shadow};
+    RayDesc ray = {light.origin, 0., light.direction, light.limit};
     TraceRay(scene,
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 1, 0, ray, shadow);
-    return shadow.status == PathStatus.Miss;
+    return shadow.status == PathStatus.Miss ? light.contribution : float3(0.);
 }
 
-func direct_light(float3 origin, lighting::LightSample light, float3 direct, float4 medium)
-    -> float3 {
-    if (light.t_max == 0.)
-        return 0.;
-    if (!visible(origin, light.direction, light.t_max, 0.))
-        return 0.;
-    let contribution = direct * light.radiance();
-    if (medium.w == 1. && light.instance != lighting::SUN && params.air.settings.w != 0.) {
-        let distance_km = 0.001 * light.t_max * length(light.direction);
-        return contribution * params.air.transmission(exp(-params.air.extinction * distance_km));
-    }
-    if (!any(medium.xyz > 0.))
-        return contribution;
-    return contribution * exp(-medium.xyz * (light.t_max * length(light.direction)));
-}
-
-func trace_path(uint2 pixel) -> float3 {
-#if ACCUMULATE
-    let sampler =
-        lighting::PathSampler(pixel, params.frame, 0xc6c9dc26u ^ params.seed, params.sample_group);
-    let start = params.roulette_start;
+func trace_path() -> float3 {
+    let sampler = path_sampler();
+#if RR_COLOR
+    var ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
 #else
-    let sampler = sampling::CyclesPure(pixel, params.frame, 0xc6c9dc26u, 256);
-    let start = ROULETTE_START;
+    var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
 #endif
-    var ray = camera_ray(params.camera, params.rr_enabled != 0 ? 0.5 + params.rr_jitter
-                                                               : sampler.sample_2d(CAMERA_JITTER));
-    var throughput = float3(1.);
-    var medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
-    bool see_disk = true;
-    float eta_scale = 1.;
-    var previous_point = float3(0.);
-    var previous_bsdf_over_local = 0.;
+    var path : PathPayload = {PathStatus.Scatter};
+    path.throughput = 1.;
+    path.medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
+    let initial_ior = path.medium.w;
     var radiance = float3(0.);
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
-        var surface_hit : PathPayload = {};
-        trace_material(ray, surface_hit);
-        let miss = surface_hit.status == PathStatus.Miss;
-        let air = params.air;
-        if (air.settings.w != 0. && medium.w == 1. && surface_hit.status != PathStatus.Stop) {
-            // 天空表含整条晴空积分；未命中时只扣除近场被地形遮住的太阳散射。
-            let metres = miss ? 2048. : length(surface_hit.endpoint.position - ray.Origin);
-            let dt = metres * 0.001;
-
-            let u = sampler.sample_1d((bounce << 3) | 6);
-            let point = ray.Origin + ray.Direction * (u * metres);
-            let weight = dt * exp(-air.extinction * (u * dt));
-            float3 scattered = 0.;
-            if (any(air.irradiance > 0.)) {
-                let lit = visible(point, params.sun, lighting::FAR_DISTANCE, 0.001);
-                if (lit != miss) {
-                    let direct = max(air.rgb(air.source(dot(ray.Direction, params.sun)) *
-                                             air.irradiance * weight),
-                                     0.);
-                    scattered = miss ? -direct : direct;
-                }
-            }
-            if (miss) {
-                let sky = air.background(ray.Direction, params.sun);
-                let disk = see_disk && dot(ray.Direction, params.sun) >= air.settings.z
-                               ? max(air.solar_rgb.xyz, 0.) * air.settings.w
-                               : 0.;
-                radiance += throughput * (max(sky + scattered, 0.) + disk);
+        path.bounce = bounce;
+        trace_material(ray, path);
+        radiance += path.emitted;
+        if (path.status == PathStatus.Miss)
+            break;
+        radiance += visible_light(path.local);
+        radiance += visible_light(path.solar);
+        if (bounce + 1 == MAX_BOUNCES || !any(path.throughput > 0.))
+            break;
+#if ACCUMULATE
+        let start = params.roulette_start;
+#else
+        let start = ROULETTE_START;
+#endif
+        if (bounce + 1 >= start) {
+            let eta = path.medium.w / initial_ior;
+            let survival = pt::rouletteProbability(path.throughput * (eta * eta));
+            if (sampler.sample_1d((bounce << 3) | ROULETTE) >= survival)
                 break;
-            }
-            // 天空多次散射照亮有限空气段。均匀立体角采样，几何可见性保留洞内遮挡。
-            let uv = sampler.sample_2d((bounce << 3) | 7);
-            let y = 2. * uv.x - 1.;
-            let r = sqrt(max(1. - y * y, 0.));
-            let wi = float3(r * cos(2. * math::PI * uv.y), y, r * sin(2. * math::PI * uv.y));
-            if (air.settings.y > 0. && visible(point, wi, lighting::FAR_DISTANCE, 0.001)) {
-                let response =
-                    air.rgb(air.source(dot(ray.Direction, wi)) * weight * air.solar_spectrum) /
-                    max(air.rgb(air.solar_spectrum), 1e-12);
-                scattered += 4. * math::PI * max(response, 0.) * air.background(wi, params.sun);
-            }
-            radiance += throughput * scattered;
-            throughput *=
-                air.transmission(atmosphere::segment_transport(air.extinction, dt).transmittance);
+            path.throughput /= survival;
         }
-        if (miss) {
-            if (any(medium.xyz > 0.))
-                throughput *= exp(-medium.xyz * ray.TMax);
-            let sky = air.settings.w == 0. ? lighting::sky_radiance(ray.Direction, params.sun.y)
-                                           : air.background(ray.Direction, params.sun);
-            radiance += throughput * sky;
-            break;
-        }
-        if (surface_hit.status == PathStatus.Stop)
-            break;
-        if (any(medium.xyz > 0.))
-            throughput *= exp(-medium.xyz * length(surface_hit.endpoint.position - ray.Origin));
-        var hit : Scatter = {throughput, previous_point, previous_bsdf_over_local};
-        if (surface_hit.status == PathStatus.Dielectric) {
-            let geometric = surface_hit.endpoint.normal;
-            let normal = dot(ray.Direction, geometric) < 0. ? geometric : -geometric;
-            let target_medium = float4(surface_hit.normal_or_extinction, surface_hit.ior);
-            let eta = target_medium.w / medium.w;
-            float3 weight;
-            let transmit = dielectric::scatter(ray.Direction, normal, eta,
-                                               sampler.sample_1d((bounce << 3) | BSDF_COMPONENT),
-                                               hit.outgoing, weight);
-            if (surface_hit.intensity > 0.)
-                radiance += throughput * surface_hit.color * surface_hit.intensity *
-                            lighting::emission_weight(surface_hit.endpoint, surface_hit.area,
-                                                      surface_hit.quad, surface_hit.instance,
-                                                      previous_point, previous_bsdf_over_local);
-            if (transmit) {
-                medium = target_medium;
-                eta_scale *= eta * eta;
-            }
-            throughput *= weight;
-            hit.origin = pt::offset_origin(surface_hit.endpoint, hit.outgoing);
-            hit.previous_point = surface_hit.endpoint.position;
-            hit.bsdf_over_local = 0.;
-            hit.delta = true;
-        } else {
-            hit.shade(surface_hit, -ray.Direction, sampler, bounce);
-            throughput = hit.throughput;
-            radiance +=
-                hit.emitted + direct_light(hit.shadow_origin, hit.light, hit.direct, medium);
-        }
-        let depth = bounce + 1;
-        if (depth == MAX_BOUNCES || !any(throughput > 0.))
-            break;
-        let domain = bounce << 3;
-        if (depth >= start) {
-            let survival = pt::rouletteProbability(throughput * eta_scale);
-            if (sampler.sample_1d(domain | ROULETTE) >= survival)
-                break;
-            throughput /= survival;
-        }
-        see_disk = hit.delta;
-        previous_point = hit.previous_point;
-        ray.Origin = hit.origin;
+        ray.Origin = path.origin;
+        ray.Direction = path.outgoing;
         ray.TMin = 0.;
-        ray.Direction = hit.outgoing;
-        previous_bsdf_over_local = hit.bsdf_over_local;
     }
     return radiance;
 }
+#endif
 
 #if ACCUMULATE
 // 历史记录由两个 uint4 构成，第一项保存线性 RGB 均值和累计权重，第二项标识静态曲面。
@@ -416,9 +399,9 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
     var guide : PathPayload = {PathStatus.Guide};
     trace_material(ray, guide);
     let sky = guide.status == PathStatus.Miss;
-    let key = sky ? uint2(0xffffffffu, 0) : uint2(guide.instance, guide.quad);
+    let key = sky ? uint2(0xffffffffu, 0) : guide.guide_key;
     let camera = params.previous_camera;
-    let delta = sky ? ray.Direction : guide.endpoint.position - camera.origin.xyz;
+    let delta = sky ? ray.Direction : guide.origin - camera.origin.xyz;
     let z = dot(delta, camera.forward.xyz);
     float4 sum = float4(sample_value, 1.);
     if (params.history_frames != 0 && z > 0.) {
@@ -453,22 +436,22 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 }
 #endif
 
+#if RR_COLOR
+[[vk::binding(11, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> rr_noisy;
+#endif
+
 #if OPTICAL_GUIDES
 #include "rr_guides.slang"
 #else
-[shader("raygeneration")] func raygen_main() {
+    [shader("raygeneration")] func raygen_main() {
     let pixel = DispatchRaysIndex().xy;
-    let radiance = color::LinearBt2020(trace_path(pixel));
+    let radiance = color::LinearBt2020(trace_path());
     let target = uint2(pixel.x, DispatchRaysDimensions().y - 1 - pixel.y);
     let linear = radiance.to_linear_bt709();
-    if (params.rr_enabled != 0) {
-        let v = select(isfinite(linear.value()), clamp(linear.value(), 0., 65504.), float3(0.));
-        let i = pixel.y * DispatchRaysDimensions().x + pixel.x;
-        params.rr_planes[2 * i] = packHalf2x16(v.xy);
-        params.rr_planes[2 * i + 1] = packHalf2x16(float2(v.z, 1.));
-        return;
-    }
-#if ACCUMULATE
+#if RR_COLOR
+    let v = select(isfinite(linear.value()), clamp(linear.value(), 0., 65504.), float3(0.));
+    rr_noisy[pixel] = float4(v, 1.);
+#elif ACCUMULATE
     if (params.use_history != 0)
         film[target] = reproject(pixel, DispatchRaysDimensions().xy, linear.value());
     else
