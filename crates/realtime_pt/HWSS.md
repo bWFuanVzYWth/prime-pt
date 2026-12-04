@@ -1,5 +1,7 @@
 # 四通道 HWSS 实现与测量
 
+> 当前试验分支 `feat/hwss4-visible` 使用 PBRT 四通道可见波长采样，见 [HWSS_VISIBLE.md](HWSS_VISIBLE.md)。下文为均匀采样历史记录。
+
 > **已封存（2026-12-04）**：用户观察到 DLSS RR 在暗光下有严重彩噪，决定暂停这条光谱路线。
 > 问题尚未定位或修复；白点与物理积分回归通过不代表 RR 暗光质量已满足要求。
 > 代码保留在 `feat/hwss4-spectral`，归档标签 `archive/hwss4-spectral-2026-12-04`。

@@ -125,6 +125,27 @@ tasks.named('runClient') {
     setClasspath(files(classpath.files - sourceSets.main.output.files + tasks.jar.archiveFile.get().asFile))
 }
 
+// IDE 自动编译曾与 Gradle 争用 classes 目录，生成只含部分 class 的 JAR。
+// 工作区禁用 IDE 自动编译；打包另核对配置，不能把缺少 Mixin 的包交给客户端启动。
+tasks.named('jar') {
+    doLast {
+        new java.util.jar.JarFile(archiveFile.get().asFile).withCloseable { archive ->
+            archive.entries().findAll { it.name.endsWith('.mixins.json') }.each { entry ->
+                def config = archive.getInputStream(entry).withCloseable {
+                    new groovy.json.JsonSlurper().parse(it)
+                }
+                def classes = (config.mixins ?: []) + (config.client ?: []) + (config.server ?: [])
+                classes.each { name ->
+                    def path = "${config.package}.${name}".replace('.', '/') + '.class'
+                    if (archive.getJarEntry(path) == null) {
+                        throw new GradleException("Missing mixin class in ${archiveFile.get().asFile.name}: ${path}")
+                    }
+                }
+            }
+        }
+    }
+}
+
 tasks.register('buildSectionExporter', Exec) {
     workingDir rootDir
     environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath

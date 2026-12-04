@@ -1,5 +1,9 @@
 # 项目规范
 
+## 工作目录
+
+在 `C:/repositories/prime_pt` 与相邻的 `C:/repositories/laser-engine` 原目录内切换分支开发，复用已有缓存、SDK、配置和测试存档。不自行新建工作树或复制仓库。
+
 ## 语言
 
 1. 注释优先使用中文

@@ -39,6 +39,7 @@ func can_decode(uint capability) -> bool {
     return (HIT_MATERIAL & capability) != 0;
 }
 
+// 必须保留的安全兜底；不能因光谱通道数或无偏积分要求移除。
 static const uint MAX_BOUNCES = 64;
 static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;

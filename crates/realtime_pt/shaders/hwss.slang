@@ -2,6 +2,7 @@
 /// 四波长HWSS与RGB重建边界。算法见 Wilkie et al. 2014, doi:10.1111/cgf.12419。
 module hwss;
 import rgb_spectrum;
+import visible_wavelengths;
 import color;
 [[vk::binding(21, 0)]] Texture3D<float4> spectrum_coefficients;
 [[vk::binding(22, 0)]] StructuredBuffer<float4> spectrum_observer;
@@ -24,9 +25,9 @@ public struct Lut : color::spectrum::IRgbSpectrumLut {
         return observer(nm).w;
     }
 };
-/// 均匀hero波长和三个等距循环移位，联合覆盖360..830 nm；路径中途不更换。
+/// PBRT 的可见波长分布，四通道在 CDF 空间循环移位；路径中途不更换。
 public func wavelengths(float u) -> float4 {
-    return 360. + 470. * frac(u + float4(0., 0.25, 0.5, 0.75));
+    return color::spectrum::sample_visible_wavelengths(u);
 }
 /// 一次系数查询供四lane求值；RGB须为线性Rec.2020反射率。
 public func reflectance(float3 rgb, float4 nm) -> float4 {
@@ -62,10 +63,11 @@ public func native_spectrum(float4 values, float4 nm) -> float4 {
            spectrum_observer[471].x;
 }
 /// CIE积分后应用固定观看白点与显示原色；Earth以太空太阳为白，simple以D65为白。
-/// radiance已含1/4及HWSS混合密度归一化；白平衡仅作用于传感器，不改变路径谱或曝光。
+/// radiance已含1/4及方向混合密度归一化；此处只补偿波长PDF，白平衡仍仅作用于传感器。
 public func to_linear_bt709(float4 radiance, float4 nm, bool solar_white) -> float3 {
-    let xyz = 470. * (radiance.x * observer(nm.x).xyz + radiance.y * observer(nm.y).xyz +
-                      radiance.z * observer(nm.z).xyz + radiance.w * observer(nm.w).xyz);
+    let weighted = radiance / color::spectrum::visible_wavelengths_pdf(nm);
+    let xyz = weighted.x * observer(nm.x).xyz + weighted.y * observer(nm.y).xyz +
+              weighted.z * observer(nm.z).xyz + weighted.w * observer(nm.w).xyz;
     if (solar_white)
         return float3(dot(spectrum_observer[472].xyz, xyz), dot(spectrum_observer[473].xyz, xyz),
                       dot(spectrum_observer[474].xyz, xyz));
@@ -74,7 +76,7 @@ public func to_linear_bt709(float4 radiance, float4 nm, bool solar_white) -> flo
                   dot(xyz, float3(0.0556300797, -0.2039769589, 1.0569715142)));
 }
 /// 每个lane保存整条已采样路径的相对密度；归一化避免长路径的乘积下溢。
-/// posterior给出等距移位技术的后验权重，方向仍只从hero分布采样。
+/// posterior只保存CDF移位技术的方向密度比例；波长PDF在传感器单独补偿，不能重复计入。
 public func advance_density(inout float4 posterior, float4 pdf) -> float {
     let density = dot(posterior, pdf);
     if (density > 0.)

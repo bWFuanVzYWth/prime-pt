@@ -27,6 +27,8 @@ cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
 
 `runClient` 从发布 JAR 加载模组并进入主菜单。测试环境的设置、日志和存档保存在本目录的 `run` 下。可以在游戏中创建存档，或将包含 `level.dat` 的存档目录复制到 `run/saves`。已有测试存档时可直接进入世界。
 
+VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient` 统一生成 class，避免 IDE 与 Gradle 同时写入 `build/classes/java/main`。`jar` 会核对包内 Mixin 配置对应的类；缺失时在构建阶段报错，不能将不完整的 JAR 交给客户端。
+
 ```powershell
 .\gradlew.bat runClient "-Pworld=Shader Test"
 ```
