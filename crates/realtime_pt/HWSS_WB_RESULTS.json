@@ -1,0 +1,768 @@
+{
+  "correction": "Restore fixed Bradford extraterrestrial solar white to D65 at the sensor; retain native spectral transport",
+  "sourceWhiteXyzY1": [
+    0.97746053,
+    1.0,
+    1.08637685
+  ],
+  "targetWhiteXy": [
+    0.3127,
+    0.329
+  ],
+  "spaceSunGpuRgbY": [
+    0.9999983967249215,
+    1.0000000969717047,
+    1.000003761741638
+  ],
+  "lowSun5DegreesGpuRgb": [
+    25917.71240234375,
+    12189.256759643555,
+    2231.311050415039
+  ],
+  "sameSeedGpuVsCatOfPreviousFilmRelativeRmse": 5.15805742043e-06,
+  "measurement": {
+    "executables": {
+      "rgb": {
+        "path": "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+        "sha256": "02b30a8ead0dcc59e6dddc1c9905d9eb02a188a9f3b57282e8e243b1790e54c1"
+      },
+      "hwss": {
+        "path": "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+        "sha256": "737bcb9931eab83f9f72b307292212635714748a944a64b9b3dfd696c8da30f3"
+      }
+    },
+    "clockLocked": false,
+    "colourExtent": [
+      320,
+      180
+    ],
+    "timingExtent": [
+      1280,
+      720
+    ],
+    "runs": [
+      {
+        "kind": "colour",
+        "mode": "rgb",
+        "spp": 65536,
+        "seed": 0,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "320",
+          "--height",
+          "180",
+          "--frames",
+          "65536",
+          "--seed",
+          "0",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\rgb-65536-0.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\rgb-65536-0.exr",
+        "reused": true,
+        "sha256": "92842faad393ee71008d2715a438fbd87fe38761f09fe8ca584a4edac4d0e171"
+      },
+      {
+        "kind": "colour",
+        "mode": "hwss",
+        "spp": 65536,
+        "seed": 0,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "320",
+          "--height",
+          "180",
+          "--frames",
+          "65536",
+          "--seed",
+          "0",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-0.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-0.exr",
+        "exitCode": 0,
+        "processSeconds": 112.32900000002701,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n320x180  65536 spp  108639.50 ms accumulation (65536 frames)  111.991s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-0.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.817s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 108639.5,
+        "msPerSpp": 1.6577072143554688,
+        "sha256": "bc794d28ff9c7bf4334eed579003ddca7cf01fbedf5bf26fa00d45fc6739aaed"
+      },
+      {
+        "kind": "colour",
+        "mode": "rgb",
+        "spp": 65536,
+        "seed": 1,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "320",
+          "--height",
+          "180",
+          "--frames",
+          "65536",
+          "--seed",
+          "1",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\rgb-65536-1.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\rgb-65536-1.exr",
+        "reused": true,
+        "sha256": "4e1330506a15b28403a6e12b13bcdc38ba8093625454ff790acd1c39e11ea8df"
+      },
+      {
+        "kind": "colour",
+        "mode": "hwss",
+        "spp": 65536,
+        "seed": 1,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "320",
+          "--height",
+          "180",
+          "--frames",
+          "65536",
+          "--seed",
+          "1",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-1.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-1.exr",
+        "exitCode": 0,
+        "processSeconds": 110.68700000003446,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n320x180  65536 spp  108513.65 ms accumulation (65536 frames)  110.650s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\hwss-65536-1.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.830s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 108513.65,
+        "msPerSpp": 1.655786895751953,
+        "sha256": "0fa32ce585231654c3075d319d50aa99b4650fd2a443bb81503418f89156dd77"
+      },
+      {
+        "kind": "timing",
+        "mode": "rgb",
+        "spp": 2048,
+        "seed": 0,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "0",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-0.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-0.exr",
+        "exitCode": 0,
+        "processSeconds": 10.547000000020489,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  8560.53 ms accumulation (2048 frames)  10.508s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-0.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.782s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 8560.53,
+        "msPerSpp": 4.1799462890625,
+        "sha256": "921c7b7868d46d07a62e0e009497d2bc7add47c790d063bcbc0bfdeb9fe11661"
+      },
+      {
+        "kind": "timing",
+        "mode": "hwss",
+        "spp": 2048,
+        "seed": 0,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "0",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-0.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-0.exr",
+        "exitCode": 0,
+        "processSeconds": 14.109000000054948,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  12087.76 ms accumulation (2048 frames)  14.073s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-0.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.800s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 12087.76,
+        "msPerSpp": 5.9022265625,
+        "sha256": "375d16c14f0f2b97c7f546046de8f4019c904733981439c53cc1bd3ad67d6a34"
+      },
+      {
+        "kind": "timing",
+        "mode": "hwss",
+        "spp": 2048,
+        "seed": 1,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "1",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-1.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-1.exr",
+        "exitCode": 0,
+        "processSeconds": 14.093999999924563,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  12087.15 ms accumulation (2048 frames)  14.060s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-1.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.798s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 12087.15,
+        "msPerSpp": 5.9019287109375,
+        "sha256": "a8353aca072d95b3ce0e0a896b2bd6864400fbe499927ef74465a60bf4e24b38"
+      },
+      {
+        "kind": "timing",
+        "mode": "rgb",
+        "spp": 2048,
+        "seed": 1,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "1",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-1.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-1.exr",
+        "exitCode": 0,
+        "processSeconds": 10.53200000000652,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  8553.56 ms accumulation (2048 frames)  10.495s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-1.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.778s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 8553.56,
+        "msPerSpp": 4.17654296875,
+        "sha256": "6eab26baa7f264b832eba183b0d1e3dc6bd538bbf5362480815221019b4042f9"
+      },
+      {
+        "kind": "timing",
+        "mode": "rgb",
+        "spp": 2048,
+        "seed": 2,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-rgb-hwss-baseline.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "2",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-2.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-2.exr",
+        "exitCode": 0,
+        "processSeconds": 10.562000000034459,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  8600.69 ms accumulation (2048 frames)  10.530s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-rgb-2.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.780s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 8600.69,
+        "msPerSpp": 4.1995556640625,
+        "sha256": "16b28354afee732ea80c0a7021e5103e3d5e1d423876c2940e597b295b6b131e"
+      },
+      {
+        "kind": "timing",
+        "mode": "hwss",
+        "spp": 2048,
+        "seed": 2,
+        "command": [
+          "C:\\repositories\\laser-engine\\target\\nsight\\app-hwss4-wb.exe",
+          "C:\\repositories\\prime_pt\\experiment\\cache\\\u91c7\u845bLLYSH\u7ec8",
+          "--radius",
+          "128",
+          "--eye",
+          "1621.678,64.95741,1899.56",
+          "--target",
+          "1620.845,64.78,1899.036",
+          "--sample-group",
+          "65536",
+          "--roulette-start",
+          "2",
+          "--width",
+          "1280",
+          "--height",
+          "720",
+          "--frames",
+          "2048",
+          "--seed",
+          "2",
+          "--output",
+          "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-2.exr"
+        ],
+        "output": "C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-2.exr",
+        "exitCode": 0,
+        "processSeconds": 14.062999999965541,
+        "stdout": "GPU: NVIDIA GeForce RTX 4090\n1280x720  2048 spp  12050.33 ms accumulation (2048 frames)  14.020s total  C:\\repositories\\laser-engine\\target\\hwss4-wb\\timing-hwss-2.exr\n",
+        "stderr": "Loaded 134 regions, 2712720 quads in 0.799s; eye=[1621.678, 64.95741, 1899.56], target=[1620.845, 64.78, 1899.036]\nRay tracing features: OMM=false, SER=true\n",
+        "accumulationMs": 12050.33,
+        "msPerSpp": 5.8839501953125,
+        "sha256": "3519bd9fb227143a19c1b07cd7ac3fe5e1d29dd49dd435ba57f754bcab448bc9"
+      }
+    ],
+    "gpuBefore": "NVIDIA GeForce RTX 4090, 616.56, P0, 615 MHz, 10501 MHz, 37, 71.95 W",
+    "gpuAfter": "NVIDIA GeForce RTX 4090, 616.56, P0, 2820 MHz, 10501 MHz, 56, 350.10 W"
+  },
+  "analysis": {
+    "exposure": 53.517260278169346,
+    "metric": "D65 CIEDE2000 after shared exposure and RGB clipping",
+    "extent": [
+      320,
+      180
+    ],
+    "colour": {
+      "65536": {
+        "crossMode": {
+          "deltaE00": {
+            "mean": 1.9591933698311905,
+            "median": 1.8495469552866555,
+            "p95": 3.8634670257597783,
+            "p99": 5.125739957939604
+          },
+          "unclippedDeltaE00": {
+            "mean": 2.1496371358739887,
+            "median": 2.0245365571433562,
+            "p95": 3.879159494592852,
+            "p99": 4.913613138028672
+          },
+          "unclippedFraction": 0.8416840277777777,
+          "hdrRelativeRmse": 0.0428943643039241,
+          "hdrMeanAbsolute": 0.0005860922276213472,
+          "meanLuminanceRatio": 1.0011883992010686,
+          "meanRgbA": [
+            0.02183295167940822,
+            0.02158875864184438,
+            0.01864403208163494
+          ],
+          "meanRgbB": [
+            0.021094823297681604,
+            0.021823601492560366,
+            0.01884391549216507
+          ]
+        },
+        "crossModePooled4": {
+          "deltaE00": {
+            "mean": 1.776138288084594,
+            "median": 1.7222517173566398,
+            "p95": 3.37903317933557,
+            "p99": 4.501346868969408
+          },
+          "unclippedDeltaE00": {
+            "mean": 2.1127390741699505,
+            "median": 2.058727810510768,
+            "p95": 3.522847664480437,
+            "p99": 4.475932555745804
+          },
+          "unclippedFraction": 0.7875,
+          "hdrRelativeRmse": 0.02648233339944217,
+          "hdrMeanAbsolute": 0.0005588394358264422,
+          "meanLuminanceRatio": 1.0011883992010686,
+          "meanRgbA": [
+            0.02183295167940822,
+            0.02158875864184438,
+            0.018644032081634926
+          ],
+          "meanRgbB": [
+            0.021094823297681604,
+            0.021823601492560366,
+            0.01884391549216508
+          ]
+        },
+        "rgbSeedNoise": {
+          "deltaE00": {
+            "mean": 0.6957373542327445,
+            "median": 0.5979165970882032,
+            "p95": 1.653135222089036,
+            "p99": 2.47938037879973
+          },
+          "unclippedDeltaE00": {
+            "mean": 0.776547500570317,
+            "median": 0.6613919689095129,
+            "p95": 1.7322364931935468,
+            "p99": 2.573761037790873
+          },
+          "unclippedFraction": 0.8403819444444445,
+          "hdrRelativeRmse": 0.07983863720233138,
+          "hdrMeanAbsolute": 0.00014940946011838627,
+          "meanLuminanceRatio": 0.9987140361149567,
+          "meanRgbA": [
+            0.02184571536129814,
+            0.021603442790807573,
+            0.018651941517242917
+          ],
+          "meanRgbB": [
+            0.021820187997518302,
+            0.021574074492881182,
+            0.018636122646026952
+          ]
+        },
+        "rgbSeedNoisePooled4": {
+          "deltaE00": {
+            "mean": 0.1641395259515651,
+            "median": 0.14262823719918366,
+            "p95": 0.4113891193585102,
+            "p99": 0.6333176474791216
+          },
+          "unclippedDeltaE00": {
+            "mean": 0.1969181120848345,
+            "median": 0.16808305033494367,
+            "p95": 0.43405638536882835,
+            "p99": 0.663400682646384
+          },
+          "unclippedFraction": 0.7875,
+          "hdrRelativeRmse": 0.015643243752947848,
+          "hdrMeanAbsolute": 5.306088359239261e-05,
+          "meanLuminanceRatio": 0.9987140361149567,
+          "meanRgbA": [
+            0.02184571536129814,
+            0.021603442790807573,
+            0.01865194151724291
+          ],
+          "meanRgbB": [
+            0.021820187997518302,
+            0.021574074492881182,
+            0.018636122646026942
+          ]
+        },
+        "hwssSeedNoise": {
+          "deltaE00": {
+            "mean": 1.2848273645845891,
+            "median": 1.065087872324861,
+            "p95": 3.1841972063651025,
+            "p99": 4.936971428703729
+          },
+          "unclippedDeltaE00": {
+            "mean": 1.4410439111110331,
+            "median": 1.1877996535468136,
+            "p95": 3.34340485164691,
+            "p99": 5.142700913284523
+          },
+          "unclippedFraction": 0.8443229166666667,
+          "hdrRelativeRmse": 0.10285748944220438,
+          "hdrMeanAbsolute": 0.00021675176370521853,
+          "meanLuminanceRatio": 0.9984955102109702,
+          "meanRgbA": [
+            0.02112042271991654,
+            0.0218368164168542,
+            0.01886132139837049
+          ],
+          "meanRgbB": [
+            0.02106922387544668,
+            0.021810386568266532,
+            0.01882650958595968
+          ]
+        },
+        "hwssSeedNoisePooled4": {
+          "deltaE00": {
+            "mean": 0.31116449039021066,
+            "median": 0.26294505732354323,
+            "p95": 0.7962683272340593,
+            "p99": 1.201492073047703
+          },
+          "unclippedDeltaE00": {
+            "mean": 0.3693414939304548,
+            "median": 0.3058798818285623,
+            "p95": 0.8596863780228061,
+            "p99": 1.2642306381812718
+          },
+          "unclippedFraction": 0.7944444444444444,
+          "hdrRelativeRmse": 0.02282951743408732,
+          "hdrMeanAbsolute": 8.816731368374594e-05,
+          "meanLuminanceRatio": 0.9984955102109703,
+          "meanRgbA": [
+            0.02112042271991654,
+            0.0218368164168542,
+            0.018861321398370465
+          ],
+          "meanRgbB": [
+            0.02106922387544668,
+            0.021810386568266532,
+            0.018826509585959682
+          ]
+        }
+      }
+    },
+    "timing": {
+      "rgb": {
+        "msPerSpp": [
+          4.1799462890625,
+          4.17654296875,
+          4.1995556640625
+        ],
+        "median": 4.1799462890625,
+        "minimum": 4.17654296875,
+        "maximum": 4.1995556640625
+      },
+      "hwss": {
+        "msPerSpp": [
+          5.9022265625,
+          5.9019287109375,
+          5.8839501953125
+        ],
+        "median": 5.9019287109375,
+        "minimum": 5.8839501953125,
+        "maximum": 5.9022265625
+      },
+      "medianChangePercent": 41.196281071382245,
+      "pairedChangePercent": [
+        41.20340679841084,
+        41.311337033936745,
+        40.10887498561162
+      ]
+    },
+    "convergence": {}
+  },
+  "validation": [
+    {
+      "name": "hwss-wb-color",
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "color",
+        "--features",
+        "spectrum"
+      ],
+      "cwd": "C:\\repositories\\laser-engine",
+      "exit_code": 0,
+      "seconds": 1.33,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-color.log"
+    },
+    {
+      "name": "hwss-wb-sensor",
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "realtime_pt",
+        "--lib",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 40.81,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-sensor.log"
+    },
+    {
+      "name": "hwss-wb-atmosphere",
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "prime_renderer",
+        "--test",
+        "atmosphere",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target",
+        "--",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 70.62,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-atmosphere.log"
+    },
+    {
+      "name": "hwss-wb-app",
+      "command": [
+        "cargo",
+        "build",
+        "-p",
+        "app",
+        "--profile",
+        "nsight",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 40.38,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-app.log"
+    },
+    {
+      "name": "hwss-wb-clippy-fixed",
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "color",
+        "--features",
+        "spectrum",
+        "--all-targets",
+        "--no-deps",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": "C:\\repositories\\laser-engine",
+      "exit_code": 0,
+      "seconds": 0.42,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-clippy-fixed.log"
+    },
+    {
+      "name": "hwss-wb-prime-clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "realtime_pt",
+        "--all-targets",
+        "--no-deps",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 39.2,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-prime-clippy.log"
+    },
+    {
+      "name": "hwss-wb-check",
+      "command": [
+        "cargo",
+        "check",
+        "--workspace",
+        "--all-features",
+        "--all-targets",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 38.39,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-check.log"
+    },
+    {
+      "name": "hwss-wb-regular",
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--target-dir",
+        "C:\\repositories\\laser-engine\\target"
+      ],
+      "cwd": "C:\\repositories\\prime_pt",
+      "exit_code": 0,
+      "seconds": 49.12,
+      "log": "C:\\Users\\linlin\\AppData\\Local\\Temp\\engine-prime-checks-20261203\\hwss-wb-regular.log"
+    }
+  ]
+}

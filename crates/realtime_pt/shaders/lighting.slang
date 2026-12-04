@@ -20,7 +20,7 @@ public struct ShadowSample {
 };
 
 public func sun_pdf() -> float {
-    return rcp(2. * math::PI * params.air.disk.w);
+    return rcp(2. * math::PI * params.air.disk);
 }
 
 // 两个策略各取一个样本的 power heuristic。先缩放，以免远处或近掠射角 PDF 溢出。
@@ -50,7 +50,7 @@ public func emission_weight(pt::SurfacePoint hit, float area, uint quad, uint in
 
 public func sun_direction(float3 sun, sampling::CyclesPure rng, uint domain) -> float3 {
     let uv = rng.sample_2d(domain | SUN_AREA);
-    let height = uv.x * params.air.disk.w;
+    let height = uv.x * params.air.disk;
     let radius = sqrt(height * (2. - height));
     let tangent = normalize(cross(abs(sun.y) < 0.9 ? float3(0., 1., 0.) : float3(1., 0., 0.), sun));
     let phi = 2. * math::PI * uv.y;

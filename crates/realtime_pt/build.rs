@@ -7,6 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (mers::SHADER_DIR, "mers"),
             (laser_engine::openpbr::SHADER_DIR, "api"),
             (laser_engine::color::SHADER_DIR, "color"),
+            (laser_engine::color::SHADER_DIR, "rgb_spectrum"),
             (laser_engine::light_tree::SHADER_DIR, "light_tree"),
             (laser_engine::pt::SHADER_DIR, "pt"),
             (laser_engine::shader_math::SHADER_DIR, "math"),

@@ -2,6 +2,7 @@ module earth;
 import math;
 import atmosphere_sampling;
 import atmosphere_parameters;
+import hwss;
 
 public struct SkyRows : atmosphere::ISkyMapping {
     public float4 *data;
@@ -20,17 +21,25 @@ public struct Air {
     public atmosphere::Params *parameters;
     public float4 *mapping;
     public float sky_scale, horizon;
-    public float4 disk;
+    public float4 solar_spectrum;
+    public float disk, sun_enabled, simple_sun, solar_white;
 
-    public func background(float3 dir, float3 sun) -> float3 {
+    /// 直接消费大气原生光谱SkyView和太阳谱；旧回放的均匀灯光才做RGB重建。
+    public func background_spectrum(float3 dir, float3 sun, float4 nm) -> float4 {
         if (sky_scale == 0.)
-            return dir.y > 0. ? float3(0.12 * saturate(sun.y * 8.)) : float3(0.);
-        // SkyView 的局部太阳方位为 +Z，绕天顶旋转不改变散射场。
+            return spectral::emission(dir.y > 0. ? float3(0.12 * saturate(sun.y * 8.)) : float3(0),
+                                      nm);
         let horizontal = length(sun.xz);
         let axis = horizontal > 0. ? sun.xz / horizontal : float2(0., 1.);
         let local = float3(dot(dir.xz, float2(axis.y, -axis.x)), dir.y, dot(dir.xz, axis));
         SkyRows rows = {mapping};
         SkyPixels pixels = {sky};
-        return sky_scale * atmosphere::mapped_sky(*parameters, rows, pixels, local);
+        return spectral::native_spectrum(
+            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, pixels, local), nm);
+    }
+    /// 太阳盘保留四个原生波长，不乘RGB重建的D65。
+    public func sun_spectrum(float4 nm) -> float4 {
+        return sky_scale == 0. ? spectral::emission(float3(simple_sun), nm)
+                               : spectral::native_spectrum(solar_spectrum, nm);
     }
 };

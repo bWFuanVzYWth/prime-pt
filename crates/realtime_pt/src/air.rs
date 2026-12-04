@@ -1,7 +1,7 @@
 use atmosphere::Parameters;
 use bytemuck::{Pod, Zeroable};
 
-/// SkyView 的三个地址由设备持有。圆盘的 xyz 是线性 Rec.2020 辐亮度，w 是 1−cos(角半径)。
+/// 设备持有原生四波长SkyView。太阳保留四通道谱；disk是1−cos(角半径)。
 #[repr(C)]
 #[derive(Clone, Copy, Default, Zeroable, Pod)]
 pub struct Air {
@@ -10,7 +10,11 @@ pub struct Air {
     mapping: u64,
     sky_scale: f32,
     horizon: f32,
-    disk: [f32; 4],
+    solar_spectrum: [f32; 4],
+    disk: f32,
+    sun_enabled: f32,
+    simple_sun: f32,
+    solar_white: f32,
 }
 
 impl Air {
@@ -23,12 +27,9 @@ impl Air {
             0.
         };
         Self {
-            disk: [
-                radiance,
-                radiance,
-                radiance,
-                2. * (0.5 * angle).sin().powi(2),
-            ],
+            disk: 2. * (0.5 * angle).sin().powi(2),
+            sun_enabled: f32::from(radiance > 0.),
+            simple_sun: radiance,
             ..Self::default()
         }
     }
@@ -49,24 +50,26 @@ impl Air {
         let (parameters, mapping, sky) = if sun == [0.; 3] {
             (0, 0, 0)
         } else {
-            dispatch.sky_view(h, mu.asin())?
+            dispatch.sky_view_spectrum(h, mu.asin())?
         };
         let mut result = Self {
             sky,
             parameters,
             mapping,
             horizon,
+            solar_white: 1.,
             ..Self::default()
         };
+        // 只沿用旧场景的曝光标定标量；下方太阳与天空谱不由此RGB重建。
         let rgb = p.solar_irradiance_rgb();
         let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
         result.sky_scale = if sky == 0 { 0. } else { scale };
         let angle = p.sun_angular_radius();
-        result.disk[3] = 2. * (0.5 * angle).sin().powi(2);
+        result.disk = 2. * (0.5 * angle).sin().powi(2);
         if sky != 0 && mu.asin() + angle > horizon.asin() {
-            result.disk[..3].copy_from_slice(&dispatch.sky_sun_radiance(h, mu, scale)?);
+            result.solar_spectrum = dispatch.sky_sun_spectrum(h, mu, scale)?;
+            result.sun_enabled = f32::from(result.solar_spectrum.iter().any(|&x| x > 0.));
         }
-        result.disk[..3].iter_mut().for_each(|c| *c = c.max(0.));
         Ok(result)
     }
 }

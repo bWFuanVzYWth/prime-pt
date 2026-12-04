@@ -1,15 +1,23 @@
 //! 逐帧独立采样的OpenPBR 路径追踪管线。
 mod air;
+mod sensor;
 pub use air::Air;
 mc_rt_surface::ray_programs!();
 
-/// 在首次提交前安装精确 sRGB8 解码表和 OpenPBR 能量纹理，由 dispatch 独占至会话结束。
+/// 首次提交前安装sRGB8、OpenPBR能量、RGB光谱系数与CIE/D65表，由dispatch独占至会话结束。
 /// 材质目录换代不需要重传；裸用 program() 的调用方也必须先调用此函数。
 pub fn initialize_tables(dispatch: &mut laser_vulkan::RayDispatch) -> laser_vulkan::Result<()> {
     dispatch.set_shader_tables(
         &laser_engine::color::srgb8::decode_table(),
         laser_engine::openpbr::ENERGY_EXTENT,
         laser_engine::openpbr::energy_bytes(),
+    )?;
+    let texels = color::rgb_spectrum::texture_texels();
+    let observer = sensor::observer_table();
+    dispatch.set_spectrum_tables(
+        bytemuck::cast_slice(&observer),
+        color::rgb_spectrum::TEXTURE_EXTENT,
+        bytemuck::cast_slice(&texels),
     )
 }
 

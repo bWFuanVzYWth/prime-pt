@@ -1,3 +1,5 @@
+import mers_hwss;
+import hwss;
 import compact_lobes;
 import compact_opaque;
 import contract_sample;
@@ -42,7 +44,7 @@ static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
 #include "path_state.slang"
-func visible_light(lighting::ShadowSample light) -> float3 {
+func visible_light(SpectralShadow light) -> float4 {
     if (!any(light.contribution > 0.))
         return 0.;
     var shadow : MaterialHit = {PathStatus.Shadow};
@@ -51,7 +53,7 @@ func visible_light(lighting::ShadowSample light) -> float3 {
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 1, 0, ray, shadow);
-    return shadow.status == PathStatus.Miss ? light.contribution : float3(0.);
+    return shadow.status == PathStatus.Miss ? light.contribution : float4(0.);
 }
 
 #include "path_stages.slang"
@@ -179,10 +181,13 @@ func trace_path() -> float3 {
     var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
 #endif
     PathState path = {};
-    path.throughput = 1.;
-    path.medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
-    let initial_ior = path.medium.w;
-    float3 radiance = 0.;
+    path.wavelengths = spectral::wavelengths(sampler.sample_1d(0x40000001u));
+    path.throughput = path.pdf_weights = float4(0.25);
+    let medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
+    path.extinction = spectral::coefficient(medium.xyz, path.wavelengths);
+    path.medium_ior = medium.w;
+    let initial_ior = path.medium_ior;
+    float4 radiance = 0.;
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         MaterialHit hit = {PathStatus.Scatter};
         hit.emission_mis = uint(path.bsdf_pdf > 0.);
@@ -196,7 +201,7 @@ func trace_path() -> float3 {
             advance_dielectric(hit, sampler, bounce, path, ray);
         } else {
             // hit 的解码/发光数据到此消费完毕；仅 surface/path 跨两个阴影查询。
-            let surface = prepare_surface(hit, -ray.Direction);
+            let surface = prepare_surface(hit, -ray.Direction, path.wavelengths);
             shade_direct(surface, path, sampler, bounce, radiance);
             if (bounce + 1 == MAX_BOUNCES || !advance_surface(surface, sampler, bounce, path, ray))
                 break;
@@ -209,14 +214,14 @@ func trace_path() -> float3 {
         let start = ROULETTE_START;
 #endif
         if (bounce + 1 >= start) {
-            let eta = path.medium.w / initial_ior;
-            let survival = pt::rouletteProbability(path.throughput * (eta * eta));
+            let eta = path.medium_ior / initial_ior;
+            let survival = pt::rouletteProbability(4. * path.throughput * (eta * eta));
             if (sampler.sample_1d((bounce << 3) | ROULETTE) >= survival)
                 break;
             path.throughput /= survival;
         }
     }
-    return radiance;
+    return spectral::to_linear_bt709(radiance, path.wavelengths, params.air.solar_white != 0.);
 }
 #endif
 
@@ -274,19 +279,19 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 #else
     [shader("raygeneration")] func raygen_main() {
     let pixel = DispatchRaysIndex().xy;
-    let radiance = color::LinearBt2020(trace_path());
+    let radiance = trace_path();
     let target = uint2(pixel.x, DispatchRaysDimensions().y - 1 - pixel.y);
-    let linear = radiance.to_linear_bt709();
+    let linear = radiance;
 #if RR_COLOR
-    let v = select(isfinite(linear.value()), clamp(linear.value(), 0., 65504.), float3(0.));
+    let v = select(isfinite(linear), clamp(linear, 0., 65504.), float3(0.));
     rr_noisy[pixel] = float4(v, 1.);
 #elif ACCUMULATE
     if (params.use_history != 0)
-        film[target] = reproject(pixel, DispatchRaysDimensions().xy, linear.value());
+        film[target] = reproject(pixel, DispatchRaysDimensions().xy, linear);
     else
-        offline_pt::accumulate(film, target, uint2(params.history_frames, 0), linear.value());
+        offline_pt::accumulate(film, target, uint2(params.history_frames, 0), linear);
 #else
-    film[target] = float4(linear.value(), 1.);
+    film[target] = float4(linear, 1.);
 #endif
 }
 #endif

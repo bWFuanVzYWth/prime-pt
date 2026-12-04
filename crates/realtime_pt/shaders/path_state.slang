@@ -21,10 +21,12 @@ struct MaterialHit {
     uint emission_mis;
 };
 
-// 11 个标量 / 44 B：raygen 独占的路径状态，不传入 closest-hit。
+// 21 个标量 / 84 B：固定波长包、四通道介质/吞吐、整条路径密度比例及前一跳MIS。
+// pdf_weights之和为1；closest-hit不接收这些数据。
 struct PathState {
-    float4 medium;
-    float3 throughput, previous_point;
+    float4 wavelengths, extinction, throughput, pdf_weights;
+    float3 previous_point;
+    float medium_ior;
     float bsdf_pdf;
 };
 
@@ -35,13 +37,20 @@ struct ShadingPoint {
 };
 
 // 30 个标量 / 120 B：跨阴影查询的表面状态，无资源指针，无完整 OpaqueState。
-// bsdf.energy_ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
+// bsdf.ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
 struct PreparedSurface {
     ShadingPoint point;
-    openpbr::kernel::CompactOpaqueState bsdf;
+    openpbr::hwss::State bsdf;
 };
 
-// 14 个标量 / 56 B：仅在一个灯族的构造/评估阶段使用；阴影阶段只接收其中 40 B light。
+// 11个标量/44 B，一个灯族的四波长贡献；几何阴影只查询一次。
+struct SpectralShadow {
+    float3 origin, direction;
+    float4 contribution;
+    float limit;
+};
+
+// 14 个标量 / 56 B：仅在一个灯族的构造/评估阶段使用；RGB灯色在此边界重建光谱。
 struct DirectLightWork {
     lighting::ShadowSample light;
     float3 wi;

@@ -472,6 +472,7 @@ name = "color"
 version = "0.1.0"
 dependencies = [
  "shader_build",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2038,6 +2039,7 @@ version = "0.1.0"
 dependencies = [
  "atmosphere",
  "bytemuck",
+ "color",
  "laser_engine",
  "laser_vulkan",
  "mc_rt_surface",
