@@ -178,55 +178,64 @@ pub(super) fn prepare(
         .copied()
         .map(super::DecodeKey::constants)
         .collect();
-    let mut dispatch = RayDispatch::new_instanced_with_features(
-        None,
-        PhysicalSize::new(width, height),
-        validate,
-        empty_scene(),
-        &[],
-        mode.uniform_bytes(),
-        mode.output(rr),
-        requested,
-        custom_raygen.is_none() && mode.program(RayFeatures::default()).0.debug_info,
-        |enabled| {
-            eprintln!(
-                "Ray tracing features: OMM={}, SER={}",
-                enabled.opacity_micromap, enabled.shader_reorder
-            );
-            let (mut program, any_hit) = mode.program(enabled);
-            if accumulate {
-                program.closest_hit = realtime_pt::ACCUMULATED_HIT;
-                program.raygen = realtime_pt::accumulated_raygen(
-                    enabled.opacity_micromap,
-                    enabled.shader_reorder,
+    let view_fog =
+        mode == Renderer::RealtimePt && custom_raygen.is_none() && capture.world_y.is_some();
+    let mut dispatch =
+        RayDispatch::new_instanced_with_features(
+            None,
+            PhysicalSize::new(width, height),
+            validate,
+            empty_scene(),
+            &[],
+            mode.uniform_bytes(),
+            mode.output(rr),
+            requested,
+            custom_raygen.is_none() && mode.program(RayFeatures::default()).0.debug_info,
+            |enabled| {
+                eprintln!(
+                    "Ray tracing features: OMM={}, SER={}",
+                    enabled.opacity_micromap, enabled.shader_reorder
                 );
-            }
-            if rr {
-                program.raygen = realtime_pt::rr_raygen(
-                    enabled.opacity_micromap,
-                    enabled.shader_reorder,
-                    accumulate,
-                );
-            }
-            let program = laser_engine::vulkan::RayProgram {
-                raygen: custom_raygen.unwrap_or(program.raygen),
-                debug_info: custom_raygen.is_none() && program.debug_info,
-                ..program
-            };
-            (
-                program
-                    .with_hit_constants(&constants)
-                    .with_guide_stages(
-                        rr.then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
-                    )
-                    .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
-                Some(any_hit),
-            )
-        },
-    )?;
+                let (mut program, any_hit) = mode.program(enabled);
+                if accumulate {
+                    program.closest_hit = realtime_pt::ACCUMULATED_HIT;
+                    program.raygen = realtime_pt::accumulated_raygen(
+                        enabled.opacity_micromap,
+                        enabled.shader_reorder,
+                    );
+                }
+                if rr {
+                    program.raygen = realtime_pt::rr_raygen(
+                        enabled.opacity_micromap,
+                        enabled.shader_reorder,
+                        accumulate,
+                    );
+                }
+                let program = laser_engine::vulkan::RayProgram {
+                    raygen: custom_raygen.unwrap_or(program.raygen),
+                    debug_info: custom_raygen.is_none() && program.debug_info,
+                    ..program
+                };
+                (
+                    program
+                        .with_hit_constants(&constants)
+                        .with_guide_stages(
+                            rr.then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
+                        )
+                        .with_pre_trace_pass(view_fog.then(|| {
+                            realtime_pt::view_fog(enabled.opacity_micromap, accumulate, rr)
+                        }))
+                        .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
+                    Some(any_hit),
+                )
+            },
+        )?;
     let [w, h] = capture.atlas_size;
     if mode == super::Renderer::RealtimePt {
         realtime_pt::initialize_tables(&mut dispatch)?;
+        if view_fog {
+            dispatch.initialize_atmosphere()?;
+        }
         dispatch.set_circular_bloom(true)?;
     }
     if atlas.is_some_and(|a| a.block_size() != [w, h]) {

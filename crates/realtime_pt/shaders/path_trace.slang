@@ -47,6 +47,7 @@ static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
 #include "path_state.slang"
+#include "view_fog_record.slang"
 func visible_light(SpectralShadow light) -> SpectralPacket {
     if (!any(light.contribution > 0.))
         return SpectralPacket(0.);
@@ -132,6 +133,11 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
 // closest-hit 只解码；积分器、旧吞吐、介质、光样本不进入 payload。
 [shader("closesthit")] void closest_hit_main(inout MaterialHit hit,
                                              BuiltInTriangleIntersectionAttributes attr) {
+#if VIEW_FOG_PASS
+    hit.status = PathStatus.Scatter;
+    hit.distance = RayTCurrent();
+    return;
+#else
 #if ACCUMULATE
     if (hit.status == PathStatus.Guide) {
         let face = load_hit_face(InstanceID(), PrimitiveIndex(), can_decode(mers::STATIC_GEOMETRY));
@@ -144,6 +150,7 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
     let emission_mis = hit.emission_mis != 0;
     decode_hit(hit, attr, emission_mis);
     hit.distance = RayTCurrent();
+#endif
 }[shader("miss")] void miss_main(inout MaterialHit hit) {
     hit.status = PathStatus.Miss;
     hit.distance = RayTCurrent();
@@ -229,7 +236,8 @@ func trace_path(uint frame) -> float3 {
             path.throughput = path.throughput / survival;
         }
     }
-    return spectral::to_linear_bt709(radiance, path.wavelengths, wavelength_hero);
+    return spectral::to_linear_bt709(apply_view_fog(radiance, path.wavelengths), path.wavelengths,
+                                     wavelength_hero);
 }
 #endif
 
@@ -282,7 +290,9 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 [[vk::binding(11, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> rr_noisy;
 #endif
 
-#if OPTICAL_GUIDES
+#if VIEW_FOG_PASS
+#include "view_fog.slang"
+#elif OPTICAL_GUIDES
 #include "rr_guides.slang"
 #else
     [shader("raygeneration")] func raygen_main() {

@@ -169,6 +169,8 @@ impl OffscreenPt {
                 crate::reconstruction::prepare(&mut self.dispatch, p, Default::default())?;
             }
         }
+        p.view_fog = self.dispatch.prepare_pre_trace_storage(32)?;
+        p.view_fog_enabled = u32::from(p.view_fog != 0);
         if !matches!(
             self.dispatch.submit(bytemuck::bytes_of(p))?,
             FrameStatus::Submitted
@@ -274,6 +276,12 @@ impl OffscreenPt {
     /// 默认开启。尺寸对应的工作图在下一次渲染时准备，创建失败保留原设置。
     pub fn set_circular_bloom(&mut self, enabled: bool) -> Result<()> {
         Ok(self.dispatch.set_circular_bloom(enabled)?)
+    }
+
+    /// 启停独立视距雾通道；默认开启。比较时应在启动下一次独立累积之前修改。
+    /// 关闭时既不发射主视线／太阳阴影，也不读取跨通道工作区。
+    pub fn set_view_fog(&mut self, enabled: bool) {
+        self.dispatch.set_pre_trace_enabled(enabled);
     }
 
     /// 返回底行在前的 RGBA8 显示图像。

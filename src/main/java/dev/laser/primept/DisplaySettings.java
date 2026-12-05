@@ -23,6 +23,8 @@ public final class DisplaySettings {
     public final OptionInstance<Integer> saturation;
     /** 快速圆孔泛光开关；在 RR 重建后、测光与 DRT 前处理线性 HDR。 */
     public final OptionInstance<Boolean> bloom;
+    /** 主视线段随机太阳可见性及大气输运，默认开启。 */
+    public final OptionInstance<Boolean> viewFog;
 
     /** 读取已保存的补偿；无配置时色相为 50%，饱和度为 0%。 */
     public DisplaySettings() {
@@ -32,28 +34,32 @@ public final class DisplaySettings {
                             -100, 50, 0, "%",
                             "Adjust saturation after tone mapping. -100% is grayscale; 0% adds "
                                 + "no saturation boost.");
-        Path path =
-            FabricLoader.getInstance().getConfigDir().resolve("prime-pt-circular-bloom.txt");
+        bloom = toggle("Prime Circular Bloom", "prime-pt-circular-bloom.txt");
+        viewFog = toggle("Prime Aerial Perspective", "prime-pt-view-fog.txt");
+    }
+
+    private static OptionInstance<Boolean> toggle(String name, String filename) {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
         boolean enabled = true;
         try {
             if (Files.isRegularFile(path))
                 enabled = !Files.readString(path).trim().equalsIgnoreCase("false");
         } catch (IOException error) {
-            org.slf4j.LoggerFactory.getLogger("prime_pt").warn("Cannot read circular bloom", error);
+            org.slf4j.LoggerFactory.getLogger("prime_pt").warn("Cannot read {}", name, error);
         }
-        bloom = new OptionInstance<>("Prime Circular Bloom", OptionInstance.noTooltip(),
-                                     (caption, value)
-                                         -> Component.literal(value ? "On" : "Off"),
-                                     new OptionInstance.Enum<>(java.util.List.of(true, false),
-                                                               com.mojang.serialization.Codec.BOOL),
-                                     enabled, value -> {
-                                         try {
-                                             Files.writeString(path, value.toString());
-                                         } catch (IOException error) {
-                                             org.slf4j.LoggerFactory.getLogger("prime_pt")
-                                                 .warn("Cannot save circular bloom", error);
-                                         }
-                                     });
+        return new OptionInstance<>(name, OptionInstance.noTooltip(),
+                                    (caption, value)
+                                        -> Component.literal(value ? "On" : "Off"),
+                                    new OptionInstance.Enum<>(java.util.List.of(true, false),
+                                                              com.mojang.serialization.Codec.BOOL),
+                                    enabled, value -> {
+                                        try {
+                                            Files.writeString(path, value.toString());
+                                        } catch (IOException error) {
+                                            org.slf4j.LoggerFactory.getLogger("prime_pt")
+                                                .warn("Cannot save {}", name, error);
+                                        }
+                                    });
     }
 
     static OptionInstance<Integer> option(String name, String filename, int min, int max,

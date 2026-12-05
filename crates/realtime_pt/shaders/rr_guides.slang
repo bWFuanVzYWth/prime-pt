@@ -207,6 +207,12 @@ func optical_path(RayDesc camera, MaterialHit first, RrGuide fallback, float inc
     let ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
     var first : MaterialHit = {};
     trace_material(ray, first);
+    if (params.view_fog_enabled != 0) {
+        let pixel = DispatchRaysIndex().xy;
+        atmosphere::store_view_depth(
+            params.view_fog, pixel.y * DispatchRaysDimensions().x + pixel.x,
+            atmosphere::ViewDepth(first.distance, first.status == PathStatus.Miss));
+    }
     let incident = params.camera.origin.w != 0. ? 1.333 : 1.;
     let front = rr_primary(first, ray, incident);
     bool shared;

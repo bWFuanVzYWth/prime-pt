@@ -53,6 +53,9 @@ struct Args {
     /// Disable the display-only circular aperture filter; linear EXR is always unfiltered
     #[arg(long)]
     no_bloom: bool,
+    /// Disable the independent camera-ray aerial perspective pass
+    #[arg(long)]
+    no_view_fog: bool,
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
@@ -240,6 +243,7 @@ fn main() -> Result<()> {
         OffscreenPt::new(scene, &atlas, args.validate)?
     };
     session.set_circular_bloom(!args.no_bloom)?;
+    session.set_view_fog(!args.no_view_fog);
     let options = SequenceOptions {
         reproject: args.reproject,
         strafe_blocks: args.strafe,

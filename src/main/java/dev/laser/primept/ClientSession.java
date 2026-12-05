@@ -326,6 +326,7 @@ public final class ClientSession {
             camera.putFloat((float)((solarTicks - 6000.0) * (2.0 * Math.PI / 24000.0)));
             camera.putInt(solar.latitude.get());
             camera.putInt(solar.longitude.get());
+            camera.putInt(display.viewFog.get() ? 1 : 0);
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(

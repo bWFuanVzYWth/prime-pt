@@ -55,6 +55,10 @@ pub fn compile_ray_programs(
     };
     compile("closest_hit_main", "closesthit", "", &options)?;
     if accumulate {
+        let mut fog = options.clone();
+        fog.push("-DVIEW_FOG_PASS=1");
+        compile("closest_hit_main", "closesthit", "_fog", &fog)?;
+        compile("miss_main", "miss", "_fog", &fog)?;
         let mut guides = options.clone();
         guides.push("-DOPTICAL_GUIDES=1");
         compile("closest_hit_main", "closesthit", "_guides", &guides)?;
@@ -74,6 +78,27 @@ pub fn compile_ray_programs(
         compile("any_hit_main", "anyhit", suffix, &options)?;
 
         if accumulate {
+            for (offline, rr, extra) in [
+                (false, false, "_fog"),
+                (true, false, "_fog_hdr"),
+                (false, true, "_fog_rr"),
+                (true, true, "_fog_hdr_rr"),
+            ] {
+                let mut fog = options.clone();
+                fog.push("-DVIEW_FOG_PASS=1");
+                if offline {
+                    fog.push("-DACCUMULATE=1");
+                }
+                if rr {
+                    fog.push("-DRR_COLOR=1");
+                }
+                compile(
+                    "raygen_main",
+                    "raygeneration",
+                    &format!("{suffix}{extra}"),
+                    &fog,
+                )?;
+            }
             let mut guides = options.clone();
             guides.push("-DOPTICAL_GUIDES=1");
             compile(

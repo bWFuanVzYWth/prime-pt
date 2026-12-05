@@ -117,6 +117,8 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 **Prime Circular Bloom** 默认 **On**，可在视频设置关闭，保存到 `config/prime-pt-circular-bloom.txt`。采用旧项目同一宽带圆孔 Airy 近似：5×5 近场残差和九层二项式远翼，所有有效线性 HDR 像素参加能量守恒的滤波；画外为黑色，越界光量随裁切丢失。滤镜位于 RR 重建后、自动测光与 Prime DRT 前，工作图按尺寸复用，不反馈到 PT／RR 历史。PNG 包含该效果，EXR 保留滤镜前的线性 HDR。离屏工具同样默认开启，可用 `--no-bloom` 关闭；太阳可直接指定 `--sun`，或用 `--solar-ticks 6000 --solar-latitude 30 --solar-longitude 90` 生成夏至正午方向。离屏工具沿用自己的参数，不读取游戏配置。
 
+**Prime Aerial Perspective** 默认 **On**，在 Guide 后、PT 前沿主视线随机采样一个空气点，并光追判断太阳遮挡，形成淡的视距雾和体积光。复用八波段大气与完整多重散射，遮挡时同时关闭直接和多重散射源项、仅保留消光，避免洞穴漏光。覆盖首个表面前最多 1024 m 的空气段；天空只修正被遮挡的近场散射，避免重复叠雾。RR 复用 Guide 的真实首交距离；水下相机跳过空气雾。设置保存到 `config/prime-pt-view-fog.txt`，离屏用 `--no-view-fog` 关闭。该效果属于光照，PNG 与线性 EXR 均会包含；泛光仍仅作用于显示输出。
+
 加上 `--reproject --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。固定中心射线判断前一帧的同一静态四边形或天空，四邻域通过检查的线性历史按权重融合。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
 
 全局历史由渲染会话持有。累积、重投影和后续降噪器通过 `FrameHistory` 读取同一有效帧数，成功提交后才推进。`invalidate_history(GlobalReset)` 只接受世界替换、场景身份域替换、渲染域变化和显式请求。普通相机运动、光照变化与局部区块更新保留全局历史，重投影仍逐像素剔除失配样本。

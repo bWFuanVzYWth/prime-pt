@@ -3,6 +3,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "shaders/path_trace.slang",
         &[
             (atmosphere::SHADER_DIR, "atmosphere_sampling"),
+            (atmosphere::SHADER_DIR, "atmosphere_volume"),
+            (atmosphere::SHADER_DIR, "atmosphere_view_fog"),
             (atmosphere::SHADER_DIR, "atmosphere_spectrum"),
             (offline_pt::SHADER_DIR, "offline_pt"),
             (mers::SHADER_DIR, "mers"),

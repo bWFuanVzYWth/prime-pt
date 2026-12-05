@@ -53,9 +53,13 @@ pub struct Params {
     pub same_camera: u32,
     pub history_frames: u32,
     pub alias_offset: u32,
-    pub padding: [u32; 2],
+    /// 与跨通道工作地址分开判断，避免 shader 为指针判空引入 Int64 能力。
+    pub view_fog_enabled: u32,
+    pub padding: u32,
     pub air: Air,
     pub rr_jitter: [f32; 2],
+    /// 每个输入像素 32 B 的原生八波段视线输运；零地址跳过视距雾。
+    pub view_fog: u64,
 }
 
 /// 离屏累积 raygen 支持重投影与可配置的采样序列，须配套使用累积 closest-hit。
@@ -96,6 +100,38 @@ pub const ACCUMULATED_HIT: &[u8] =
 
 // std140 嵌套结构体必须从 16 B 边界开始。
 const _: () = assert!(std::mem::offset_of!(Params, air) == 224);
+const _: () = assert!(std::mem::offset_of!(Params, view_fog) == 328);
+
+/// Guide 后、PT 前的独立视距雾程序；覆盖率和主 PT 共享，廉价命中只返回几何距离。
+pub fn view_fog(omm: bool, offline: bool, rr: bool) -> [&'static [u8]; 3] {
+    let raygen: &[u8] = match (omm, offline, rr) {
+        (false, false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_fog.spv")),
+        (false, true, false) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_fog_hdr.spv"))
+        }
+        (false, false, true) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_fog_rr.spv")),
+        (false, true, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_fog_hdr_rr.spv"))
+        }
+        (true, false, false) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_fog.spv"))
+        }
+        (true, true, false) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_fog_hdr.spv"))
+        }
+        (true, false, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_fog_rr.spv"))
+        }
+        (true, true, true) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_fog_hdr_rr.spv"))
+        }
+    };
+    [
+        raygen,
+        include_bytes!(concat!(env!("OUT_DIR"), "/miss_main_fog.spv")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main_fog.spv")),
+    ]
+}
 
 /// 独立 RR 导引程序，与照明管线共享相同的材质记录及覆盖率规则。
 pub fn optical_guides(omm: bool) -> [&'static [u8]; 3] {
@@ -109,4 +145,41 @@ pub fn optical_guides(omm: bool) -> [&'static [u8]; 3] {
         include_bytes!(concat!(env!("OUT_DIR"), "/miss_main_guides.spv")),
         include_bytes!(concat!(env!("OUT_DIR"), "/closest_hit_main_guides.spv")),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    /// 引擎设备契约未启用 16/64 位标量算术；跨阶段打包不得暗中增加这些能力。
+    #[test]
+    fn view_fog_does_not_require_extra_scalar_capabilities() {
+        for omm in [false, true] {
+            let mut shaders = Vec::new();
+            for offline in [false, true] {
+                for rr in [false, true] {
+                    shaders.extend(super::view_fog(omm, offline, rr));
+                }
+            }
+            shaders.extend(super::optical_guides(omm));
+            for code in shaders {
+                let words: Vec<u32> = code
+                    .chunks_exact(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                assert_eq!(words[0], 0x07230203);
+                let mut cursor = 5;
+                while cursor < words.len() {
+                    let count = (words[cursor] >> 16) as usize;
+                    assert!(count > 0);
+                    if words[cursor] & 65535 == 17 {
+                        assert!(
+                            ![9, 10, 11, 22].contains(&words[cursor + 1]),
+                            "unexpected scalar SPIR-V capability {}",
+                            words[cursor + 1]
+                        );
+                    }
+                    cursor += count;
+                }
+            }
+        }
+    }
 }

@@ -147,9 +147,11 @@ impl Renderer {
                 same_camera: 0,
                 history_frames: 0,
                 alias_offset: 0,
-                padding: [0; 2],
+                view_fog_enabled: 0,
+                padding: 0,
                 air: Default::default(),
                 rr_jitter: [0.; 2],
+                view_fog: 0,
             }),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
@@ -198,6 +200,7 @@ pub struct CameraSnapshot {
     solar_hour_angle: f32,
     solar_latitude: i32,
     solar_longitude: u32,
+    view_fog: u32,
 }
 
 // Java LiveNative 的 224B 原生缓冲区；ClientSession 从字节 196 写入显示与太阳轨迹设置。
@@ -209,6 +212,7 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, solar_hour_angle) == 208);
     assert!(std::mem::offset_of!(CameraSnapshot, solar_latitude) == 212);
     assert!(std::mem::offset_of!(CameraSnapshot, solar_longitude) == 216);
+    assert!(std::mem::offset_of!(CameraSnapshot, view_fog) == 220);
 };
 
 impl CameraSnapshot {
@@ -349,6 +353,10 @@ impl LiveRenderer {
                     .with_guide_stages(
                         self.rr
                             .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
+                    )
+                    .with_pre_trace_pass(
+                        (self.mode == Renderer::RealtimePt)
+                            .then(|| realtime_pt::view_fog(host.opacity_micromap, false, self.rr)),
                     )
                     .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
                 Some(any_hit),
@@ -602,6 +610,9 @@ impl LiveRenderer {
                     self.draw_times[2] = rr.elapsed().as_nanos() as u64;
                 }
             }
+            self.dispatch()?.set_pre_trace_enabled(camera.view_fog != 0);
+            p.view_fog = self.dispatch()?.prepare_pre_trace_storage(32)?;
+            p.view_fog_enabled = u32::from(p.view_fog != 0);
         }
         #[cfg(feature = "upload-bench")]
         let submit = std::time::Instant::now();
