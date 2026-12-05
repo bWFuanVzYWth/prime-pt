@@ -113,6 +113,10 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 视频设置 **Prime DRT Hue Compensation** 调整色相恢复比例，范围 0–100%，默认 50%；**Prime DRT Saturation Compensation** 调整 HSV 饱和倍率的增量，范围 −100–50%，默认 0%，−100% 为灰度。两项在 Realtime PT 和 DLSS RR 中即时生效，保留曝光适应和渲染历史，分别保存到 `config/prime-pt-drt-hue.txt` 与 `config/prime-pt-drt-saturation.txt`。这些配置属于游戏客户端；离屏工具沿用引擎默认值。
 
+视频设置 **Prime Solar Latitude** 调整观测纬度（北为正，−90–90°，默认 30°）；**Prime Solar Ecliptic Longitude** 调整季节（0° 春分、90° 夏至、180° 秋分、270° 冬至，按北半球命名，默认 0°）。太阳轨迹沿用引擎 `atmosphere::SolarOrbit`，按 Minecraft 的 Overworld 时钟作为当地视太阳时：0 tick 为 6:00，6000 tick 为正午。方向遵循 Minecraft 的东 +X、上 +Y、南 +Z，保留地平线以下的太阳方向及极昼／极夜。不从现实日期推算季节，不改变服务器时钟；无天空维度不启用太阳。配置保存在 `config/prime-pt-solar-latitude.txt`、`config/prime-pt-solar-longitude.txt`，修改后逐帧生效。Vanilla RT 保留原版光照。
+
+**Prime Circular Bloom** 默认 **On**，可在视频设置关闭，保存到 `config/prime-pt-circular-bloom.txt`。采用旧项目同一宽带圆孔 Airy 近似：5×5 近场残差和九层二项式远翼，所有有效线性 HDR 像素参加能量守恒的滤波；画外为黑色，越界光量随裁切丢失。滤镜位于 RR 重建后、自动测光与 Prime DRT 前，工作图按尺寸复用，不反馈到 PT／RR 历史。PNG 包含该效果，EXR 保留滤镜前的线性 HDR。离屏工具同样默认开启，可用 `--no-bloom` 关闭；太阳可直接指定 `--sun`，或用 `--solar-ticks 6000 --solar-latitude 30 --solar-longitude 90` 生成夏至正午方向。离屏工具沿用自己的参数，不读取游戏配置。
+
 加上 `--reproject --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。固定中心射线判断前一帧的同一静态四边形或天空，四邻域通过检查的线性历史按权重融合。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
 
 全局历史由渲染会话持有。累积、重投影和后续降噪器通过 `FrameHistory` 读取同一有效帧数，成功提交后才推进。`invalidate_history(GlobalReset)` 只接受世界替换、场景身份域替换、渲染域变化和显式请求。普通相机运动、光照变化与局部区块更新保留全局历史，重投影仍逐像素剔除失配样本。

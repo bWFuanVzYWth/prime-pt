@@ -24,5 +24,9 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         var display = ((DisplaySettings.Owner)options).primept$displaySettings();
         list.addBig(display.hue);
         list.addBig(display.saturation);
+        list.addBig(display.bloom);
+        var solar = ((DisplaySettings.Owner)options).primept$solarSettings();
+        list.addBig(solar.latitude);
+        list.addBig(solar.longitude);
     }
 }

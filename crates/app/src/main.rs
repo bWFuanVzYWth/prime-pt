@@ -40,6 +40,19 @@ struct Args {
     /// Direction toward the sun in world coordinates
     #[arg(long, value_parser=point, default_value="-0.45,0.8,0.35",allow_hyphen_values=true)]
     sun: DVec3,
+    /// Local solar time in Minecraft ticks: 0 is 06:00, 6000 noon, 12000 is 18:00
+    #[arg(long, conflicts_with = "sun", value_parser = clap::value_parser!(u32).range(0..24000))]
+    solar_ticks: Option<u32>,
+    /// Observer latitude in degrees; north is positive
+    #[arg(long, default_value_t = 30, allow_hyphen_values = true, requires = "solar_ticks",
+        value_parser = clap::value_parser!(i32).range(-90..=90))]
+    solar_latitude: i32,
+    /// Ecliptic longitude: 0 spring equinox, 90 summer solstice, 270 winter solstice
+    #[arg(long, default_value_t = 0, requires = "solar_ticks", value_parser = clap::value_parser!(u32).range(0..360))]
+    solar_longitude: u32,
+    /// Disable the display-only circular aperture filter; linear EXR is always unfiltered
+    #[arg(long)]
+    no_bloom: bool,
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
@@ -133,6 +146,19 @@ fn main() -> Result<()> {
         return Err("field of view must be between 0 and 179 degrees".into());
     }
     let start = Instant::now();
+    let sun = if let Some(ticks) = args.solar_ticks {
+        let orbit =
+            atmosphere::SolarOrbit::from_degrees(args.solar_latitude, args.solar_longitude)?;
+        let angle = ((f64::from(ticks) - 6000.) * (std::f64::consts::TAU / 24000.)) as f32;
+        let sun = orbit.direction(angle)?;
+        eprintln!(
+            "Solar orbit: latitude={} longitude={} ticks={ticks} direction={sun:?}",
+            args.solar_latitude, args.solar_longitude
+        );
+        sun
+    } else {
+        args.sun.as_vec3().to_array()
+    };
     let catalog = fs::read(args.cache.join("catalog.bin"))?;
     let export = ExportResources::load(&args.cache, &catalog)?;
     let mut terrain = Terrain::default();
@@ -198,7 +224,7 @@ fn main() -> Result<()> {
     );
     let scene = ReplayScene {
         world_y: Some(eye.y as f32),
-        sun: args.sun.as_vec3().to_array(),
+        sun,
         camera,
         extent: [args.width, args.height],
         atlas_size: atlas.block_size(),
@@ -213,6 +239,7 @@ fn main() -> Result<()> {
     } else {
         OffscreenPt::new(scene, &atlas, args.validate)?
     };
+    session.set_circular_bloom(!args.no_bloom)?;
     let options = SequenceOptions {
         reproject: args.reproject,
         strafe_blocks: args.strafe,

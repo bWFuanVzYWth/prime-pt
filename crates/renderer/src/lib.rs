@@ -194,13 +194,21 @@ pub struct CameraSnapshot {
     dlss_quality: u32,
     hue_compensation: f32,
     saturation_compensation: f32,
+    circular_bloom: u32,
+    solar_hour_angle: f32,
+    solar_latitude: i32,
+    solar_longitude: u32,
 }
 
-// Java LiveNative 的 208B 原生缓冲区；ClientSession 从字节 196 写入两项补偿。
+// Java LiveNative 的 224B 原生缓冲区；ClientSession 从字节 196 写入显示与太阳轨迹设置。
 const _: () = {
-    assert!(size_of::<CameraSnapshot>() == 208);
+    assert!(size_of::<CameraSnapshot>() == 224);
     assert!(std::mem::offset_of!(CameraSnapshot, hue_compensation) == 196);
     assert!(std::mem::offset_of!(CameraSnapshot, saturation_compensation) == 200);
+    assert!(std::mem::offset_of!(CameraSnapshot, circular_bloom) == 204);
+    assert!(std::mem::offset_of!(CameraSnapshot, solar_hour_angle) == 208);
+    assert!(std::mem::offset_of!(CameraSnapshot, solar_latitude) == 212);
+    assert!(std::mem::offset_of!(CameraSnapshot, solar_longitude) == 216);
 };
 
 impl CameraSnapshot {
@@ -259,6 +267,7 @@ pub struct LiveRenderer {
     materials: u64,
     alias_offset: u32,
     presets: Option<mers::Atlas>,
+    solar_orbit: Option<((i32, u32), atmosphere::SolarOrbit)>,
 }
 
 fn upload_resources(
@@ -523,9 +532,27 @@ impl LiveRenderer {
                 self.rr_quality = quality;
             }
         }
+        let sun = if self.mode == Renderer::RealtimePt && camera.sun != [0.; 3] {
+            let observer = (camera.solar_latitude, camera.solar_longitude);
+            if self
+                .solar_orbit
+                .as_ref()
+                .is_none_or(|(key, _)| *key != observer)
+            {
+                let orbit = atmosphere::SolarOrbit::from_degrees(observer.0, observer.1)?;
+                self.solar_orbit = Some((observer, orbit));
+            }
+            self.solar_orbit
+                .as_ref()
+                .expect("prepared solar orbit")
+                .1
+                .direction(camera.solar_hour_angle)?
+        } else {
+            camera.sun
+        };
         let mut uniforms = self
             .mode
-            .uniforms(basis, camera.face_light, camera.sun, self.frame);
+            .uniforms(basis, camera.face_light, sun, self.frame);
         #[cfg(feature = "upload-bench")]
         {
             self.draw_times[0] = start.elapsed().as_nanos() as u64;
@@ -540,6 +567,8 @@ impl LiveRenderer {
                 compression,
             )?;
             self.dispatch()?.set_display_settings(display)?;
+            self.dispatch()?
+                .set_circular_bloom(camera.circular_bloom != 0)?;
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
             p.air = realtime_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;

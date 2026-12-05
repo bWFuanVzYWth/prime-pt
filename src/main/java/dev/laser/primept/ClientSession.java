@@ -319,6 +319,13 @@ public final class ClientSession {
             var display = ((DisplaySettings.Owner)mc.options).primept$displaySettings();
             camera.putFloat(display.hue.get() / 100.0f);
             camera.putFloat(display.saturation.get() / 100.0f);
+            camera.putInt(display.bloom.get() ? 1 : 0);
+            var solar = ((DisplaySettings.Owner)mc.options).primept$solarSettings();
+            // 0 tick 为当地 6:00，6000 tick 为正午。先取一天内余数，避免长存档损失精度。
+            double solarTicks = solar.ticks(mc.level, levelState.worldPartialTicks);
+            camera.putFloat((float)((solarTicks - 6000.0) * (2.0 * Math.PI / 24000.0)));
+            camera.putInt(solar.latitude.get());
+            camera.putInt(solar.longitude.get());
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(

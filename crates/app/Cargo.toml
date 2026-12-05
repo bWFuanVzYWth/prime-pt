@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 clap = { version = "4.6", features = ["derive"] }
 glam = "0.30"
 mers = { path = "../mers" }

@@ -227,6 +227,7 @@ pub(super) fn prepare(
     let [w, h] = capture.atlas_size;
     if mode == super::Renderer::RealtimePt {
         realtime_pt::initialize_tables(&mut dispatch)?;
+        dispatch.set_circular_bloom(true)?;
     }
     if atlas.is_some_and(|a| a.block_size() != [w, h]) {
         return Err("preset and color atlas sizes differ".into());

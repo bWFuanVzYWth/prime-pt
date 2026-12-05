@@ -13,11 +13,11 @@ mc_opacity = { path = "../mc_opacity" }
 mc_rt_surface = { path = "../mc_rt_surface" }
 realtime_pt = { path = "../realtime_pt" }
 vanilla_rt = { path = "../vanilla_rt" }
-laser_engine = { workspace = true, features = ["vulkan", "capture", "streamline"] }
+laser_engine = { workspace = true, features = ["vulkan", "capture", "streamline", "circular-bloom"] }
+atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 bytemuck.workspace = true
 glam = "0.30"
 winit = "0.30.13"
 
 [dev-dependencies]
-atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
 png = "0.18"

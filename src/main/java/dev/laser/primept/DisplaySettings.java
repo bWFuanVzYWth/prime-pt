@@ -13,25 +13,51 @@ public final class DisplaySettings {
     public interface Owner {
         /** 返回随 Options 生命周期保留的显示设置。 */
         DisplaySettings primept$displaySettings();
+        /** 返回同一 Options 拥有的太阳轨迹设置。 */
+        SolarSettings primept$solarSettings();
     }
 
     /** 色相向曲线处理前的色相恢复的比例，范围 0..100%。 */
     public final OptionInstance<Integer> hue;
     /** HSV 饱和倍率的增量，范围 -100..50%，-100% 为灰度。 */
     public final OptionInstance<Integer> saturation;
+    /** 快速圆孔泛光开关；在 RR 重建后、测光与 DRT 前处理线性 HDR。 */
+    public final OptionInstance<Boolean> bloom;
 
     /** 读取已保存的补偿；无配置时色相为 50%，饱和度为 0%。 */
     public DisplaySettings() {
-        hue = option("Prime DRT Hue Compensation", "prime-pt-drt-hue.txt", 0, 100, 50,
+        hue = option("Prime DRT Hue Compensation", "prime-pt-drt-hue.txt", 0, 100, 50, "%",
                      "Restore the hue before tone mapping. 0% disables hue compensation.");
-        saturation =
-            option("Prime DRT Saturation Compensation", "prime-pt-drt-saturation.txt", -100, 50, 0,
-                   "Adjust saturation after tone mapping. -100% is grayscale; 0% adds "
-                       + "no saturation boost.");
+        saturation = option("Prime DRT Saturation Compensation", "prime-pt-drt-saturation.txt",
+                            -100, 50, 0, "%",
+                            "Adjust saturation after tone mapping. -100% is grayscale; 0% adds "
+                                + "no saturation boost.");
+        Path path =
+            FabricLoader.getInstance().getConfigDir().resolve("prime-pt-circular-bloom.txt");
+        boolean enabled = true;
+        try {
+            if (Files.isRegularFile(path))
+                enabled = !Files.readString(path).trim().equalsIgnoreCase("false");
+        } catch (IOException error) {
+            org.slf4j.LoggerFactory.getLogger("prime_pt").warn("Cannot read circular bloom", error);
+        }
+        bloom = new OptionInstance<>("Prime Circular Bloom", OptionInstance.noTooltip(),
+                                     (caption, value)
+                                         -> Component.literal(value ? "On" : "Off"),
+                                     new OptionInstance.Enum<>(java.util.List.of(true, false),
+                                                               com.mojang.serialization.Codec.BOOL),
+                                     enabled, value -> {
+                                         try {
+                                             Files.writeString(path, value.toString());
+                                         } catch (IOException error) {
+                                             org.slf4j.LoggerFactory.getLogger("prime_pt")
+                                                 .warn("Cannot save circular bloom", error);
+                                         }
+                                     });
     }
 
-    private static OptionInstance<Integer> option(String name, String filename, int min, int max,
-                                                  int fallback, String tooltip) {
+    static OptionInstance<Integer> option(String name, String filename, int min, int max,
+                                          int fallback, String unit, String tooltip) {
         Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
         int initial = fallback;
         try {
@@ -43,7 +69,7 @@ public final class DisplaySettings {
         return new OptionInstance<>(
             name, OptionInstance.cachedConstantTooltip(Component.literal(tooltip)),
             (caption, value)
-                -> caption.copy().append(": " + value + "%"),
+                -> caption.copy().append(": " + value + unit),
             new OptionInstance.IntRange(min, max), initial, value -> {
                 try {
                     Files.writeString(path, value.toString());

@@ -270,6 +270,12 @@ impl OffscreenPt {
         unreachable!()
     }
 
+    /// 启停仅用于测光与显示的快速圆孔泛光；保留线性 HDR、累积历史与曝光适应。
+    /// 默认开启。尺寸对应的工作图在下一次渲染时准备，创建失败保留原设置。
+    pub fn set_circular_bloom(&mut self, enabled: bool) -> Result<()> {
+        Ok(self.dispatch.set_circular_bloom(enabled)?)
+    }
+
     /// 返回底行在前的 RGBA8 显示图像。
     pub fn read_display(&mut self) -> Result<Vec<u8>> {
         Ok(self.dispatch.read_display()?)
