@@ -7,7 +7,7 @@ enum PathStatus {
     Miss
 };
 
-// 常规命中 24 个 32-bit 标量 / 96 B；独立 RR guide 再携带 16 B 身份指纹。
+// 24 个 32-bit 标量 / 96 B：仅在 trace_material 边界传递。
 // emission_mis 为查询输入，distance 与其他字段为命中输出；miss 仅返回 status/distance。
 struct MaterialHit {
     PathStatus status;
@@ -19,9 +19,6 @@ struct MaterialHit {
     uint instance, quad;
     float distance;
     uint emission_mis;
-#if OPTICAL_GUIDES
-    uint4 identity;
-#endif
 };
 
 // 4N+5 个标量（N=4时84 B）：固定波长包、介质/吞吐、整条路径密度比例及前一跳MIS。

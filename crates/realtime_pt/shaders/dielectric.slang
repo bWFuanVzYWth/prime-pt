@@ -39,7 +39,6 @@ public func interior(SurfaceSample hit, uint entry) -> float4 {
                               : color::Bt709(0.6 + 0.4 * reference.rgb).to_linear_bt709().value();
     return medium(t, 1.5);
 }
-/// 引擎对所有深度的 delta T/R 使用平方根分支概率；这里消费物理 response/pdf，保持无偏。
 public func scatter(float3 direction, float3 normal, float eta, float u, out float3 outgoing,
                     out float3 weight) -> bool {
     let basis = openpbr::kernel::frame_from_normal(normal);
