@@ -150,6 +150,12 @@ impl DecodeKey {
         ..Self::BLOCK
     };
 
+    /// 物品沿用骨骼变换，纹理引用方块／物品图集并解码完整 MERS 子集。
+    pub const ITEM: Self = Self {
+        material: mers::features::ALL_DECODE,
+        ..Self::BONE
+    };
+
     /// 底图与可选贴层分别裁剪随机选择和 UV 投影。
     pub fn tiled(base: UvRule, overlay: Option<UvRule>) -> Self {
         Self {

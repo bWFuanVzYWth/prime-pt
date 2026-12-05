@@ -1,7 +1,7 @@
 import atmosphere_view_fog;
 import atmosphere_spectrum;
 
-// 路径查询结束后一次消费 32 B 记录；不改变轮盘赌，不让雾状态跨 PT 的表面或阴影查询。
+// 路径查询结束后一次消费 64 B 记录；不改变轮盘赌，不让雾状态跨 PT 的表面或阴影查询。
 func apply_view_fog(SpectralPacket radiance, SpectralPacket wavelengths) -> SpectralPacket {
 #if SPECTRAL_SAMPLES_PER_DISPATCH == 1
     if (params.view_fog_enabled != 0) {

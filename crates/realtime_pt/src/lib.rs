@@ -58,7 +58,7 @@ pub struct Params {
     pub padding: u32,
     pub air: Air,
     pub rr_jitter: [f32; 2],
-    /// 每个输入像素 32 B 的原生八波段视线输运；零地址跳过视距雾。
+    /// 每个输入像素 64 B 的原生八波段视线输运；零地址跳过视距雾。
     pub view_fog: u64,
 }
 
@@ -183,3 +183,6 @@ mod tests {
         }
     }
 }
+
+/// 每输入像素八个 FP32 辐亮度与八个 FP32 光学深度；天空标志复用 tau 符号位。
+pub const VIEW_FOG_BYTES_PER_PIXEL: u32 = 64;

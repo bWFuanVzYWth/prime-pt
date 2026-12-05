@@ -2,6 +2,63 @@ use laser_engine::vulkan::{RayDispatch, RayOutput, RayProgram, TriangleScene};
 use prime_renderer::{OffscreenPt, ReplayRegion, ReplayScene, Result};
 use std::num::NonZeroU32;
 
+#[test]
+#[ignore = "requires Vulkan ray tracing and spectral atmosphere"]
+fn deep_night_without_fog_does_not_amplify_spectral_tails() -> Result<()> {
+    let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
+    for elevation in [-30_f32, -45., -60., -75., -90.] {
+        let angle = elevation.to_radians();
+        let scene = ReplayScene {
+            world_y: Some(41.),
+            sun: [angle.cos(), angle.sin(), 0.],
+            camera: [
+                [0.; 4],
+                [0., 0., 1., 0.],
+                [3., 0., 0., 0.],
+                [0., 3., 0., 0.],
+            ],
+            extent: [64, 32],
+            atlas_size: [1, 1],
+            atlas: vec![255; 4],
+            regions: vec![],
+        };
+        let mut pt = OffscreenPt::new(scene, &atlas, true)?;
+        pt.set_view_fog(false);
+        pt.render_frames(Default::default(), 16u32.try_into()?)?;
+        let hdr = pt.read_hdr()?;
+        pt.close()?;
+        let mut peak = 0_f32;
+        for p in hdr.as_chunks::<16>().0 {
+            for c in p[..12].as_chunks::<4>().0 {
+                let v = f32::from_le_bytes(*c);
+                assert!(
+                    v.is_finite(),
+                    "night elevation={elevation} nonfinite channel"
+                );
+                peak = peak.max(v.abs());
+            }
+        }
+        eprintln!("night elevation={elevation} peak={peak}");
+        if peak > 1e-4 {
+            let mut probe = sky_probe()?;
+            let (_, _, addresses) = probe.sky_view_spectrum(0.478, angle)?;
+            for row in [0, 64, 128, 192, 255] {
+                for column in [0, 128, 255] {
+                    let low = probe_pixel(&mut probe, addresses[0], row, column)?;
+                    let high = probe_pixel(&mut probe, addresses[1], row, column)?;
+                    eprintln!("raw ({column},{row}) {low:?} {high:?}");
+                }
+            }
+            probe.close()?;
+        }
+        assert!(
+            peak < 1e-4,
+            "night elevation={elevation} spectrum amplified to {peak}"
+        );
+    }
+    Ok(())
+}
+
 fn sky_probe() -> Result<RayDispatch> {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sky_spectrum.spv");
     let status =
@@ -190,7 +247,7 @@ fn space_sun_is_neutral_and_low_sun_stays_warm() -> Result<()> {
 }
 
 // 黑墙隔离表面贡献；增减顶盖均不应在眼睛与墙之间产生空气散射。
-fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
+fn air_radiance(covered: bool, sun: [f32; 3], fog: bool) -> Result<f32> {
     let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
     let mut positions = vec![[
         [-10., -10., 128.],
@@ -230,6 +287,7 @@ fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
         }],
     };
     let mut session = OffscreenPt::new(scene, &atlas, true)?;
+    session.set_view_fog(fog);
     session.render_frames(Default::default(), NonZeroU32::new(32).unwrap())?;
     let hdr = session.read_hdr()?;
     session.close()?;
@@ -246,13 +304,18 @@ fn air_radiance(covered: bool, sun: [f32; 3]) -> Result<f32> {
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
-fn air_segments_add_no_light_in_front_of_a_black_wall() -> Result<()> {
+fn view_fog_adds_only_visible_air_light_and_can_be_disabled() -> Result<()> {
     let sun = [0., 0.6, 0.8];
-    let lit = air_radiance(false, sun)?;
-    let covered = air_radiance(true, sun)?;
-    let night = air_radiance(false, [0., -1., 0.])?;
+    let lit = air_radiance(false, sun, true)?;
+    let covered = air_radiance(true, sun, true)?;
+    let night = air_radiance(false, [0., -1., 0.], true)?;
+    let disabled = air_radiance(false, sun, false)?;
     eprintln!("Air HDR mean: clear={lit}, shaded={covered}, night={night}");
-    assert!([lit, covered, night].iter().all(|x| x.abs() < 1e-7));
+    assert!(
+        lit > 1e-5,
+        "visible air must scatter when view fog is enabled"
+    );
+    assert!([covered, night, disabled].iter().all(|x| x.abs() < 1e-7));
     Ok(())
 }
 

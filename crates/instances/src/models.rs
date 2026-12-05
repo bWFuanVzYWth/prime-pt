@@ -14,6 +14,7 @@ impl Instances {
         let block = renderer.hit_record(prime_renderer::DecodeKey::BLOCK)?;
         let particle = renderer.hit_record(prime_renderer::DecodeKey::PARTICLE)?;
         let bone = renderer.hit_record(prime_renderer::DecodeKey::BONE)?;
+        let item = renderer.hit_record(prime_renderer::DecodeKey::ITEM)?;
         let (mut builder, atlas) = renderer.begin_templates()?;
         let one = 1f32.to_bits();
         let billboard = [[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]];
@@ -63,9 +64,19 @@ impl Instances {
         next.bone_base = builder.next_slot()?;
         let mut bone_count = 0usize;
         while !bytes.is_empty() {
-            match u32::from_le_bytes(take(&mut bytes)?) {
-                1 => {
+            let kind = u32::from_le_bytes(take(&mut bytes)?);
+            match kind {
+                1 | 4 => {
                     let id = u32::from_le_bytes(take(&mut bytes)?);
+                    let source = if kind == 4 {
+                        Some(u32::from_le_bytes(take(&mut bytes)?))
+                    } else {
+                        None
+                    };
+                    if source.is_some_and(|v| v != 0 && v != 2) {
+                        return Err("invalid item atlas".into());
+                    }
+                    let mut gain = 0_f32;
                     let count = u32::from_le_bytes(take(&mut bytes)?) as usize;
                     if count == 0 || count > bytes.len() / 80 || id as usize != bone_count {
                         return Err("invalid bone template".into());
@@ -76,6 +87,11 @@ impl Instances {
                     for _ in 0..count {
                         let points: [[f32; 5]; 4] =
                             bytemuck::pod_read_unaligned(&take::<80>(&mut bytes)?);
+                        if let Some(source) = source {
+                            gain = gain.max(atlas.map_or(0., |atlas| {
+                                atlas.quad_emission(source, points.map(|v| [v[3], v[4]]))
+                            }));
+                        }
                         positions.push(points.map(|v| [v[0], v[1], v[2]]));
                         for v in points {
                             attributes.extend([v[3].to_bits(), v[4].to_bits()]);
@@ -89,7 +105,8 @@ impl Instances {
                     let attributes = mode.quad_attributes(&positions, attributes, &[])?;
                     let slot =
                         builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
-                    builder.set_hit_record(slot, bone)?;
+                    builder.set_hit_record(slot, if source.is_some() { item } else { bone })?;
+                    next.bone_gain.push(gain);
                     if !emission.is_empty() {
                         builder.set_lights(
                             slot,
@@ -101,6 +118,15 @@ impl Instances {
                         )?;
                     }
                     bone_count += 1;
+                }
+                3 => {
+                    let id = u32::from_le_bytes(take(&mut bytes)?);
+                    let source = u32::from_le_bytes(take(&mut bytes)?);
+                    if id as usize != next.skins.len() || (source != 0 && source != 2) {
+                        return Err("invalid item atlas skin".into());
+                    }
+                    next.skins
+                        .push(builder.upload_shader_data(bytemuck::cast_slice(&[0_u32, source]))?);
                 }
                 2 => {
                     let id = u32::from_le_bytes(take(&mut bytes)?);

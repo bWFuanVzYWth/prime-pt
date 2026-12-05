@@ -17,6 +17,9 @@ final class LivingModels {
     private final IdentityHashMap<ModelPart, Integer> parts = new IdentityHashMap<>();
     private final Map<Identifier, Integer> skins = new HashMap<>();
     private final PoseStack poses = new PoseStack();
+    private final net.minecraft.client.model.animal.sheep.SheepFurModel adultWool, babyWool;
+    final int nextPart, nextSkin;
+    private final int adultWoolSkin, babyWoolSkin;
 
     LivingModels(TerrainPacket resources) throws java.io.IOException {
         resources.integer(0);
@@ -27,6 +30,14 @@ final class LivingModels {
         renderers.addAll(dispatcher.playerRenderers.values());
         renderers.addAll(dispatcher.mannequinRenderers.values());
         var geometrySlots = new HashMap<ByteBuffer, Integer>();
+        adultWool = new net.minecraft.client.model.animal.sheep.SheepFurModel(
+            mc.getEntityModels().bakeLayer(net.minecraft.client.model.geom.ModelLayers.SHEEP_WOOL));
+        babyWool = new net.minecraft.client.model.animal.sheep.SheepFurModel(
+            mc.getEntityModels().bakeLayer(
+                net.minecraft.client.model.geom.ModelLayers.SHEEP_BABY_WOOL));
+        for (var model : List.of(adultWool, babyWool))
+            for (var part : model.root().getAllParts())
+                geometry(part, resources, geometrySlots);
         for (var entry : renderers) if(entry instanceof LivingEntityRenderer<?,?,?> renderer){
                 for (var part : renderer.getModel().root().getAllParts())
                     geometry(part, resources, geometrySlots);
@@ -37,6 +48,7 @@ final class LivingModels {
                     geometry(part, resources, geometrySlots);
             }
             }
+        nextPart = geometrySlots.size();
         var textures = mc.getResourceManager().listResources("textures/entity",
                                                              key -> key.getPath().endsWith(".png"));
         var skinSlots = new HashMap<ByteBuffer, Integer>();
@@ -52,6 +64,11 @@ final class LivingModels {
                 skins.put(entry.getKey(), resources.internRecord(start, skinSlots));
             }
         }
+        nextSkin = skinSlots.size();
+        adultWoolSkin = skins.getOrDefault(
+            Identifier.withDefaultNamespace("textures/entity/sheep/sheep_wool.png"), -1);
+        babyWoolSkin = skins.getOrDefault(
+            Identifier.withDefaultNamespace("textures/entity/sheep/sheep_wool_baby.png"), -1);
     }
     private void geometry(ModelPart part, TerrainPacket resources, Map<ByteBuffer, Integer> slots) {
         if (parts.containsKey(part))
@@ -94,7 +111,7 @@ final class LivingModels {
     }
     @SuppressWarnings({"unchecked", "rawtypes"})
     void capture(LivingEntityRenderer renderer, LivingEntityRenderState state, Vec3 eye,
-                 DynamicCapture frame) {
+                 DynamicCapture frame, ItemModels items) {
         if (state.isInvisible)
             return;
         int texture = skins.getOrDefault(renderer.getTextureLocation(state), -1);
@@ -119,6 +136,16 @@ final class LivingModels {
             model = state.isBaby ? ageable.babyModel : ageable.adultModel;
         model.setupAnim(state);
         visit(model.root(), texture, renderer.getModelTint(state), frame);
+        items.held(model, state, poses, frame);
+        if (state instanceof net.minecraft.client.renderer.entity.state.SheepRenderState sheep &&
+            !sheep.isSheared) {
+            var wool = sheep.isBaby ? babyWool : adultWool;
+            int skin = sheep.isBaby ? babyWoolSkin : adultWoolSkin;
+            if (skin >= 0) {
+                wool.setupAnim(sheep);
+                visit(wool.root(), skin, sheep.getWoolColor(), frame);
+            }
+        }
         poses.popPose();
     }
 }

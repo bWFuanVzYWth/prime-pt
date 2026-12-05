@@ -325,7 +325,12 @@ impl LiveRenderer {
 
     /// 在旧地形撤下后安装本代材质键。相同的键表复用现有管线和 SBT。
     pub fn prepare_materials(&mut self, mut keys: Vec<DecodeKey>) -> Result<()> {
-        keys.extend([DecodeKey::BLOCK, DecodeKey::PARTICLE, DecodeKey::BONE]);
+        keys.extend([
+            DecodeKey::BLOCK,
+            DecodeKey::PARTICLE,
+            DecodeKey::BONE,
+            DecodeKey::ITEM,
+        ]);
         keys.sort_unstable();
         keys.dedup();
         if keys == self.hit_keys {
@@ -611,7 +616,9 @@ impl LiveRenderer {
                 }
             }
             self.dispatch()?.set_pre_trace_enabled(camera.view_fog != 0);
-            p.view_fog = self.dispatch()?.prepare_pre_trace_storage(32)?;
+            p.view_fog = self
+                .dispatch()?
+                .prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
             p.view_fog_enabled = u32::from(p.view_fog != 0);
         }
         #[cfg(feature = "upload-bench")]

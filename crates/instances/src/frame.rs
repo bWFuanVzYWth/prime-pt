@@ -81,6 +81,7 @@ fn records<T: Pod>(bytes: &[u8]) -> impl Iterator<Item = T> + '_ {
 struct Publication {
     // 部件可同时具有逐面原生亮度。顶层权重覆盖所有可发光面，着色时仍逐面求亮度。
     block_weights: Vec<f32>,
+    bone_weights: Vec<f32>,
     emission: Vec<f32>,
     blocks: Vec<Translation>,
     particles: Vec<SimilarityInstance>,
@@ -149,8 +150,13 @@ impl Publication {
                     .ok_or("unknown skin")?,
             );
             self.tints.push(bone.tint);
-            self.emission
-                .push(Terrain::emission_strength(bone.light_level as u8));
+            let emission = Terrain::emission_strength(bone.light_level as u8);
+            let mask_gain = *resources
+                .bone_gain
+                .get(bone.part as usize)
+                .ok_or("unknown bone template")?;
+            self.bone_weights.push(emission.max(mask_gain));
+            self.emission.push(emission);
         }
         Ok(())
     }
@@ -189,6 +195,8 @@ impl Publication {
         let data = columns.concat();
         let emission = if lit {
             self.emission[..self.block_weights.len()].copy_from_slice(&self.block_weights);
+            let start = self.emission.len() - self.bone_weights.len();
+            self.emission[start..].copy_from_slice(&self.bone_weights);
             self.emission.as_slice()
         } else {
             &[]
@@ -253,6 +261,31 @@ impl Instances {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_mask_enables_light_sampling_without_making_the_whole_item_emissive() {
+        let resources = Instances {
+            bone_base: 10,
+            bone_gain: vec![0.75],
+            skins: vec![1234],
+            ..Default::default()
+        };
+        let bone = Bone {
+            tint: 0xffffffff,
+            ..Zeroable::zeroed()
+        };
+        let frame = Frame {
+            eye: [0.; 3],
+            blocks: &[],
+            particles: &[],
+            bones: bytemuck::bytes_of(&bone),
+        };
+        let mut output = Publication::default();
+        output.bones(&frame, &resources).unwrap();
+        assert_eq!(output.emission, [0.]);
+        assert_eq!(output.bone_weights, [0.75]);
+        assert_eq!(output.bones[0].template, 10);
+        assert_eq!(output.skins, [1234]);
+    }
     #[test]
     fn streams_have_independent_strides_and_bounds() {
         assert_eq!(

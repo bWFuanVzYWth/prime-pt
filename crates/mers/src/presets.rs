@@ -266,6 +266,42 @@ impl Atlas {
         (plane[12] != 0).then_some(plane)
     }
 
+    /// 资源代初始化时查询物品四边形覆盖的 sprite 发光上界；source 为方块 0 或物品 2。
+    /// 包括整个动画周期，只用于保守灯光提案，实际着色仍读取当前纹素与动画帧。
+    pub fn quad_emission(&self, source: u32, uv: [[f32; 2]; 4]) -> f32 {
+        let (slot, size) = match source {
+            0 => (1, self.block_size),
+            2 => (4, self.item_size),
+            _ => return 0.,
+        };
+        let [base, stride, shift] = self.directory[slot..slot + 3].try_into().unwrap();
+        let bounds = [0, 1].map(|axis| {
+            let v = uv.map(|v| v[axis] * size[axis] as f32);
+            let lo = v.into_iter().fold(f32::INFINITY, f32::min).floor().max(0.) as u32;
+            let hi = v
+                .into_iter()
+                .fold(f32::NEG_INFINITY, f32::max)
+                .ceil()
+                .max(1.) as u32
+                - 1;
+            [
+                lo.min(size[axis] - 1) >> shift,
+                hi.min(size[axis] - 1) >> shift,
+            ]
+        });
+        let mut gain = 0_f32;
+        for y in bounds[1][0]..=bounds[1][1] {
+            for x in bounds[0][0]..=bounds[0][1] {
+                let index = self.directory[(base + y * stride + x) as usize] as usize;
+                if index != 0 {
+                    let byte = (self.directory[index] as usize + 3) * 4;
+                    gain = gain.max(f32::from(PLANES[byte]) / 255.);
+                }
+            }
+        }
+        gain
+    }
+
     /// 当前 sprite 的全动画周期发光上界，用于建立灯光树的提案。
     pub fn block_emission(&self, pixel: [u32; 2]) -> f32 {
         let [base, stride, shift] = self.directory[1..4].try_into().unwrap();
@@ -283,6 +319,23 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_quad_light_bounds_use_the_item_atlas_and_include_masked_emission() {
+        let name = b"minecraft:item/blaze_rod";
+        let mut packet = Vec::new();
+        for v in [1_u32, 1, 0, 32, 16, 1, 16, 0, 16, 16, name.len() as u32] {
+            packet.extend(v.to_le_bytes());
+        }
+        packet.extend(name);
+        let atlas = material_resources(&packet).unwrap();
+        let item = [[0.5, 0.], [1., 0.], [1., 1.], [0.5, 1.]];
+        assert!(atlas.quad_emission(2, item) > 0.);
+        assert_eq!(atlas.quad_emission(0, item), 0.);
+        assert_eq!(
+            atlas.quad_emission(2, [[0., 0.], [0.49, 0.], [0.49, 1.], [0., 1.]]),
+            0.
+        );
+    }
     #[test]
     fn directory_and_animation_records_stay_in_bounds() {
         assert_eq!(INDEX.len(), 1841);

@@ -140,7 +140,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
     ];
     p.sun = [0., 1., 0.];
     p.air = realtime_pt::Air::earth(&mut gpu, 63., p.sun)?;
-    p.view_fog = gpu.prepare_pre_trace_storage(32)?;
+    p.view_fog = gpu.prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
     p.view_fog_enabled = 1;
     p.sample_group = 256;
     for (frame, water) in [false, true, false, true].into_iter().enumerate() {
@@ -204,7 +204,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
         RayOutput::Hdr(None),
     )?;
     gpu.sky_view_spectrum(0.5, std::f32::consts::FRAC_PI_2)?;
-    let scratch = gpu.replace_shader_resources(&[0; 2048])?;
+    let scratch = gpu.replace_shader_resources(&[0; 4096])?;
     let mut params = [0u8; 16];
     params[..8].copy_from_slice(&scratch.to_le_bytes());
     gpu.submit(&params)?;
@@ -245,7 +245,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
         assert_eq!(
             row[8],
             [0.125, 0.25, 0.5, 1.],
-            "half record and sky bit must round-trip"
+            "FP32 record and sky bit must round-trip"
         );
         assert!(
             (row[9][0] - 20.).abs() < 0.002 && (row[9][1] - 25.).abs() < 0.002,
@@ -268,8 +268,8 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
                     let target = base[lane] * scale;
                     let actual = f64::from(row[11 + 2 * i + half][lane]);
                     assert!(
-                        actual.is_finite() && (actual - target).abs() <= target * 0.001,
-                        "shared-exponent spectrum: scale={scale} lane={lane}: {actual} vs {target}"
+                        actual.is_finite() && (actual - target).abs() <= target * 2e-7,
+                        "FP32 spectrum: scale={scale} lane={lane}: {actual} vs {target}"
                     );
                 }
             }
@@ -280,7 +280,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
             let actual = f64::from(row[23][lane]);
             assert!(
                 actual.is_finite() && (actual - target).abs() < target * 0.01,
-                "sunset tail must survive compact storage: {actual} vs {target}"
+                "sunset tail must survive FP32 storage: {actual} vs {target}"
             );
         }
         assert!(row[24].iter().all(|v| v.is_finite()));

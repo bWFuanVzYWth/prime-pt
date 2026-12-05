@@ -169,7 +169,9 @@ impl OffscreenPt {
                 crate::reconstruction::prepare(&mut self.dispatch, p, Default::default())?;
             }
         }
-        p.view_fog = self.dispatch.prepare_pre_trace_storage(32)?;
+        p.view_fog = self
+            .dispatch
+            .prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
         p.view_fog_enabled = u32::from(p.view_fog != 0);
         if !matches!(
             self.dispatch.submit(bytemuck::bytes_of(p))?,

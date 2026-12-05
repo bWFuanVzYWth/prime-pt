@@ -101,6 +101,18 @@ fn render(output: &Path, lamp: Lamp, blocked: bool, see_emitter: bool) -> Result
     // 色相/亮度断言使用收敛的光谱估计；单样本的两灯族可加性由独立测试约束。
     let mut session = prime_renderer::OffscreenPt::new(scene, &atlas, true)?;
     session.render_frames(Default::default(), std::num::NonZeroU32::new(256).unwrap())?;
+    if see_emitter {
+        // 发光能量在显示变换之前检查，避免 DRT／泛光默认参数把物理回归变成固定 PNG 码值检查。
+        for pixel in session.read_hdr()?.as_chunks::<16>().0 {
+            let rgb: [f32; 3] = std::array::from_fn(|k| {
+                f32::from_le_bytes(pixel[4 * k..4 * k + 4].try_into().unwrap())
+            });
+            assert!(
+                rgb[0] > 0.5 && rgb[0] > 8. * rgb[1].max(rgb[2]),
+                "emitter HDR changed: {rgb:?}"
+            );
+        }
+    }
     session.save(&output.join("path-trace.png"))?;
     session.close()?;
     read_image(output)
@@ -124,7 +136,7 @@ fn night_emitter_lights_receivers_and_casts_shadows() -> Result<()> {
     assert!(
         visible
             .chunks_exact(3)
-            .all(|rgb| rgb[0] >= 200 && rgb[1] < 60)
+            .all(|rgb| rgb[0] > 128 && u16::from(rgb[0]) > 3 * u16::from(rgb[1].max(rgb[2])))
     );
     let lit = render(&out.join("indirect-view"), Lamp::Overlay, false, false)?;
     let fixed = render(&out.join("rectangle"), Lamp::Rectangle, false, false)?;

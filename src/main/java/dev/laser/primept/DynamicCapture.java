@@ -20,26 +20,34 @@ public final class DynamicCapture {
     private final TerrainPacket blocks = new TerrainPacket(), particlesStream = new TerrainPacket(),
                                 bones = new TerrainPacket();
     private final TerrainPacket packet = new TerrainPacket(true);
-    private final Object modelSet, blockModels, atlas;
+    private final Object modelSet, blockModels, atlas, itemAtlas;
     private final LivingModels living;
+    private final ItemModels items;
     DynamicCapture(Minecraft mc, TerrainPacket resources) throws java.io.IOException {
         modelSet = mc.getEntityModels();
         blockModels = mc.getModelManager().getBlockStateModelSet();
         atlas = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+        itemAtlas = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_ITEMS).getTexture();
         living = new LivingModels(resources);
+        items = new ItemModels(mc, resources, living);
     }
     boolean matches(Minecraft mc) {
         return modelSet == mc.getEntityModels() &&
             blockModels == mc.getModelManager().getBlockStateModelSet() &&
-            atlas == mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+            atlas == mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture() &&
+            itemAtlas ==
+                mc.getTextureManager().getTexture(TextureAtlas.LOCATION_ITEMS).getTexture();
     }
     void bone(int part, int skin, int tint, org.joml.Matrix4f m) {
+        bone(part, skin, tint, m, boneLight);
+    }
+    void bone(int part, int skin, int tint, org.joml.Matrix4f m, int light) {
         if (m.determinant3x3() == 0)
             return;
         bones.integer(part);
         bones.integer(skin);
         bones.integer(tint);
-        bones.integer(boneLight);
+        bones.integer(light);
         bones.scalar(m.m30());
         bones.scalar(m.m31());
         bones.scalar(m.m32());
@@ -56,7 +64,12 @@ public final class DynamicCapture {
     ByteBuffer bytes() {
         return packet.bytes();
     }
-    void extract(Camera camera, float ticks, ParticlesRenderState particles) {
+    boolean capturedFirstPerson(net.minecraft.client.resources.model.geometry.ItemQuads quads) {
+        return items.capturedFirstPerson(quads);
+    }
+    void extract(Camera camera, float ticks, ParticlesRenderState particles,
+                 net.minecraft.client.renderer.state.level.CameraRenderState cameraState,
+                 net.minecraft.client.renderer.state.level.PlayerRenderState playerState) {
         blocks.clear();
         particlesStream.clear();
         bones.clear();
@@ -77,7 +90,10 @@ public final class DynamicCapture {
             int blockLight = entity instanceof FallingBlockEntity falling
                                  ? falling.getBlockState().getLightEmission()
                                  : boneLight;
-            if (blockLight > 0 || entity instanceof FallingBlockEntity) {
+            if (blockLight > 0 || entity instanceof FallingBlockEntity ||
+                entity instanceof net.minecraft.world.entity.item.ItemEntity ||
+                (entity instanceof net.minecraft.world.entity.LivingEntity equipped &&
+                 (!equipped.getMainHandItem().isEmpty() || !equipped.getOffhandItem().isEmpty()))) {
                 if (!entity.shouldRender(eye.x, eye.y, eye.z))
                     continue;
             } else if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks)) {
@@ -86,7 +102,14 @@ public final class DynamicCapture {
             if(entityRenderer instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
                 var state = (net.minecraft.client.renderer.entity.state.LivingEntityRenderState)
                                 dispatcher.extractEntity(entity, ticks);
-                living.capture(renderer, state, eye, this);
+                living.capture(renderer, state, eye, this, items);
+            }
+            if (entity instanceof net.minecraft.world.entity.item.ItemEntity drop &&
+                (Object)entityRenderer instanceof
+                    net.minecraft.client.renderer.entity.ItemEntityRenderer renderer) {
+                var state = (net.minecraft.client.renderer.entity.state.ItemEntityRenderState)
+                                dispatcher.extractEntity(entity, ticks);
+                items.dropped(renderer, state, drop.getItem(), eye, cameraState, this);
             }
             if (!(entity instanceof FallingBlockEntity block))
                 continue;
@@ -100,6 +123,7 @@ public final class DynamicCapture {
             blocks.scalar((float)(pos.y - eye.y));
             blocks.scalar((float)(pos.z - eye.z - 0.5));
         }
+        items.hands(playerState, cameraState, ticks, this);
         collecting.set(this);
         try {
             mc.particleEngine.extract(particles, new Frustum(frustum).offset(-3), camera, ticks);

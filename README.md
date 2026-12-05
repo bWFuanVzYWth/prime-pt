@@ -2,7 +2,7 @@
 
 将 laser-engine 与 prime_pt 放在同一父目录。Cargo 从 `../laser-engine` 加载本地引擎依赖。
 
-Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子和生物部件的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，`crates/realtime_pt` 实现每帧 1 spp 的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 `crates/mc_rt_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
+Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子、生物部件及掉落／手持物品的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，`crates/realtime_pt` 实现每帧 1 spp 的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 `crates/mc_rt_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
 
 从 Prime PT 项目根目录运行以下命令，将路径替换为已有的 Prime PT 捕获目录。需要支持 Vulkan ray tracing pipeline 的设备和 Slang 编译器。
 
@@ -48,6 +48,8 @@ Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕�
 太空太阳与 RGB 灯统一使用 D65，取消全局太阳白点适应；大气直接消费完整多重散射的原生光谱解，
 大气独立求解 **430/450/490/550/570/610/650/670 nm 八波段**，先重建传输系数再乘完整 D65 谱，保留大气消光造成的日落暖色。八波段大气与六通道路径包是两个独立的采样维度。
 算法出处、与原论文的差异和离屏实验入口见 [光谱采样说明](scripts/spectral_sweep.md)。
+
+动态物品复用原版烘焙四边形、掉落堆叠与手持变换；资源代初始化预建几何，逐帧只发布变换、乘色和原生光源等级。物品皮肤直接引用方块／物品图集，消费相同 MERS 发光遮罩和动画时钟，进入局部面光源采样并投射阴影；遮罩的提案权重与物品整体的原生发光分开，避免让火把柄等非发光部分一起发亮。生物补采成年／幼年羊毛模型，保留染色、剪毛与吃草动画。特殊 renderer 的自定义几何仍不在普通烘焙物品通道内。
 
 Vanilla RT 使用当前维度的 `CardinalLighting` 调节方块和流体的纹理颜色。主世界顶面、南北面、东西面和底面的亮度系数分别为 1.0、0.8、0.6 和 0.5。方块优先采用模型指定的着色方向。每面沿用原有属性字中的三位，建网时无需邻域亮度采样。水和半透明材质按图集 alpha 从前向后合成，每条相机射线最多处理 16 层可见表面，剩余透射率降至 1/255 时提前结束。粒子和生物保持首命中裁切。
 

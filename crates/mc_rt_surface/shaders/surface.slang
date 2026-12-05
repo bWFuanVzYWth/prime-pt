@@ -246,6 +246,11 @@ public func light_uv<let attribute_words : uint, let hit_record : bool>(Face fac
     var dv = asfloat(uint2(record[6], record[7])) - a;
     var warp = (asfloat(uint2(record[4], record[5])) - asfloat(uint2(record[6], record[7]))) - du;
     uint source = src == TextureSource.Bone ? 3u : 0u;
+    if (source == 3) {
+        let skin = bone_pixels(instance);
+        if (skin[0] == 0)
+            source = skin[1];
+    }
     if (src == TextureSource.Particle) {
         let offset = 16 + 24 * (instance - frameData.Load(0));
         let rect = asfloat(frameData.Load4(offset + 8));
@@ -364,15 +369,21 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
         }
     }
 
-    static func bone_texel(index : uint, ranges : uint3, coord : float2, tint : float4) -> float4 {
+    static func bone_texel(index : uint, ranges : uint3, coord : float2, tint : float4)
+        -> SurfaceSample {
         let skins = 16 + 24 * (ranges.y - ranges.x);
         let colors = skins + 8 * (ranges.z - ranges.y);
         let skin = frameData.Load<Skin>(skins + 8 * index);
+        let combined = tint_argb(frameData.Load(colors + 4 * index)) * tint;
+        if (skin.pixels[0] == 0) {
+            return skin.pixels[1] == 2 ? sample_atlas(itemAtlas, coord, combined, 2)
+                                       : sample_atlas(blockAtlas, coord, combined, 0);
+        }
         let size = uint2(skin.pixels[0], skin.pixels[1]);
         let pixel = min(uint2(frac(coord) * float2(size)), size - 1);
         let rgba = skin.pixels[2 + pixel.y * size.x + pixel.x];
         let texel = float4(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, rgba >> 24) / 255.;
-        return decode_texel(texel) * tint_argb(frameData.Load(colors + 4 * index)) * tint;
+        return {decode_texel(texel) * combined, 0, int2(0), 3};
     }
 
     static func sample(face : Face, instance : uint, primitive : uint, bary : float2,
@@ -391,7 +402,7 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
             return particle_texel(instance - frameData.Load(0), coord, tint);
         if (policy.source == TextureSource.Bone) {
             let ranges = frameData.Load3(0);
-            return {bone_texel(instance - ranges.y, ranges, coord, tint), 0, int2(0), 3};
+            return bone_texel(instance - ranges.y, ranges, coord, tint);
         }
         return sample_atlas(blockAtlas, coord, tint, 0);
     }

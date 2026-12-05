@@ -130,13 +130,24 @@ public final class ClientSession {
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
+    /** 本帧已经进入 PT 的第一人称物品层不再由栅格覆盖；未捕获的特殊模型继续原版提交。 */
+    public static boolean capturedFirstPersonItem(
+        net.minecraft.world.item.ItemDisplayContext context,
+        net.minecraft.client.resources.model.geometry.ItemQuads quads) {
+        return gpu != null && gpu.physical && dynamic != null &&
+            (context == net.minecraft.world.item.ItemDisplayContext.FIRST_PERSON_LEFT_HAND ||
+             context == net.minecraft.world.item.ItemDisplayContext.FIRST_PERSON_RIGHT_HAND) &&
+            dynamic.capturedFirstPerson(quads);
+    }
     /** 采集本帧可见的移动方块和面向相机的粒子。 */
     public static synchronized void extract(
         net.minecraft.client.Camera camera, float ticks,
-        net.minecraft.client.renderer.state.level.ParticlesRenderState particles) {
+        net.minecraft.client.renderer.state.level.ParticlesRenderState particles,
+        net.minecraft.client.renderer.state.level.CameraRenderState cameraState,
+        net.minecraft.client.renderer.state.level.PlayerRenderState playerState) {
         if (dynamic != null) {
             try {
-                dynamic.extract(camera, ticks, particles);
+                dynamic.extract(camera, ticks, particles, cameraState, playerState);
             } catch (Throwable error) {
                 fail(error);
             }
