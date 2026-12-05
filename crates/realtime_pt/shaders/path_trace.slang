@@ -62,6 +62,10 @@ func visible_light(SpectralShadow light) -> SpectralPacket {
 
 #include "path_stages.slang"
 
+#if OPTICAL_GUIDES
+#include "rr_identity.slangh"
+#endif
+
 void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
                 bool emission_mis) {
     hit = {};
@@ -70,6 +74,9 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
     let face = load_hit_face(instance, primitive, can_decode(mers::STATIC_GEOMETRY));
     let texel = emitter::MaterialSurface.decode(face, instance, primitive, attr.barycentrics);
     hit.status = PathStatus.Scatter;
+#if OPTICAL_GUIDES
+    hit.identity = rr_surface_identity(face, texel);
+#endif
     let triangle = emitter::load_hit_triangle(face, primitive);
     hit.endpoint = emitter::surface_point(triangle, attr.barycentrics);
     let view = -WorldRayDirection();
@@ -149,6 +156,13 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
 #endif
     let emission_mis = hit.emission_mis != 0;
     decode_hit(hit, attr, emission_mis);
+#if OPTICAL_GUIDES
+    hit.identity =
+        rr_hash(hit.identity, asuint(float4(hit.roughness, hit.ior, hit.metalness, hit.thin)));
+    let guide_normal =
+        hit.status == PathStatus.Dielectric ? hit.endpoint.normal : hit.normal_or_extinction;
+    hit.identity = rr_hash(hit.identity, uint4(round((guide_normal * 0.5 + 0.5) * 1023.), 0));
+#endif
     hit.distance = RayTCurrent();
 #endif
 }[shader("miss")] void miss_main(inout MaterialHit hit) {

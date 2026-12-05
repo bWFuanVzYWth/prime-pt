@@ -215,9 +215,53 @@ fn capture_weights(
     Ok(weights)
 }
 
+// 保留实际 RGB sprite 的时间线，不能用 MERS 是否匹配来判断动画。
+fn animation_record(input: &Cursor<&[u8]>, out: &mut Vec<u32>) -> Result<u32> {
+    let mut input = input.clone();
+    let frames = word(&mut input)?;
+    let count = word(&mut input)?;
+    let interpolated = word(&mut input)? != 0;
+    let mut steps = Vec::new();
+    let mut period = 0u32;
+    for _ in 0..count {
+        let frame = word(&mut input)?;
+        let duration = word(&mut input)?;
+        if frame >= frames || duration == 0 {
+            return Err("invalid temporal sprite step".into());
+        }
+        period = period
+            .checked_add(duration)
+            .filter(|&p| p <= 1_000_000)
+            .ok_or("temporal sprite period overflow")?;
+        steps.push((frame, duration));
+    }
+    if steps.iter().all(|s| s.0 == steps[0].0) {
+        return Ok(0);
+    }
+    let at = u32::try_from(out.len())?;
+    out.push(period);
+    for (i, &(frame, duration)) in steps.iter().enumerate() {
+        let next = steps[(i + 1) % steps.len()].0;
+        for tick in 0..duration {
+            let blend = if interpolated && frame != next {
+                tick as f32 / duration as f32
+            } else {
+                0.
+            };
+            out.extend([
+                frame,
+                if blend > 0. { next } else { frame },
+                blend.to_bits(),
+            ]);
+        }
+    }
+    Ok(at)
+}
+
 pub(super) fn capture_tables(atlas: &Atlas, input: &mut Cursor<&[u8]>) -> Result<Vec<u32>> {
     let lut = srgb();
-    let mut out = vec![0; 15];
+    let mut out = vec![0; 16];
+    let mut temporal = vec![0; 15];
     for source in 0..3 {
         let size = [word(input)?, word(input)?];
         if size.iter().any(|&s| s == 0 || s > 16384)
@@ -228,12 +272,17 @@ pub(super) fn capture_tables(atlas: &Atlas, input: &mut Cursor<&[u8]>) -> Result
         }
         let count = word(input)?;
         let mut rects = Vec::new();
+        let mut animated = Vec::new();
         for _ in 0..count {
             let rect = [word(input)?, word(input)?, word(input)?, word(input)?];
             let [x, y, w, h] = rect;
             if w == 0 || h == 0 || w > size[0] || h > size[1] || x > size[0] - w || y > size[1] - h
             {
                 return Err("invalid emitter sprite rectangle".into());
+            }
+            let animation = animation_record(input, &mut temporal)?;
+            if animation != 0 {
+                animated.push((rect, animation));
             }
             let mask = atlas.emission_plane(source, x, y).map(Mask::new);
             let weights = capture_weights(input, [w, h], mask, &lut)?;
@@ -243,7 +292,10 @@ pub(super) fn capture_tables(atlas: &Atlas, input: &mut Cursor<&[u8]>) -> Result
             }
         }
         directory(&mut out, source, size, &rects)?;
+        directory(&mut temporal, source, size, &animated)?;
     }
+    out[15] = u32::try_from(out.len())?;
+    out.extend(temporal);
     Ok(out)
 }
 
@@ -260,7 +312,7 @@ pub fn snapshot_alias(size: [u32; 2], rgba: &[u8], atlas: Option<&Atlas>) -> Res
         return Err("invalid snapshot atlas".into());
     }
     let lut = srgb();
-    let mut out = vec![0; 15];
+    let mut out = vec![0; 16];
     let mut rects = Vec::new();
     let sprites = atlas.map_or(&[][..], |a| &a.block_rects[..]);
     let full = [[0, 0, size[0], size[1]]];
@@ -314,6 +366,25 @@ pub fn skin_alias(size: [u32; 2], rgba: &[u8]) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporal_frames_preserve_holds_interpolation_and_repeated_frames() {
+        let record = |words: &[u32]| {
+            let bytes: Vec<_> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let mut out = vec![0];
+            let offset = animation_record(&Cursor::new(bytes.as_slice()), &mut out).unwrap();
+            (offset, out)
+        };
+        assert_eq!(record(&[1, 0, 0]).0, 0);
+        assert_eq!(record(&[2, 2, 1, 1, 2, 1, 3]).0, 0);
+        let (_, held) = record(&[2, 2, 0, 0, 2, 1, 2]);
+        assert_eq!(&held[1..], &[4, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0]);
+        let (_, blended) = record(&[2, 2, 1, 0, 2, 1, 2]);
+        assert_eq!(&blended[2..5], &[0, 0, 0]);
+        assert_eq!(&blended[5..8], &[0, 1, 0.5f32.to_bits()]);
+        assert_eq!(&blended[8..11], &[1, 1, 0]);
+        assert_eq!(&blended[11..14], &[1, 0, 0.5f32.to_bits()]);
+    }
+
     #[test]
     fn animated_alias_matches_duration_weighted_emission_and_reverse_pmf() {
         // 两帧的白点分别落在左右纹素，第二帧持续三倍时长。

@@ -153,6 +153,11 @@ fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> Rep
 #[test]
 #[ignore = "requires Vulkan RT and DLSS RR"]
 fn hardware_rr_projection_accuracy() -> Result<()> {
+    deploy_sdk()?;
+    check_projection_accuracy()
+}
+
+fn deploy_sdk() -> Result<()> {
     // Cargo 的独立测试可执行文件有时位于 build/<crate>/<hash>/out。
     // Streamline 按模块位置加载签名 DLL；复用构建脚本已部署到 profile 的副本。
     let exe = std::env::current_exe()?;
@@ -170,9 +175,18 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             "nvngx_dlssd.dll",
             "sl.interposer.dll",
         ] {
-            std::fs::copy(profile.join(name), dir.join(name))?;
+            let source = profile.join(name);
+            let target = dir.join(name);
+            // 同一测试进程的前一个 RR 用例可能仍映射着 SDK；内容一致时无需覆盖 DLL。
+            if std::fs::read(&source)? != std::fs::read(&target).unwrap_or_default() {
+                std::fs::copy(source, target)?;
+            }
         }
     }
+    Ok(())
+}
+
+fn check_projection_accuracy() -> Result<()> {
     check_output_orientation()?;
     let extent = if std::env::var_os("PRIME_AUDIT_4K").is_some() {
         [3840, 2160]
@@ -397,4 +411,173 @@ fn check_output_orientation() -> Result<()> {
         );
     }
     pt.close()
+}
+
+// 实际 RGB 动画不依赖原版 MERS 匹配。四个 sprite 分别用于界面、T 终点、R 终点和未命中区域。
+fn temporal_fixture(animated: usize, interpolate: bool) -> Result<mers::Atlas> {
+    let mut packet = Vec::new();
+    if animated == 4 {
+        let name = b"minecraft:block/lava_flow";
+        packet.extend(bytemuck::cast_slice(&[
+            4u32,
+            1,
+            1,
+            2,
+            0,
+            1,
+            1,
+            name.len() as u32,
+        ]));
+        packet.extend(name);
+        packet.extend(bytemuck::cast_slice(&[1u32, 1, 0]));
+    } else {
+        packet.extend(bytemuck::cast_slice(&[4u32, 1, 0, 1, 1, 0]));
+    }
+    let mut words = vec![0x3154494c, 4, 1, 4];
+    for x in 0..4 {
+        words.extend([x, 0, 1, 1]);
+        if x as usize == animated {
+            words.extend([
+                2,
+                2,
+                u32::from(interpolate),
+                0,
+                2,
+                1,
+                2,
+                0xff204080,
+                0xff804020,
+            ]);
+        } else {
+            words.extend([1, 0, 0, 0xffffffff]);
+        }
+    }
+    words.extend([1, 1, 0, 1, 1, 0]); // particle/item atlas headers
+    packet.extend(words.into_iter().flat_map(u32::to_le_bytes));
+    Ok(mers::material_resources(&packet)?)
+}
+
+#[test]
+#[ignore = "requires Vulkan RT and DLSS RR"]
+fn hardware_rr_reflected_albedo_and_either_path_disocclusion() -> Result<()> {
+    deploy_sdk()?;
+    let full = std::env::var_os("PRIME_AUDIT_4K").is_some();
+    let extent = if full { [3840, 2160] } else { [96, 64] };
+    let camera = audit_camera(extent, [0.; 2], 0., 0.4);
+    let cases = [
+        (0, false),
+        (1, false),
+        (2, false),
+        (3, false),
+        (2, true),
+        (4, false),
+    ];
+    let cases = if full { &cases[2..3] } else { &cases[..] };
+    for &(animated, interpolate) in cases {
+        let atlas = temporal_fixture(animated, interpolate)?;
+        let mut scene = fixture(
+            &[
+                (2., false, GLASS),
+                (3., true, GLASS),
+                (6., false, WALL),
+                (-1., true, WALL),
+            ],
+            camera,
+            extent,
+        );
+        scene.atlas_size = [4, 1];
+        scene.atlas = vec![
+            255, 255, 255, 255, 32, 128, 64, 255, 128, 64, 32, 255, 255, 255, 255, 255,
+        ];
+        let n = scene.regions[0].positions.len();
+        for (quad, sprite) in [0, 0, 1, 2].into_iter().enumerate() {
+            for corner in 0..4 {
+                let i = 1 + n + quad * 8 + corner * 2;
+                scene.regions[0].attributes[i] = ((sprite as f32 + 0.5) / 4.).to_bits();
+                scene.regions[0].attributes[i + 1] = 0.5f32.to_bits();
+            }
+        }
+        let (mut gpu, Uniforms::Path(mut p)) = replay::prepare(
+            Renderer::RealtimePt,
+            scene,
+            extent,
+            true,
+            RayFeatures::default(),
+            Some(&atlas),
+            [0; 2],
+            true,
+            true,
+            None,
+        )?
+        else {
+            unreachable!()
+        };
+        if animated == 4 {
+            // RGB 不动，只有 R 终点的 MERS/法线帧改变。
+            let mut words = atlas.gpu_words();
+            let rect = words[words[1] as usize + 2] as usize;
+            assert_ne!(rect, 0);
+            words[rect] = words.len() as u32 - words[0];
+            words.extend([1, 1, 4, 0, 1, 1, 0, 0, 0]);
+            words.extend([0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0]);
+            words.extend([
+                0x00ff0000,
+                u32::from_le_bytes([128, 128, 0, 85]),
+                0x00ff0000,
+                u32::from_le_bytes([160, 128, 0, 85]),
+            ]);
+            p.alias_offset = words.len() as u32;
+            words.extend(atlas.emitter_tables());
+            p.materials = gpu.replace_shader_resources(bytemuck::cast_slice(&words))?;
+        }
+        let pixels = (extent[0] * extent[1]) as usize;
+        for (frame, tick) in [0, 0, 1, 2, 2, 2, 2].into_iter().enumerate() {
+            p.frame = frame as u32;
+            p.history_frames = if frame == 5 { 0 } else { frame as u32 };
+            p.atlas_ticks = [tick, 0];
+            // 小幅相机移动仍可复用同一可见表面，jitter 每帧由生产 prepare 更新。
+            p.previous_camera = p.camera;
+            if frame == 4 {
+                p.camera[0][0] += 0.02;
+            }
+            unsafe { reconstruction::prepare(&mut gpu, &mut p, Quality::Dlaa)? };
+            gpu.submit(bytemuck::bytes_of(&p))?;
+            let data = gpu.read_reconstruction_auxiliary()?;
+            assert_eq!(data.len(), pixels * 17);
+            let changed = animated != 3 && (frame == 3 || interpolate && frame == 2);
+            let expected = if frame == 0 || frame == 5 || changed {
+                255
+            } else {
+                0
+            };
+            for y in extent[1] / 4..3 * extent[1] / 4 {
+                for x in extent[0] / 4..3 * extent[0] / 4 {
+                    let i = (y * extent[0] + x) as usize;
+                    assert_eq!(
+                        data[pixels * 16 + i],
+                        expected,
+                        "animated={animated} interpolate={interpolate} frame={frame} tick={tick} pixel=({x},{y})"
+                    );
+                    let decode = |v: u8| {
+                        let v = f32::from(v) / 255.;
+                        if v <= 0.04045 {
+                            v / 12.92
+                        } else {
+                            ((v + 0.055) / 1.055).powf(2.4)
+                        }
+                    };
+                    for (channel, value) in [128, 64, 32].into_iter().enumerate() {
+                        let at = i * 16 + channel * 4;
+                        let actual = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                        assert!(
+                            (actual - decode(value)).abs() < 1e-5,
+                            "reflected albedo channel={channel}: {actual}"
+                        );
+                    }
+                }
+            }
+        }
+        gpu.close()?;
+    }
+    Ok(())
 }
