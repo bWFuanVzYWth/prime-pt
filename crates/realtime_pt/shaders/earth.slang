@@ -4,6 +4,7 @@ import math;
 import atmosphere_sampling;
 import atmosphere_parameters;
 import hwss;
+import atmosphere_spectrum;
 
 public struct SkyRows : atmosphere::ISkyMapping {
     public float4 *data;
@@ -18,11 +19,12 @@ public struct SkyPixels : atmosphere::ISkyPixels {
     }
 };
 public struct Air {
-    public float4 *sky;
+    public float4 *sky_low, *sky_high;
     public atmosphere::Params *parameters;
     public float4 *mapping;
     public float sky_scale, horizon;
-    public float4 solar_spectrum;
+    public float2 spectral_padding;
+    public atmosphere::Spectrum solar_spectrum;
     public float disk, sun_enabled, simple_sun, reserved;
 
     /// 直接消费大气原生光谱SkyView和太阳谱；旧回放的均匀灯光才做RGB重建。
@@ -34,11 +36,14 @@ public struct Air {
         let axis = horizontal > 0. ? sun.xz / horizontal : float2(0., 1.);
         let local = float3(dot(dir.xz, float2(axis.y, -axis.x)), dir.y, dot(dir.xz, axis));
         SkyRows rows = {mapping};
-        SkyPixels pixels = {sky};
-        return spectral::native_spectrum(
-            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, pixels, local), nm);
+        SkyPixels low = {sky_low};
+        SkyPixels high = {sky_high};
+        atmosphere::Spectrum values = {
+            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, low, local),
+            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, high, local)};
+        return spectral::native_spectrum(values, nm);
     }
-    /// 太阳盘保留四个原生波长，不乘RGB重建的D65。
+    /// 太阳盘保留八个原生波长，不乘RGB重建的D65。
     public func sun_spectrum(SpectralPacket nm) -> SpectralPacket {
         return sky_scale == 0. ? spectral::emission(float3(simple_sun), nm)
                                : spectral::native_spectrum(solar_spectrum, nm);

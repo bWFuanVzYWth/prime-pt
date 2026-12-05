@@ -268,6 +268,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             [0; 2],
             true,
             true,
+            None,
         )?
         else {
             unreachable!()

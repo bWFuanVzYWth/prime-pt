@@ -51,7 +51,7 @@ fn probe() -> Result<RayDispatch> {
             debug_info: false,
         },
         None,
-        32,
+        48,
         RayOutput::Hdr(None),
     )?;
     realtime_pt::initialize_tables(&mut dispatch)?;
@@ -70,7 +70,11 @@ fn run_at(
 ) -> Result<Vec<[f32; 4]>> {
     let mut args = bytemuck::cast_slice(&[mode, offset.to_bits(), first_lane, 0]).to_vec();
     args.extend(bytemuck::cast_slice(
-        &atmosphere::Parameters::earth().solar_irradiance(),
+        &std::array::from_fn::<[f32; 4], 2, _>(|g| {
+            atmosphere::Parameters::spectral_group(g)
+                .unwrap()
+                .solar_irradiance()
+        }),
     ));
     dispatch.submit(&args)?;
     Ok(dispatch

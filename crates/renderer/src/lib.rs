@@ -192,7 +192,16 @@ pub struct CameraSnapshot {
     sun: [f32; 3],
     underwater: u32,
     dlss_quality: u32,
+    hue_compensation: f32,
+    saturation_compensation: f32,
 }
+
+// Java LiveNative 的 208B 原生缓冲区；ClientSession 从字节 196 写入两项补偿。
+const _: () = {
+    assert!(size_of::<CameraSnapshot>() == 208);
+    assert!(std::mem::offset_of!(CameraSnapshot, hue_compensation) == 196);
+    assert!(std::mem::offset_of!(CameraSnapshot, saturation_compensation) == 200);
+};
 
 impl CameraSnapshot {
     fn basis(&self, origin: [i32; 3]) -> Option<mc_rt_surface::Camera> {
@@ -522,6 +531,15 @@ impl LiveRenderer {
             self.draw_times[0] = start.elapsed().as_nanos() as u64;
         }
         if let Uniforms::Path(p) = &mut uniforms {
+            let [exposure, _, _, compression] =
+                laser_engine::drt::PrimeDrtSettings::DEFAULT.to_array();
+            let display = laser_engine::drt::PrimeDrtSettings::new(
+                exposure,
+                camera.hue_compensation,
+                camera.saturation_compensation,
+                compression,
+            )?;
+            self.dispatch()?.set_display_settings(display)?;
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
             p.air = realtime_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;

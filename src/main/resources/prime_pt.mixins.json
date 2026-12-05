@@ -2,7 +2,7 @@
   "required": true,
   "package": "dev.laser.primept.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["AtlasClockMixin", "IntrinsicLightMixin", "ParticleStateMixin", "BackendMixin", "DeviceAccess", "GameRendererMixin", "ChunkUpdatesMixin", "WorldUpdatesMixin", "ChunkRemovalMixin", "LevelExtractorMixin", "LevelRendererMixin", "CloudRendererMixin", "VideoSettingsMixin"],
+  "client": ["AtlasClockMixin", "IntrinsicLightMixin", "ParticleStateMixin", "BackendMixin", "DeviceAccess", "GameRendererMixin", "ChunkUpdatesMixin", "WorldUpdatesMixin", "ChunkRemovalMixin", "LevelExtractorMixin", "LevelRendererMixin", "CloudRendererMixin", "OptionsMixin", "VideoSettingsMixin"],
   "injectors": {"defaultRequire": 1}
 }
 

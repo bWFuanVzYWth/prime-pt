@@ -64,24 +64,33 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
     let elevation = 35_f32.to_radians();
     let mut dispatch = sky_probe()?;
     let (_, _, pixels) = dispatch.sky_view_spectrum(0.2, elevation)?;
-    let spectrum = probe_pixel(&mut dispatch, pixels, 159, 51)?.map(f32::exp);
+    assert_ne!(
+        pixels[0], pixels[1],
+        "spectral groups must own distinct outputs"
+    );
+    assert_eq!(dispatch.sky_view_spectrum(0.2, elevation)?.2, pixels);
+    let low = probe_pixel(&mut dispatch, pixels[0], 159, 51)?.map(f32::exp);
+    let high = probe_pixel(&mut dispatch, pixels[1], 159, 51)?.map(f32::exp);
+    let spectrum: [f32; 8] = std::array::from_fn(|i| if i < 4 { low[i] } else { high[i - 4] });
     dispatch.close()?;
     let (model, mapping) = atmosphere::Parameters::sky_view(0.2, elevation);
     let rgb = model.solar_irradiance_rgb();
     let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
-    let source = model.solar_irradiance();
-    let transfer: [f64; 4] = std::array::from_fn(|k| f64::from(spectrum[k]) / f64::from(source[k]));
-    let nodes = [450_f64, 510., 580., 650.];
+    let source: [[f32; 4]; 2] = std::array::from_fn(|g| {
+        atmosphere::Parameters::spectral_group(g)
+            .unwrap()
+            .solar_irradiance()
+    });
+    let transfer: [f64; 8] =
+        std::array::from_fn(|k| f64::from(spectrum[k]) / f64::from(source[k / 4][k % 4]));
+    let nodes = atmosphere::SPECTRAL_WAVELENGTHS_NM.map(f64::from);
     let mut xyz = [0.; 3];
     for nm in 360..=830 {
         let wavelength = f64::from(nm);
-        let i = if nm < 510 {
-            0
-        } else if nm < 580 {
-            1
-        } else {
-            2
-        };
+        let i = nodes
+            .partition_point(|v| *v <= wavelength)
+            .saturating_sub(1)
+            .min(6);
         let t = (wavelength / nodes[i]).ln() / (nodes[i + 1] / nodes[i]).ln();
         // 独立重建传输，再乘完整D65源谱；不复用GPU重建或旧Bradford矩阵。
         let power = (transfer[i].ln() * (1. - t) + transfer[i + 1].ln() * t).exp()

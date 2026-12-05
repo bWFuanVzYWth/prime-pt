@@ -1,13 +1,13 @@
 //! D65观看白点：RGB发光体与太空太阳共用同一完整D65谱，不做全局太阳白点适应。
 use color::spectrum::cie_sample;
 
-/// 会话独占表：0..470为归一CIE/D65；471为CIE Y积分与太阳D65尺度；472为求解使用的太阳节点。
+/// 会话独占表：0..470为归一CIE/D65；471为CIE Y积分与太阳D65尺度；472/473为两组求解使用的太阳节点。
 /// 原生大气先除以该太阳节点重建传输，再乘完整D65；所有光源统一直接转线性BT.709。
 pub(crate) fn observer_table() -> Vec<[f32; 4]> {
     let y_integral: f64 = (0..=470)
         .map(|i| cie_sample(360. + f64::from(i))[1] * if i == 0 || i == 470 { 0.5 } else { 1. })
         .sum();
-    let mut table = Vec::with_capacity(473);
+    let mut table = Vec::with_capacity(474);
     for i in 0..=470 {
         let nm = 360. + f64::from(i);
         let cmf = cie_sample(nm);
@@ -19,7 +19,13 @@ pub(crate) fn observer_table() -> Vec<[f32; 4]> {
         ]);
     }
     table.push([y_integral as f32, atmosphere::SOLAR_D65_SCALE, 0., 0.]);
-    table.push(atmosphere::Parameters::earth().solar_irradiance());
+    for group in 0..2 {
+        table.push(
+            atmosphere::Parameters::spectral_group(group)
+                .unwrap()
+                .solar_irradiance(),
+        );
+    }
     table
 }
 
@@ -42,10 +48,10 @@ mod tests {
             rgb.iter().all(|v| (v - 1.).abs() < 3e-4),
             "D65 white {rgb:?}"
         );
-        // 无大气时四个节点的传输均为1，太阳只比RGB白灯多一个公共强度尺度。
-        for (k, nm) in atmosphere::WAVELENGTHS_NM.into_iter().enumerate() {
+        // 无大气时八个节点的传输均为1，太阳只比RGB白灯多一个公共强度尺度。
+        for (k, nm) in atmosphere::SPECTRAL_WAVELENGTHS_NM.into_iter().enumerate() {
             let expected = color::rgb_spectrum::d65_normalized(f32::from(nm)) * table[471][1];
-            assert!((table[472][k] / expected - 1.).abs() < 2e-7);
+            assert!((table[472 + k / 4][k % 4] / expected - 1.).abs() < 2e-7);
         }
     }
 }

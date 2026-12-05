@@ -20,6 +20,10 @@ def main():
     for name in ['sampling', 'parameters', 'spectrum']:
         (aliases / f'atmosphere_{name}.slang').write_bytes(
             (engine / f'crates/atmosphere/shaders/{name}.slang').read_bytes())
+    nodes = json.loads((engine/'crates/atmosphere/data/spectral8-provenance.json').read_text())['wavelengths_nm']
+    (aliases/'atmosphere_spectrum_nodes.slang').write_text(
+        'module atmosphere_spectrum_nodes;\npublic static const float SPECTRAL_NODES_NM[8] = {'
+        + ','.join(f'{v}.0' for v in nodes) + '};\n', encoding='utf-8')
     includes = [prime/'crates/realtime_pt/shaders', aliases, prime/'crates/mc_rt_surface/shaders']
     includes += [engine/f'crates/{name}/shaders' for name in
                  ['sampling', 'shader_math', 'pt', 'color', 'light_tree', 'openpbr', 'brdf']]

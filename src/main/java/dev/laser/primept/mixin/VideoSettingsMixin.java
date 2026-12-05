@@ -1,5 +1,6 @@
 package dev.laser.primept.mixin;
 import dev.laser.primept.ClientSession;
+import dev.laser.primept.DisplaySettings;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.*;
@@ -20,5 +21,8 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         list.addBig(ClientSession.OMM);
         list.addBig(ClientSession.SER);
         list.addBig(ClientSession.BUILD_BUDGET);
+        var display = ((DisplaySettings.Owner)options).primept$displaySettings();
+        list.addBig(display.hue);
+        list.addBig(display.saturation);
     }
 }

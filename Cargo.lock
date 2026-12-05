@@ -196,6 +196,8 @@ dependencies = [
  "bytemuck",
  "color",
  "half",
+ "serde_json",
+ "sha2",
  "shader_build",
  "shader_math",
  "thiserror 2.0.21",

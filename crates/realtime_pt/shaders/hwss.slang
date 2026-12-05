@@ -146,10 +146,10 @@ public func emission(float3 rgb, SpectralPacket nm) -> SpectralPacket {
 #undef F
     return result;
 }
-/// 四节点保存完整多重散射辐亮度；先重建传输系数，再乘完整D65谱，不经过RGB压缩。
-/// 必须除以求解使用的同一太阳源谱；直接log-log插值四个D65辐亮度会重新引入白点误差。
-public func native_spectrum(float4 values, SpectralPacket nm) -> SpectralPacket {
-    let source = spectrum_observer[472];
+/// 八节点保存完整多重散射辐亮度；先重建传输系数，再乘完整D65谱，不经过RGB压缩。
+/// 必须除以求解使用的同一太阳源谱；直接log-log插值D65辐亮度会重新引入白点误差。
+public func native_spectrum(atmosphere::Spectrum values, SpectralPacket nm) -> SpectralPacket {
+    atmosphere::Spectrum source = {spectrum_observer[472], spectrum_observer[473]};
     let scale = spectrum_observer[471].x * spectrum_observer[471].y;
     SpectralPacket result = SpectralPacket(0.);
 #define F(i)                                                                                       \
@@ -185,9 +185,9 @@ public func to_linear_bt709(SpectralPacket radiance, SpectralPacket nm, uint her
 #define F(i) power[i % 3] += 3. * packet_lane(radiance, i);
     PACKET_EACH(F)
 #undef F
-    xyz = power.x * spectrum_observer[473u + hero % 3u].xyz +
-          power.y * spectrum_observer[473u + (hero + 1u) % 3u].xyz +
-          power.z * spectrum_observer[473u + (hero + 2u) % 3u].xyz;
+    xyz = power.x * spectrum_observer[474u + hero % 3u].xyz +
+          power.y * spectrum_observer[474u + (hero + 1u) % 3u].xyz +
+          power.z * spectrum_observer[474u + (hero + 2u) % 3u].xyz;
 #else
 #define F(i) xyz += packet_lane(radiance, i) * sensor_weight(packet_lane(nm, i), i);
     PACKET_EACH(F)

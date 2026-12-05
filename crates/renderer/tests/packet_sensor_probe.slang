@@ -1,10 +1,11 @@
 import hwss;
+import atmosphere_spectrum;
 import spectrum_packet;
 #include "spectrum_config.slangh"
 [[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> film;
 struct Args {
     uint4 control;
-    float4 solar;
+    atmosphere::Spectrum solar;
 };
 [[vk::binding(5, 0)]] ConstantBuffer<Args> args;
 [shader("raygeneration")] void raygen_main() {

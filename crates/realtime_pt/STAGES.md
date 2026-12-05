@@ -32,7 +32,7 @@
 4. `sample_direct_family → evaluate_direct_response → prepare_shadow`：只展开一个灯族。局部 RGB 灯重建光谱，太阳直接读取原生谱。BSDF 只做算术，不重读表面纹理或能量表；返回六通道 `SpectralShadow`。
 5. `visible_light`：一次几何阴影后立即累计该族贡献，结束其工作状态，再处理另一族。保留顺序循环、各自 PDF/MIS 与原随机维度。
 6. `advance_surface`：两族结束后，hero lane0 决定唯一出射方向。六通道各自评估完整边缘 PDF，更新完整路径密度比例和吞吐。玻璃/水经过 `advance_dielectric`，使用非色散 IOR、六通道吸收与原 eta 轮盘补偿。
-7. 路径结束后执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不再施加全局 Bradford 适应；大气按原生四节点重建传输系数后乘完整 D65，保留完整多重散射。胶片、显示和 RR guide 继续使用 RGB；默认传输和介质状态为 PBRT 六通道。
+7. 路径结束后执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不再施加全局 Bradford 适应；大气按原生八节点重建传输系数后乘完整 D65，保留完整多重散射。两个原生 float4 组均参与完整求解；胶片、显示和 RR guide 继续使用 RGB，默认路径传输和介质状态仍为 PBRT 六通道。
 
 `HIT_MATERIAL` 只在 closest-hit 解码使用，raygen 根据实际解码值分派。RR guide 的 RGB 是去噪元数据，不参与光谱传输。
 

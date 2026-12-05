@@ -316,6 +316,9 @@ public final class ClientSession {
                 default -> 0;
             });
             camera.putInt(DLSS_QUALITY.get().sdkValue);
+            var display = ((DisplaySettings.Owner)mc.options).primept$displaySettings();
+            camera.putFloat(display.hue.get() / 100.0f);
+            camera.putFloat(display.saturation.get() / 100.0f);
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
             boolean drawn = gpu.frame(
