@@ -1,15 +1,18 @@
 // 由 path_trace.slang 引入。阶段函数的返回值限定跨阶段保留的数据。
-func path_sampler() -> sampling::CyclesPure {
+func path_sampler(uint frame) -> sampling::CyclesPure {
 #if ACCUMULATE
-    return sampling::CyclesPure(DispatchRaysIndex().xy, params.frame, 0xc6c9dc26u ^ params.seed,
+    return sampling::CyclesPure(DispatchRaysIndex().xy, frame, 0xc6c9dc26u ^ params.seed,
                                 params.sample_group);
 #else
-    return sampling::CyclesPure(DispatchRaysIndex().xy, params.frame, 0xc6c9dc26u, 256);
+    return sampling::CyclesPure(DispatchRaysIndex().xy, frame, 0xc6c9dc26u, 256);
 #endif
+}
+func path_sampler() -> sampling::CyclesPure {
+    return path_sampler(params.frame);
 }
 
 // 阶段二：只消费已解码值。PBR 至多查询一次能量表；完整状态在此函数返回前结束。
-func prepare_surface(MaterialHit hit, float3 view, float4 nm) -> PreparedSurface {
+func prepare_surface(MaterialHit hit, float3 view, SpectralPacket nm) -> PreparedSurface {
     PreparedSurface surface = {};
     surface.point = {hit.endpoint, hit.normal_or_extinction, view};
     let base = saturate(hit.color);
@@ -18,7 +21,7 @@ func prepare_surface(MaterialHit hit, float3 view, float4 nm) -> PreparedSurface
         let sss = hit.thin > 0. && hit.metalness < 1.
                       ? spectral::reflectance(
                             saturate(base * openpbr::kernel::mers_subsurface_scale(base)), nm)
-                      : float4(0);
+                      : SpectralPacket(0);
         let frame = openpbr::kernel::frame_from_normal(surface.point.normal);
         surface.bsdf =
             openpbr::hwss::prepare(EnergyLut(), color, sss, hit.roughness, hit.ior, hit.metalness,
@@ -30,22 +33,23 @@ func prepare_surface(MaterialHit hit, float3 view, float4 nm) -> PreparedSurface
 }
 
 // 阶段一：消耗距离与旧路径状态，不改变 medium。发光 MIS 必须先于下一跳更新。
-func arrive_at_surface(MaterialHit hit, inout PathState path) -> float4 {
-    path.throughput *= exp(-path.extinction * hit.distance);
+func arrive_at_surface(MaterialHit hit, inout PathState path) -> SpectralPacket {
+    path.throughput = path.throughput * exp(-path.extinction * hit.distance);
     if (hit.intensity <= 0.)
-        return 0.;
+        return SpectralPacket(0.);
     return path.throughput * spectral::emission(hit.color * hit.intensity, path.wavelengths) *
            lighting::emission_weight(hit.endpoint, hit.area, hit.quad, hit.instance,
                                      path.previous_point, path.bsdf_pdf);
 }
 
-func shade_miss(float3 direction, float distance, PathState path) -> float4 {
+func shade_miss(float3 direction, float distance, PathState path) -> SpectralPacket {
     var sky = params.air.background_spectrum(direction, params.sun, path.wavelengths);
     let chord = direction - params.sun;
     if (direction.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk)
-        sky +=
-            params.air.sun_spectrum(path.wavelengths) *
-            (path.bsdf_pdf > 0. ? lighting::power_weight(path.bsdf_pdf, lighting::sun_pdf()) : 1.);
+        sky = sky + params.air.sun_spectrum(path.wavelengths) *
+                        (path.bsdf_pdf > 0.
+                             ? lighting::power_weight(path.bsdf_pdf, lighting::sun_pdf())
+                             : 1.);
     return path.throughput * sky * exp(-path.extinction * distance);
 }
 
@@ -74,14 +78,14 @@ func sample_direct_family(uint family, PreparedSurface surface, sampling::Cycles
 }
 
 // 阶段四：只做算术展开/评估，无纹理或能量表读取；完整状态与坐标架不越过返回边界。
-func evaluate_direct_response(PreparedSurface surface, float3 wi, float density, float4 posterior,
-                              bool keep_sampling) -> float4 {
+func evaluate_direct_response(PreparedSurface surface, float3 wi, float density,
+                              SpectralPacket posterior, bool keep_sampling) -> SpectralPacket {
     let point = surface.point;
     let geometric = dot(point.endpoint.normal, point.view) < 0. ? -point.endpoint.normal
                                                                 : point.endpoint.normal;
     if (dot(point.normal, wi) * dot(geometric, wi) <= 0. ||
         (surface.bsdf.subsurface <= 0. && dot(geometric, wi) <= 0.))
-        return 0.;
+        return SpectralPacket(0.);
     let frame = openpbr::kernel::frame_from_normal(point.normal);
     let value = openpbr::hwss::evaluate(openpbr::kernel::to_local(frame, point.view),
                                         openpbr::kernel::to_local(frame, wi), surface.bsdf);
@@ -109,11 +113,11 @@ func prepare_shadow(uint family, PreparedSurface surface, PathState path,
 
 // 阶段五：顺序消费两个灯族，共用评估代码及一个 ShadowSample。路径吞吐在两族结束前保持不变。
 func shade_direct(PreparedSurface surface, PathState path, sampling::CyclesPure sampler,
-                  uint bounce, inout float4 radiance) {
+                  uint bounce, inout SpectralPacket radiance) {
     [loop] for (uint family = 0; family < 2; ++family) {
         let light =
             prepare_shadow(family, surface, path, sampler, bounce << 3, bounce + 1 < MAX_BOUNCES);
-        radiance += visible_light(light);
+        radiance = radiance + visible_light(light);
     }
 }
 
@@ -137,11 +141,11 @@ func advance_surface(PreparedSurface surface, sampling::CyclesPure sampler, uint
         !all(isfinite(scatter.value.pdf)) || !all(isfinite(outgoing)) ||
         !openpbr::kernel::geometric_event_support(geometric, point.view, outgoing, events))
         return false;
-    // HWSS平衡四种波长移位技术：posterior是完整路径密度的归一化比例，不是四lane算术平均。
+    // HWSS平衡N种波长提案：posterior是完整方向路径密度的归一化比例，不是lane算术平均。
     let density = spectral::advance_density(path.pdf_weights, scatter.value.pdf);
     if (!(density > 0.))
         return false;
-    path.throughput *= scatter.value.response / density;
+    path.throughput = path.throughput * scatter.value.response / density;
     path.bsdf_pdf = (events & openpbr::DISCRETE) == 0 ? density : 0.;
     path.previous_point = point.endpoint.position;
     ray.Origin = pt::offset_origin(point.endpoint, outgoing);
@@ -160,7 +164,7 @@ func advance_dielectric(MaterialHit hit, sampling::CyclesPure sampler, uint boun
         path.extinction = spectral::coefficient(hit.normal_or_extinction, path.wavelengths);
         path.medium_ior = hit.ior;
     }
-    path.throughput *= weight.x;
+    path.throughput = path.throughput * weight.x;
     path.bsdf_pdf = 0.;
     ray.Origin = pt::offset_origin(hit.endpoint, outgoing);
     ray.Direction = outgoing;

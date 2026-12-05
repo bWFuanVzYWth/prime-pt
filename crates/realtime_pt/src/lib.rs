@@ -1,6 +1,7 @@
 //! 逐帧独立采样的OpenPBR 路径追踪管线。
 mod air;
 mod sensor;
+mod spectral_sampling;
 pub use air::Air;
 mc_rt_surface::ray_programs!();
 
@@ -13,11 +14,20 @@ pub fn initialize_tables(dispatch: &mut laser_vulkan::RayDispatch) -> laser_vulk
         laser_engine::openpbr::energy_bytes(),
     )?;
     let texels = color::rgb_spectrum::texture_texels();
-    let observer = sensor::observer_table();
+    let mut observer = sensor::observer_table();
+    let lookup = spectral_sampling::Tables::new(&observer);
+    observer.extend(lookup.basis_xyz);
     dispatch.set_spectrum_tables(
         bytemuck::cast_slice(&observer),
         color::rgb_spectrum::TEXTURE_EXTENT,
         bytemuck::cast_slice(&texels),
+        (
+            [
+                spectral_sampling::WIDTH as u32,
+                spectral_sampling::HEIGHT as u32,
+            ],
+            bytemuck::cast_slice(&lookup.texels),
+        ),
     )
 }
 

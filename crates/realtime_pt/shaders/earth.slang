@@ -1,4 +1,5 @@
 module earth;
+import spectrum_packet;
 import math;
 import atmosphere_sampling;
 import atmosphere_parameters;
@@ -22,10 +23,10 @@ public struct Air {
     public float4 *mapping;
     public float sky_scale, horizon;
     public float4 solar_spectrum;
-    public float disk, sun_enabled, simple_sun, solar_white;
+    public float disk, sun_enabled, simple_sun, reserved;
 
     /// 直接消费大气原生光谱SkyView和太阳谱；旧回放的均匀灯光才做RGB重建。
-    public func background_spectrum(float3 dir, float3 sun, float4 nm) -> float4 {
+    public func background_spectrum(float3 dir, float3 sun, SpectralPacket nm) -> SpectralPacket {
         if (sky_scale == 0.)
             return spectral::emission(dir.y > 0. ? float3(0.12 * saturate(sun.y * 8.)) : float3(0),
                                       nm);
@@ -38,7 +39,7 @@ public struct Air {
             sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, pixels, local), nm);
     }
     /// 太阳盘保留四个原生波长，不乘RGB重建的D65。
-    public func sun_spectrum(float4 nm) -> float4 {
+    public func sun_spectrum(SpectralPacket nm) -> SpectralPacket {
         return sky_scale == 0. ? spectral::emission(float3(simple_sun), nm)
                                : spectral::native_spectrum(solar_spectrum, nm);
     }

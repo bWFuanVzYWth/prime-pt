@@ -69,6 +69,8 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
     let (model, mapping) = atmosphere::Parameters::sky_view(0.2, elevation);
     let rgb = model.solar_irradiance_rgb();
     let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
+    let source = model.solar_irradiance();
+    let transfer: [f64; 4] = std::array::from_fn(|k| f64::from(spectrum[k]) / f64::from(source[k]));
     let nodes = [450_f64, 510., 580., 650.];
     let mut xyz = [0.; 3];
     for nm in 360..=830 {
@@ -81,24 +83,17 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
             2
         };
         let t = (wavelength / nodes[i]).ln() / (nodes[i + 1] / nodes[i]).ln();
-        let power =
-            (f64::from(spectrum[i]).ln() * (1. - t) + f64::from(spectrum[i + 1]).ln() * t).exp();
+        // 独立重建传输，再乘完整D65源谱；不复用GPU重建或旧Bradford矩阵。
+        let power = (transfer[i].ln() * (1. - t) + transfer[i + 1].ln() * t).exp()
+            * f64::from(laser_engine::color::rgb_spectrum::d65_normalized(nm as f32))
+            * f64::from(atmosphere::SOLAR_D65_SCALE);
         let cmf = laser_engine::color::spectrum::cie_sample(wavelength);
         let quadrature = if nm == 360 || nm == 830 { 0.5 } else { 1. };
         for c in 0..3 {
             xyz[c] += power * cmf[c] * quadrature * f64::from(scale);
         }
     }
-    // 独立以colour-science Bradford从四节点太阳谱白点到xy=(0.3127,0.329)计算。
-    // 固定参考避免测试与生产一起漏掉观看白点；不跟随地面太阳或这个天空像素重算。
-    let bradford = [
-        [0.979708888, -0.0117430174, 0.00420864257],
-        [-0.0176137099, 1.01478690, 0.00223661068],
-        [-0.000345849963, 0.00132290685, 1.00156120],
-    ];
-    let expected = laser_engine::color::spectrum::xyz_to_linear_srgb(
-        bradford.map(|row| row.into_iter().zip(xyz).map(|(a, b)| a * b).sum()),
-    );
+    let expected = laser_engine::color::spectrum::xyz_to_linear_srgb(xyz);
     let e = mapping[12 + 159][1];
     let cp = 1. - 2. * (51. / 255_f32).powi(4);
     let dir = glam::Vec3::new(e.cos() * (1. - cp * cp).sqrt(), e.sin(), e.cos() * cp);
@@ -141,7 +136,7 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires Vulkan RT: fixed solar white point and atmospheric reddening"]
+#[ignore = "requires Vulkan RT: D65 source, common sensor white point and atmospheric reddening"]
 fn space_sun_is_neutral_and_low_sun_stays_warm() -> Result<()> {
     let atlas = mers::material_resources(bytemuck::cast_slice(&[1u32, 1, 0, 1, 1, 0]))?;
     let render_sun = |world_y: f32, elevation: f32| -> Result<[f64; 3]> {

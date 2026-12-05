@@ -1,4 +1,6 @@
 import mers_hwss;
+import spectrum_packet;
+#include "spectrum_config.slangh"
 import hwss;
 import compact_lobes;
 import compact_opaque;
@@ -45,16 +47,16 @@ static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
 #include "path_state.slang"
-func visible_light(SpectralShadow light) -> float4 {
+func visible_light(SpectralShadow light) -> SpectralPacket {
     if (!any(light.contribution > 0.))
-        return 0.;
+        return SpectralPacket(0.);
     var shadow : MaterialHit = {PathStatus.Shadow};
     RayDesc ray = {light.origin, 0., light.direction, light.limit};
     TraceRay(scene,
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 1, 0, ray, shadow);
-    return shadow.status == PathStatus.Miss ? light.contribution : float4(0.);
+    return shadow.status == PathStatus.Miss ? light.contribution : SpectralPacket(0.);
 }
 
 #include "path_stages.slang"
@@ -174,30 +176,34 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
 }
 
 #if !OPTICAL_GUIDES
-func trace_path() -> float3 {
-    let sampler = path_sampler();
+func trace_path(uint frame) -> float3 {
+    let sampler = path_sampler(frame);
 #if RR_COLOR
     var ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
 #else
     var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
 #endif
     PathState path = {};
-    path.wavelengths = spectral::wavelengths(sampler.sample_1d(0x40000001u));
-    path.throughput = path.pdf_weights = float4(0.25);
+    let wavelength_hero =
+        SPECTRAL_STRATEGY == 2
+            ? min(uint(sampler.sample_1d(0x40000002u) * SPECTRAL_CHANNELS), SPECTRAL_CHANNELS - 1u)
+            : 0u;
+    path.wavelengths = spectral::wavelengths(sampler.sample_1d(0x40000001u), wavelength_hero);
+    path.throughput = path.pdf_weights = SpectralPacket(1. / float(SPECTRAL_CHANNELS));
     let medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
     path.extinction = spectral::coefficient(medium.xyz, path.wavelengths);
     path.medium_ior = medium.w;
     let initial_ior = path.medium_ior;
-    float4 radiance = 0.;
+    SpectralPacket radiance = SpectralPacket(0.);
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         MaterialHit hit = {PathStatus.Scatter};
         hit.emission_mis = uint(path.bsdf_pdf > 0.);
         trace_material(ray, hit);
         if (hit.status == PathStatus.Miss) {
-            radiance += shade_miss(ray.Direction, hit.distance, path);
+            radiance = radiance + shade_miss(ray.Direction, hit.distance, path);
             break;
         }
-        radiance += arrive_at_surface(hit, path);
+        radiance = radiance + arrive_at_surface(hit, path);
         if (hit.status == PathStatus.Dielectric) {
             advance_dielectric(hit, sampler, bounce, path, ray);
         } else {
@@ -216,13 +222,14 @@ func trace_path() -> float3 {
 #endif
         if (bounce + 1 >= start) {
             let eta = path.medium_ior / initial_ior;
-            let survival = pt::rouletteProbability(4. * path.throughput * (eta * eta));
+            let survival = sqrt(
+                saturate(float(SPECTRAL_CHANNELS) * packet_peak(path.throughput) * (eta * eta)));
             if (sampler.sample_1d((bounce << 3) | ROULETTE) >= survival)
                 break;
-            path.throughput /= survival;
+            path.throughput = path.throughput / survival;
         }
     }
-    return spectral::to_linear_bt709(radiance, path.wavelengths, params.air.solar_white != 0.);
+    return spectral::to_linear_bt709(radiance, path.wavelengths, wavelength_hero);
 }
 #endif
 
@@ -280,7 +287,15 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 #else
     [shader("raygeneration")] func raygen_main() {
     let pixel = DispatchRaysIndex().xy;
-    let radiance = trace_path();
+#if SPECTRAL_SAMPLES_PER_DISPATCH == 1
+    let radiance = trace_path(params.frame);
+#else
+    // 高spp参考批量执行，减少每样本CPU提交；每条路径仍有独立序列索引和64跳保护。
+    float3 radiance = 0.;
+    [loop] for (uint sample = 0; sample < SPECTRAL_SAMPLES_PER_DISPATCH; ++sample) radiance +=
+        trace_path(params.frame * SPECTRAL_SAMPLES_PER_DISPATCH + sample);
+    radiance /= float(SPECTRAL_SAMPLES_PER_DISPATCH);
+#endif
     let target = uint2(pixel.x, DispatchRaysDimensions().y - 1 - pixel.y);
     let linear = radiance;
 #if RR_COLOR

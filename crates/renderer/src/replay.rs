@@ -114,6 +114,7 @@ pub fn replay_with_presets(
         ticks,
         false,
         false,
+        None,
     )?;
     dispatch.submit(uniforms.bytes())?;
     let path = output.join(match mode {
@@ -155,6 +156,7 @@ pub(super) fn prepare(
     ticks: [u32; 2],
     accumulate: bool,
     rr: bool,
+    custom_raygen: Option<&[u8]>,
 ) -> Result<(RayDispatch, super::Uniforms)> {
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
@@ -185,7 +187,7 @@ pub(super) fn prepare(
         mode.uniform_bytes(),
         mode.output(rr),
         requested,
-        mode.program(RayFeatures::default()).0.debug_info,
+        custom_raygen.is_none() && mode.program(RayFeatures::default()).0.debug_info,
         |enabled| {
             eprintln!(
                 "Ray tracing features: OMM={}, SER={}",
@@ -206,6 +208,11 @@ pub(super) fn prepare(
                     accumulate,
                 );
             }
+            let program = laser_engine::vulkan::RayProgram {
+                raygen: custom_raygen.unwrap_or(program.raygen),
+                debug_info: custom_raygen.is_none() && program.debug_info,
+                ..program
+            };
             (
                 program
                     .with_hit_constants(&constants)

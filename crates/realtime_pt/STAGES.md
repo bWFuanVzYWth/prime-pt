@@ -1,44 +1,44 @@
 # 路径着色阶段与状态契约
 
 入口 `shaders/path_trace.slang`，阶段 `path_stages.slang`，状态 `path_state.slang`。
-四波长 BSDF 核在引擎 `openpbr/shaders/mers_hwss.slang`；重建、大气采样和传感器积分在 `hwss.slang`。
+编译期波长包 BSDF 核在引擎 `openpbr/shaders/mers_hwss.slang`；重建、大气采样和传感器积分在 `hwss.slang`。
 
 ## 数据表示
 
-以下是源码标量布局，不是物理寄存器或 RT continuation stack 大小。嵌套结构不能重复相加。
+以下按默认N=6列出源码标量布局，不是物理寄存器或 RT continuation stack 大小。嵌套结构不能重复相加。
 
 | 类型 | 数据量 | 生命周期 |
 |---|---:|---|
 | `MaterialHit` | 24 words / 96 B | 一次材质追踪的查询输入/命中输出；RGB 只是源资产表示 |
-| `PathState` | 21 words / 84 B | 波长、消光、吞吐、完整路径密度比例与前一跳 MIS |
+| `PathState` | 29 words / 116 B | 波长、消光、吞吐、完整路径密度比例与前一跳 MIS |
 | `ShadingPoint` | 13 words / 52 B | 几何误差界、法线、入射方向 |
-| `openpbr::hwss::State` | 17 words / 68 B | 两份四通道反射率、材质标量及共享能量 |
-| `PreparedSurface` | 30 words / 120 B | 包含 point 与 BSDF，跨两次阴影查询 |
+| `openpbr::hwss::State` | 21 words / 84 B | 两份六通道反射率、材质标量及共享能量 |
+| `PreparedSurface` | 34 words / 136 B | 包含 point 与 BSDF，跨两次阴影查询 |
 | `DirectLightWork` | 14 words / 56 B | 一个灯族的选点与评估 |
-| `SpectralShadow` | 11 words / 44 B | 一个灯族的几何阴影和四通道贡献 |
-| `hwss::Evaluation` | 9 words / 36 B | 四通道响应、边缘密度与事件 |
-| `hwss::Sample` | 12 words / 48 B | 一次散射阶段的方向与评估 |
-| `hwss::Weights` | 24 words / 96 B | 一次评估/选样内重建，不跨阴影查询 |
+| `SpectralShadow` | 13 words / 52 B | 一个灯族的几何阴影和六通道贡献 |
+| `hwss::Evaluation` | 13 words / 52 B | 六通道响应、边缘密度与事件 |
+| `hwss::Sample` | 16 words / 64 B | 一次散射阶段的方向与评估 |
+| `hwss::Weights` | 36 words / 144 B | 一次评估/选样内重建，不跨阴影查询 |
 | `emitter::HitTriangle` | 9 words / 36 B | 命中解码时复用位置、法线和面积 PDF |
 
-采样器、四通道累计、bounce、初始 IOR 和 ray 没有计入上述类型。
+采样器、六通道累计、bounce、初始 IOR 和 ray 没有计入上述类型。
 函数可能内联，活跃数据和 spill 应以实际生成代码/捕获为准。
 
 ## 顺序与所有权
 
 1. `trace_material → closest_hit_main → decode_hit`：三角形属性读取一次，复用于命中点、法线和发光面积 PDF。closest-hit 不接收波长、吞吐、介质或辐射累计；`emission_mis` 是输入，命中后返回距离和材质。
-2. `arrive_at_surface`：按实际距离施加四通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
-3. `prepare_surface`：RGB 底色重建为四通道反射率。薄层 SSS 先由原 MERS 映射得到 RGB 反射率，再独立重建光谱；不能交换非线性重建与 SSS 缩放。Lambert 不读能量表；PBR 至多读一次，纯金属与匹配 IOR 零次。能量数据由四通道共用。
-4. `sample_direct_family → evaluate_direct_response → prepare_shadow`：只展开一个灯族。局部 RGB 灯重建光谱，太阳直接读取原生谱。BSDF 只做算术，不重读表面纹理或能量表；返回四通道 `SpectralShadow`。
+2. `arrive_at_surface`：按实际距离施加六通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
+3. `prepare_surface`：RGB 底色重建为六通道反射率。薄层 SSS 先由原 MERS 映射得到 RGB 反射率，再独立重建光谱；不能交换非线性重建与 SSS 缩放。Lambert 不读能量表；PBR 至多读一次，纯金属与匹配 IOR 零次。能量数据由六通道共用。
+4. `sample_direct_family → evaluate_direct_response → prepare_shadow`：只展开一个灯族。局部 RGB 灯重建光谱，太阳直接读取原生谱。BSDF 只做算术，不重读表面纹理或能量表；返回六通道 `SpectralShadow`。
 5. `visible_light`：一次几何阴影后立即累计该族贡献，结束其工作状态，再处理另一族。保留顺序循环、各自 PDF/MIS 与原随机维度。
-6. `advance_surface`：两族结束后，hero lane0 决定唯一出射方向。四通道各自评估完整边缘 PDF，更新完整路径密度比例和吞吐。玻璃/水经过 `advance_dielectric`，使用非色散 IOR、四通道吸收与原 eta 轮盘补偿。
-7. 路径结束后执行 CIE XYZ 积分；Earth 经固定太空太阳白点 Bradford 适应后转换线性 BT.709，旧 simple 场景保留 D65。胶片、显示和 RR guide 继续使用 RGB；传输和介质状态始终为四通道。
+6. `advance_surface`：两族结束后，hero lane0 决定唯一出射方向。六通道各自评估完整边缘 PDF，更新完整路径密度比例和吞吐。玻璃/水经过 `advance_dielectric`，使用非色散 IOR、六通道吸收与原 eta 轮盘补偿。
+7. 路径结束后执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不再施加全局 Bradford 适应；大气按原生四节点重建传输系数后乘完整 D65，保留完整多重散射。胶片、显示和 RR guide 继续使用 RGB；默认传输和介质状态为 PBRT 六通道。
 
 `HIT_MATERIAL` 只在 closest-hit 解码使用，raygen 根据实际解码值分派。RR guide 的 RGB 是去噪元数据，不参与光谱传输。
 
 ## 采样与数值契约
 
-PBRT 可见波长分布覆盖 360..830 nm，四通道在 CDF 空间以 1/4 循环移位，整条路径保持不变。
+PBRT 可见波长分布覆盖 360..830 nm，六通道在 CDF 空间以 1/4 循环移位，整条路径保持不变。
 纳米间距不均匀；传感器将原来的 470 常数替换为各通道的 1/p(λ)。
 `pdf_weights` 初始均为 1/4，之后保存四种移位技术的完整路径密度之比。
 这里是方向路径密度；波长 PDF 仅在最终传感器补偿，不增加常驻状态或改变轮盘赌缩放。

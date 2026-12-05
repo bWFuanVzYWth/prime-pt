@@ -85,7 +85,7 @@ impl Length {
 impl OffscreenPt {
     /// 创建生产 Realtime PT 的 HDR 输出和静态场景。
     pub fn new(capture: ReplayScene, atlas: &mers::Atlas, validate: bool) -> Result<Self> {
-        Self::create(capture, atlas, validate, false)
+        Self::create(capture, atlas, validate, false, None)
     }
 
     /// 创建使用 DLSS RR 性能档的离屏 PT 会话。
@@ -96,10 +96,26 @@ impl OffscreenPt {
         atlas: &mers::Atlas,
         validate: bool,
     ) -> Result<Self> {
-        Self::create(capture, atlas, validate, true)
+        Self::create(capture, atlas, validate, true, None)
     }
 
-    fn create(capture: ReplayScene, atlas: &mers::Atlas, validate: bool, rr: bool) -> Result<Self> {
+    /// 离屏比较使用调用方独占的 raygen 字节码；只借用至管线创建结束，不改变材质 payload。
+    pub fn with_raygen(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+        raygen: &[u8],
+    ) -> Result<Self> {
+        Self::create(capture, atlas, validate, false, Some(raygen))
+    }
+
+    fn create(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+        rr: bool,
+        raygen: Option<&[u8]>,
+    ) -> Result<Self> {
         let size = capture.extent;
         if size.contains(&0) {
             return Err("empty render extent".into());
@@ -117,6 +133,7 @@ impl OffscreenPt {
             [0; 2],
             true,
             rr,
+            raygen,
         )?
         else {
             unreachable!()

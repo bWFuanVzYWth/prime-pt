@@ -21,10 +21,10 @@ struct MaterialHit {
     uint emission_mis;
 };
 
-// 21 个标量 / 84 B：固定波长包、四通道介质/吞吐、整条路径密度比例及前一跳MIS。
+// 4N+5 个标量（N=4时84 B）：固定波长包、介质/吞吐、整条路径密度比例及前一跳MIS。
 // pdf_weights之和为1；closest-hit不接收这些数据。
 struct PathState {
-    float4 wavelengths, extinction, throughput, pdf_weights;
+    SpectralPacket wavelengths, extinction, throughput, pdf_weights;
     float3 previous_point;
     float medium_ior;
     float bsdf_pdf;
@@ -36,17 +36,17 @@ struct ShadingPoint {
     float3 normal, view;
 };
 
-// 30 个标量 / 120 B：跨阴影查询的表面状态，无资源指针，无完整 OpaqueState。
+// 2N+22 个标量（N=4时120 B）：跨阴影查询的表面状态，无资源指针，无完整 OpaqueState。
 // bsdf.ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
 struct PreparedSurface {
     ShadingPoint point;
     openpbr::hwss::State bsdf;
 };
 
-// 11个标量/44 B，一个灯族的四波长贡献；几何阴影只查询一次。
+// N+7个标量（N=4时44 B），一个灯族的逐波长贡献；几何阴影只查询一次。
 struct SpectralShadow {
     float3 origin, direction;
-    float4 contribution;
+    SpectralPacket contribution;
     float limit;
 };
 

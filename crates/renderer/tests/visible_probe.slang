@@ -1,5 +1,7 @@
 import hwss;
 import visible_wavelengths;
+import spectrum_packet;
+#include "spectrum_config.slangh"
 [[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> film;
 struct Args {
     uint4 control;
@@ -12,15 +14,21 @@ struct Args {
     let index = pixel.y * size.x + pixel.x;
     let nm =
         spectral::wavelengths((float(index) + asfloat(args.control.y)) / float(size.x * size.y));
-    if (args.control.x == 0)
-        film[pixel] = nm;
-    else if (args.control.x == 1)
-        film[pixel] = color::spectrum::visible_wavelengths_pdf(nm);
-    else {
-        let power = args.control.x == 2   ? float4(1.)
+    if (args.control.x <= 1) {
+        float3 result;
+        for (uint k = 0; k < 3; ++k) {
+            let wavelength = packet_lane(nm, args.control.z + k);
+            result[k] = args.control.x == 0 ? wavelength
+                                            : color::spectrum::visible_wavelength_pdf(wavelength);
+        }
+        // 不传 -D，连同默认通道数一起验证，避免测试悄悄固定成旧四通道。
+        film[pixel] = float4(result, float(SPECTRAL_CHANNELS));
+    } else {
+        let power = args.control.x == 2   ? SpectralPacket(1.)
                     : args.control.x == 3 ? spectral::emission(float3(1.), nm)
+                    : args.control.x == 5 ? spectral::emission(float3(0.01), nm)
                                           : spectral::native_spectrum(args.solar, nm);
-        film[pixel] = float4(spectral::to_linear_bt709(0.25 * power, nm, args.control.x == 4), 1.);
+        film[pixel] = float4(spectral::to_linear_bt709(power / float(SPECTRAL_CHANNELS), nm), 1.);
     }
 } struct Hit {
     float unused;

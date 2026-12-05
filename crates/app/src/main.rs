@@ -12,6 +12,7 @@ use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section
 #[derive(Parser)]
 #[command(about = "Render exported Minecraft terrain with Realtime PT")]
 #[command(group(clap::ArgGroup::new("temporal").args(["rr","reproject"])))]
+#[command(group(clap::ArgGroup::new("batch").args(["batch_spp","batch_ms"])))]
 struct Args {
     /// Export directory containing scene.bin, catalog.bin and section meshes
     cache: PathBuf,
@@ -69,6 +70,20 @@ struct Args {
     sample_group: u32,
     #[arg(long, default_value_t = 0)]
     seed: u32,
+    /// Offline-only compiled spectral raygen; uses the same scene, hit shaders and descriptors.
+    #[arg(long, conflicts_with_all=["rr", "reproject"])]
+    spectral_raygen: Option<PathBuf>,
+    /// Reuse scene and pipeline for a Cartesian product of exact spp counts and seeds.
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["rr", "reproject", "frames", "batch_ms"])]
+    batch_spp: Vec<std::num::NonZeroU32>,
+    /// Equal wall-clock accumulation budgets, excluding warmup and readback.
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["batch_spp", "rr", "reproject", "frames"])]
+    batch_ms: Vec<std::num::NonZeroU64>,
+    #[arg(long, value_delimiter = ',', requires = "batch")]
+    batch_seeds: Vec<u32>,
+    /// Untimed steady-load warmup before each batch; does not contribute to exported images.
+    #[arg(long, default_value_t = 0, requires = "batch")]
+    batch_warmup: u32,
     #[arg(long,default_value_t=SequenceOptions::default().roulette_start,value_parser=clap::value_parser!(u32).range(1..=64))]
     roulette_start: u32,
     /// Start primary rays in water for a submerged camera
@@ -190,7 +205,10 @@ fn main() -> Result<()> {
         atlas: export.rgba,
         regions,
     };
-    let mut session = if args.rr {
+    let mut session = if let Some(path) = &args.spectral_raygen {
+        let code = fs::read(path)?;
+        OffscreenPt::with_raygen(scene, &atlas, args.validate, &code)?
+    } else if args.rr {
         unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
     } else {
         OffscreenPt::new(scene, &atlas, args.validate)?
@@ -203,6 +221,43 @@ fn main() -> Result<()> {
         seed: args.seed,
         roulette_start: args.roulette_start,
     };
+    if !args.batch_spp.is_empty() || !args.batch_ms.is_empty() {
+        if let Some(frames) = std::num::NonZeroU32::new(args.batch_warmup) {
+            session.render_frames(options, frames)?;
+        }
+        for ms in &args.batch_ms {
+            for &seed in &args.batch_seeds {
+                let stats = session.render(
+                    SequenceOptions { seed, ..options },
+                    Duration::from_millis(ms.get()),
+                )?;
+                fs::create_dir_all(&args.output)?;
+                let output = args.output.join(format!("ms{ms}-{seed}.exr"));
+                session.save(&output)?;
+                println!(
+                    "budget_result,{seed},{ms},{},{:.6},{}",
+                    stats.samples,
+                    stats.elapsed.as_secs_f64() * 1000.,
+                    output.display()
+                );
+            }
+        }
+        fs::create_dir_all(&args.output)?;
+        for frames in args.batch_spp {
+            for &seed in &args.batch_seeds {
+                let stats = session.render_frames(SequenceOptions { seed, ..options }, frames)?;
+                let output = args.output.join(format!("{frames}-{seed}.exr"));
+                session.save(&output)?;
+                println!(
+                    "batch_result,{seed},{frames},{:.6},{}",
+                    stats.elapsed.as_secs_f64() * 1000.,
+                    output.display()
+                );
+            }
+        }
+        session.close()?;
+        return Ok(());
+    }
     let stats = match args.frames {
         Some(frames) => session.render_frames(options, frames)?,
         None => session.render(options, Duration::from_millis(args.ms))?,

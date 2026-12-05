@@ -14,7 +14,7 @@ pub struct Air {
     disk: f32,
     sun_enabled: f32,
     simple_sun: f32,
-    solar_white: f32,
+    reserved: f32,
 }
 
 impl Air {
@@ -57,7 +57,6 @@ impl Air {
             parameters,
             mapping,
             horizon,
-            solar_white: 1.,
             ..Self::default()
         };
         // 只沿用旧场景的曝光标定标量；下方太阳与天空谱不由此RGB重建。
