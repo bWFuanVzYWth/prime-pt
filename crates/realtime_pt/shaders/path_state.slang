@@ -4,11 +4,14 @@ enum PathStatus {
     Scatter,
     Dielectric,
     Guide,
-    Miss
+    Miss,
+    SolarShadow,
+    EmitterShadow
 };
 
 // 24 个 32-bit 标量 / 96 B：仅在 trace_material 边界传递。
-// emission_mis 为查询输入，distance 与其他字段为命中输出；miss 仅返回 status/distance。
+// emission_mis 为查询输入。环境查询复用几何槽位传入波长采样键/PDF，miss 返回光谱；
+// closest-hit 覆写真实几何。Guide 与普通阴影 miss 仍只返回 status/distance。
 struct MaterialHit {
     PathStatus status;
     pt::SurfacePoint endpoint;
@@ -21,10 +24,18 @@ struct MaterialHit {
     uint emission_mis;
 };
 
-// 4N+5 个标量（N=6时116 B）：固定波长包、介质/吞吐、整条路径密度比例及前一跳MIS。
+// 波长固定于整条路径。miss 只需采样键；不能让 N 个波长扩大命中 payload。
+struct WavelengthSample {
+    float u;
+    uint hero;
+};
+
+// 3N+11 个标量（N=6时116 B）：消光保留16 B系数，按需展开，不跨查询保存六通道结果。
 // pdf_weights之和为1；closest-hit不接收这些数据。
 struct PathState {
-    SpectralPacket wavelengths, extinction, throughput, pdf_weights;
+    SpectralPacket wavelengths, throughput, pdf_weights;
+    spectral::CoefficientSpectrum extinction;
+    WavelengthSample wavelength_sample;
     float3 previous_point;
     float medium_ior;
     float bsdf_pdf;
@@ -50,7 +61,7 @@ struct SpectralShadow {
     float limit;
 };
 
-// 14 个标量 / 56 B：仅在一个灯族的构造/评估阶段使用；RGB灯色在此边界重建光谱。
+// 14 个标量 / 56 B：仅在一个灯族的构造/评估阶段使用；RGB灯色保留到可见性 miss。
 struct DirectLightWork {
     lighting::ShadowSample light;
     float3 wi;

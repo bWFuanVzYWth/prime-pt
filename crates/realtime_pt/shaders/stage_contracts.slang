@@ -2,10 +2,9 @@
 static const uint STAGE_FINISH = 0, STAGE_LOCAL = 1, STAGE_EMISSION_MIS = 2;
 static const uint STAGE_OPAQUE = 3, STAGE_LAMBERT = 4, STAGE_DIELECTRIC = 5, STAGE_SOURCE = 6;
 struct FinishCall {
-    SpectralPacket nm, radiance, throughput, extinction;
-    float3 direction;
-    float distance, pdf;
-    uint missed, hero;
+    SpectralPacket nm, radiance;
+    float sample_u;
+    uint hero;
     float3 rgb;
 };
 struct LocalCall {
@@ -46,7 +45,7 @@ struct DielectricCall {
     float weight;
     uint transmitted;
 };
-// kind: 0 RGB 发光/D65，1 原生太阳，2 消光系数。资源只在该阶段读取。
+// kind: 0 RGB 发光/D65，2 消光系数；原生太阳只在 miss 中求值。
 struct SourceCall {
     SpectralPacket nm;
     float3 rgb;

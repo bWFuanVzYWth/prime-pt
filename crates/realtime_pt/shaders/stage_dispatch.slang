@@ -14,7 +14,8 @@ func stage_source(float3 rgb, SpectralPacket nm, uint kind) -> SpectralPacket {
     return data.value;
 }
 func stage_arrival(MaterialHit hit, inout PathState path) -> SpectralPacket {
-    path.throughput = path.throughput * exp(-path.extinction * hit.distance);
+    path.throughput =
+        path.throughput * spectral::transmittance(path.extinction, path.wavelengths, hit.distance);
     if (hit.intensity <= 0.)
         return SpectralPacket(0.);
     float weight = 1.;
@@ -48,9 +49,7 @@ func stage_dielectric(MaterialHit hit, sampling::CyclesPure rng, uint bounce, in
 #endif
 
     if (data.transmitted != 0) {
-        path.extinction = any(hit.normal_or_extinction > 0.)
-                              ? stage_source(hit.normal_or_extinction, path.wavelengths, 2)
-                              : SpectralPacket(0.);
+        path.extinction = spectral::unbounded_coefficients(hit.normal_or_extinction);
         path.medium_ior = hit.ior;
     }
     path.throughput = path.throughput * data.weight;
@@ -108,12 +107,14 @@ func stage_surface(MaterialHit hit, sampling::CyclesPure rng, uint bounce, inout
     SpectralShadow lamp = {
         local.work.light.origin, local.work.light.direction,
         path.throughput * vertex.lamp *
-            exp(-path.extinction * (local.work.light.limit * length(local.work.light.direction))),
+            spectral::transmittance(path.extinction, path.wavelengths,
+                                    local.work.light.limit * length(local.work.light.direction)),
         local.work.light.limit};
-    SpectralShadow solar = {sun.light.origin, sun.light.direction,
-                            path.throughput * vertex.sun *
-                                exp(-path.extinction * lighting::FAR_DISTANCE),
-                            sun.light.limit};
+    SpectralShadow solar = {
+        sun.light.origin, sun.light.direction,
+        path.throughput * vertex.sun *
+            spectral::transmittance(path.extinction, path.wavelengths, lighting::FAR_DISTANCE),
+        sun.light.limit};
     let lamp_rgb = local.work.light.contribution;
     let continuing = vertex.continuing != 0;
     if (continuing) {
@@ -126,11 +127,7 @@ func stage_surface(MaterialHit hit, sampling::CyclesPure rng, uint bounce, inout
         ray.TMin = 0.;
     }
     // 光源谱只在可见且有非零贡献时展开；不让展开 BSDF 或其提案跨光追调用。
-    let lamp_response = visible_light(lamp);
-    if (any(lamp_response > 0.))
-        radiance = radiance + lamp_response * stage_source(lamp_rgb, path.wavelengths, 0);
-    let sun_response = visible_light(solar);
-    if (any(sun_response > 0.))
-        radiance = radiance + sun_response * stage_source(float3(0.), path.wavelengths, 1);
+    radiance = radiance + visible_emitter(lamp, path.wavelength_sample, lamp_rgb);
+    radiance = radiance + visible_light(solar, path.wavelength_sample, true);
     return continuing;
 }

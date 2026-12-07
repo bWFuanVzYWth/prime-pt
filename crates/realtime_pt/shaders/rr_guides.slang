@@ -301,9 +301,8 @@ func optical_path(GuideBoundary first, float initial_ior, bool force_reflection,
     trace_material(ray, first);
     let pixel = DispatchRaysIndex().xy;
     if (params.view_fog_enabled != 0)
-        atmosphere::store_view_depth(
-            params.view_fog, pixel.y * DispatchRaysDimensions().x + pixel.x,
-            atmosphere::ViewDepth(first.distance, first.status == PathStatus.Miss));
+        store_fog_depth(params.view_fog, pixel.y * DispatchRaysDimensions().x + pixel.x,
+                        FogDepth(first.distance, first.status == PathStatus.Miss));
     let incident = params.camera.origin.w != 0. ? 1.333 : 1.;
     let front = rr_primary(first, ray, incident);
     rr_store(pixel, front);

@@ -112,6 +112,74 @@ const WALL: u32 = 0;
 const GLASS: u32 = 1;
 const MIRROR: u32 = 2;
 
+#[test]
+#[ignore = "requires Vulkan RT and PRIME_PT_REFERENCE_RAYGEN frozen before environment relocation"]
+fn environment_relocation_matches_frozen_integrator() -> Result<()> {
+    let reference = std::fs::read(
+        std::env::var_os("PRIME_PT_REFERENCE_RAYGEN").ok_or("missing PRIME_PT_REFERENCE_RAYGEN")?,
+    )?;
+    let atlas = material_fixture()?;
+    let extent = [48, 32];
+    for (name, planes, water) in [
+        ("sky", vec![], false),
+        ("diffuse", vec![(4., false, WALL)], false),
+        (
+            "glass",
+            vec![(2., false, GLASS), (2.2, true, GLASS), (4., false, WALL)],
+            false,
+        ),
+        ("mirror", vec![(2., false, MIRROR)], false),
+        ("water", vec![], true),
+    ] {
+        let render = |old| -> Result<Vec<f32>> {
+            let mut camera = audit_camera(extent, [0.; 2], 0., 0.62);
+            camera[0][3] = f32::from(water);
+            let mut scene = fixture(&planes, camera, extent);
+            scene.world_y = Some(63.);
+            scene.sun = [
+                0.,
+                std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+            ];
+            let mut pt = if old {
+                OffscreenPt::with_raygen(scene, &atlas, true, &reference)?
+            } else {
+                OffscreenPt::new(scene, &atlas, true)?
+            };
+            pt.set_view_fog(false);
+            pt.render_frames(Default::default(), 32.try_into()?)?;
+            let bytes = pt.read_hdr()?;
+            pt.close()?;
+            Ok(bytes
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .flat_map(|p| {
+                    p[..12]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes(*c))
+                })
+                .collect())
+        };
+        // 旧 raygen 只消费 miss 的 status/distance；新 miss 的额外光谱结果被忽略。
+        let old = render(true)?;
+        let new = render(false)?;
+        let mut squared = 0.;
+        let mut energy = 0.;
+        for (a, b) in old.iter().zip(&new) {
+            assert!(a.is_finite() && b.is_finite(), "{name}: nonfinite result");
+            squared += (f64::from(*a) - f64::from(*b)).powi(2);
+            energy += f64::from(*a).powi(2);
+        }
+        let relative = (squared / energy.max(1e-30)).sqrt();
+        eprintln!("environment relocation {name}: relative_rmse={relative:.8}");
+        assert!(relative < 0.001, "{name}: relative RMSE {relative}");
+    }
+    Ok(())
+}
+
 fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> ReplayScene {
     let mut positions = Vec::new();
     let mut attributes = vec![planes.len() as u32];

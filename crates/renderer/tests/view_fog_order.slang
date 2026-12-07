@@ -1,4 +1,5 @@
-import atmosphere_view_fog;
+import view_fog_packet;
+import spectrum_packet;
 struct Probe {
     float4 prefix[20];
     float2 jitter;
@@ -8,7 +9,7 @@ struct Probe {
 [[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> output;
 [shader("raygeneration")] func raygen_main() {
     let pixel = DispatchRaysIndex().xy;
-    let fog =
-        atmosphere::load_view_fog(probe.records, pixel.y * DispatchRaysDimensions().x + pixel.x);
-    output[pixel] = float4(float(fog.sky), fog.tau.low.x, fog.light.low.x, 1.);
+    let fog = load_fog_packet(probe.records, pixel.y * DispatchRaysDimensions().x + pixel.x);
+    // 近场接收面有消光；水下必须发布恒等输运。
+    output[pixel] = float4(any(fog.transmission < 1.) ? 1. : 0., 0., 0., 1.);
 }

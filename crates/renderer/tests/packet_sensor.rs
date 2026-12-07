@@ -62,7 +62,7 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
                 RayOutput::Hdr(None),
             )?;
             realtime_pt::initialize_tables(&mut dispatch)?;
-            for mode in 2..=7 {
+            for mode in 2..=8 {
                 let mut args = bytemuck::cast_slice(&[mode, 0_u32, 0, 0]).to_vec();
                 args.extend(bytemuck::cast_slice(
                     &std::array::from_fn::<[f32; 4], 2, _>(|g| {
@@ -73,6 +73,16 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
                 ));
                 dispatch.submit(&args)?;
                 let data = dispatch.read_hdr()?;
+                if mode == 8 {
+                    for pixel in data.as_chunks::<16>().0 {
+                        let error = f32::from_le_bytes(pixel[..4].try_into().unwrap());
+                        assert!(
+                            error.is_finite() && error < 1e-5,
+                            "strategy={strategy} channels={channels}: sampled PDF {error}"
+                        );
+                    }
+                    continue;
+                }
                 let actual: [f64; 3] = std::array::from_fn(|c| {
                     data.as_chunks::<16>()
                         .0

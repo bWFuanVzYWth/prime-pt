@@ -1,6 +1,8 @@
 import atmosphere_volume;
 import atmosphere_parameters;
 import atmosphere_sampling;
+import atmosphere_view_fog;
+import atmosphere_spectrum;
 
 [[vk::binding(25, 0)]] ConstantBuffer<atmosphere::Params> fog_parameters[2];
 [[vk::binding(26, 0)]] StructuredBuffer<float4> fog_medium[2];
@@ -12,15 +14,25 @@ import atmosphere_sampling;
 
 // 视线段限于近场 1024 m；主天空已包含远场完整散射，未加载场景的远端不再发射遮挡查询。
 static const float VIEW_FOG_RANGE_KM = 1.024;
-[shader("raygeneration")] func raygen_main() {
-    if (params.view_fog_enabled == 0)
-        return;
-    let pixel = DispatchRaysIndex().xy;
-    let index = pixel.y * DispatchRaysDimensions().x + pixel.x;
+// 八波段物理解只在 Fog 内存活。发布时投影到与 PT 完全相同的波长样本。
+func publish_view_transport(uint index, atmosphere::ViewFog transport) {
+    FogPacket result = {SpectralPacket(1.), SpectralPacket(0.)};
+#if SPECTRAL_SAMPLES_PER_DISPATCH == 1
+    if (any(transport.tau.low > 0.) || any(transport.tau.high > 0.) ||
+        any(transport.light.low > 0.) || any(transport.light.high > 0.)) {
+        let sample = wavelength_sample(path_sampler());
+        let nm = spectral::wavelengths(sample.u, sample.hero);
+        spectral::project_atmosphere_transport(transport.light, transport.tau, nm,
+                                               result.transmission, result.light);
+        result.light = result.light * ((transport.sky ? -1. : 1.) / float(SPECTRAL_CHANNELS));
+    }
+#endif
+    store_fog_packet(params.view_fog, index, result);
+}
+func evaluate_view_transport(uint2 pixel, uint index) -> atmosphere::ViewFog {
     atmosphere::ViewFog result = {};
     if (params.air.sky_scale == 0. || params.camera.origin.w != 0.) {
-        atmosphere::store_view_fog(params.view_fog, index, result);
-        return;
+        return result;
     }
     let sampler = path_sampler();
 #if RR_COLOR
@@ -29,11 +41,11 @@ static const float VIEW_FOG_RANGE_KM = 1.024;
     let ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
 #endif
 #if RR_COLOR
-    let depth = atmosphere::load_view_depth(params.view_fog, index);
+    let depth = load_fog_depth(params.view_fog, index);
 #else
     var hit : MaterialHit = {};
     trace_material(ray, hit);
-    let depth = atmosphere::ViewDepth(hit.distance, hit.status == PathStatus.Miss);
+    let depth = FogDepth(hit.distance, hit.status == PathStatus.Miss);
 #endif
     let sky = depth.sky;
     let p = fog_parameters[0];
@@ -41,8 +53,7 @@ static const float VIEW_FOG_RANGE_KM = 1.024;
         atmosphere::view_interval(p, ray.Direction, min(VIEW_FOG_RANGE_KM, depth.distance * 0.001));
     result.sky = sky;
     if (interval.end <= interval.entry) {
-        atmosphere::store_view_fog(params.view_fog, index, result);
-        return;
+        return result;
     }
     let u = clamp(sampler.sample_1d(0x40000003u), 1e-6, 1. - 1e-6);
     let distance = lerp(interval.entry, interval.end, u);
@@ -63,8 +74,7 @@ static const float VIEW_FOG_RANGE_KM = 1.024;
     }
     // 未遮挡天空无需再次读取光学深度或源项，原有 SkyView 已含完整路径积分。
     if (sky && visibility == 1.) {
-        atmosphere::store_view_fog(params.view_fog, index, result);
-        return;
+        return result;
     }
     [unroll] for (uint group = 0; group < 2; ++group) {
         atmosphere::VolumeField field = {
@@ -80,5 +90,14 @@ static const float VIEW_FOG_RANGE_KM = 1.024;
             result.tau.high = transport.tau;
         }
     }
-    atmosphere::store_view_fog(params.view_fog, index, result);
+    return result;
+}
+[shader("raygeneration")] func raygen_main() {
+    if (params.view_fog_enabled == 0)
+        return;
+    let pixel = DispatchRaysIndex().xy;
+    let index = pixel.y * DispatchRaysDimensions().x + pixel.x;
+    // 合并所有提前返回之后只投影一次，避免内联器按出口复制整份光谱插值。
+    let transport = evaluate_view_transport(pixel, index);
+    publish_view_transport(index, transport);
 }

@@ -129,12 +129,39 @@ public func reflectance(float3 rgb, SpectralPacket nm) -> SpectralPacket {
 #undef F
     return result;
 }
+/// 与波长无关的消光/无界系数表示，16 B FP32；不乘照明体，不保存查表资源。
+public struct CoefficientSpectrum {
+    public float3 polynomial;
+    public float scale;
+};
+/// 查表一次后只保留三项多项式与尺度；黑色保持精确零，不能以 epsilon 代替。
+public func unbounded_coefficients(float3 rgb) -> CoefficientSpectrum {
+    if (!any(rgb > 0.))
+        return {float3(0.), 0.};
+    let scale = 2. * max(1e-4, max(rgb.x, max(rgb.y, rgb.z)));
+    return {color::spectrum::reflectance_coefficients(Lut(), saturate(rgb / scale)), scale};
+}
+/// 按需展开无界系数，逐 lane 算术与原 coefficient 相同。
+public func evaluate_coefficient(CoefficientSpectrum value, SpectralPacket nm) -> SpectralPacket {
+    SpectralPacket result = SpectralPacket(0.);
+#define F(i)                                                                                       \
+    packet_set(result, i,                                                                          \
+               color::spectrum::evaluate_reflectance(value.polynomial, packet_lane(nm, i)) *       \
+                   value.scale);
+    PACKET_EACH(F)
+#undef F
+    return result;
+}
 /// 非负无界系数，不乘照明体。
 public func coefficient(float3 rgb, SpectralPacket nm) -> SpectralPacket {
-    if (!any(rgb > 0.))
-        return SpectralPacket(0.);
-    let scale = 2. * max(1e-4, max(rgb.x, max(rgb.y, rgb.z)));
-    return reflectance(rgb / scale, nm) * scale;
+    return evaluate_coefficient(unbounded_coefficients(rgb), nm);
+}
+/// 空气是精确恒等输运，不展开六通道或执行 exp；其余介质保持原来的 Beer 衰减。
+public func transmittance(CoefficientSpectrum extinction, SpectralPacket nm, float distance)
+    -> SpectralPacket {
+    if (extinction.scale == 0.)
+        return SpectralPacket(1.);
+    return exp(-evaluate_coefficient(extinction, nm) * distance);
 }
 /// RGB发光体重建谱乘D65；原生大气不走此入口。
 /// 太空太阳也使用同一D65参考；最终传感器不再额外适应白点。
@@ -162,6 +189,32 @@ public func native_spectrum(atmosphere::Spectrum values, SpectralPacket nm) -> S
     PACKET_EACH(F)
 #undef F
     return result;
+}
+/// Fog 投影共享波长区间、零谱判定与太阳归一化；原生八节点值只在该阶段内存活。
+public func project_atmosphere_transport(atmosphere::Spectrum light, atmosphere::Spectrum tau,
+                                         SpectralPacket nm, out SpectralPacket transmission,
+                                         out SpectralPacket radiance) {
+    atmosphere::Spectrum source = {spectrum_observer[472], spectrum_observer[473]};
+    atmosphere::Spectrum transfer = {light.low / source.low, light.high / source.high};
+    let scale = spectrum_observer[471].x * spectrum_observer[471].y;
+    let has_tau = any(tau.low > 0.) || any(tau.high > 0.);
+    let has_light = any(transfer.low > 0.) || any(transfer.high > 0.);
+    transmission = SpectralPacket(1.);
+    radiance = SpectralPacket(0.);
+#define F(i)                                                                                       \
+    {                                                                                              \
+        let wavelength = packet_lane(nm, i);                                                       \
+        let interval = atmosphere::spectrum_interval(wavelength);                                  \
+        if (has_tau)                                                                               \
+            packet_set(transmission, i,                                                            \
+                       exp(-atmosphere::interpolate_nonzero_spectrum(tau, interval)));             \
+        if (has_light)                                                                             \
+            packet_set(radiance, i,                                                                \
+                       atmosphere::interpolate_nonzero_spectrum(transfer, interval) *              \
+                           observer(wavelength).w * scale);                                        \
+    }
+    PACKET_EACH(F)
+#undef F
 }
 func sensor_weight(float nm, uint lane) -> float3 {
 #if SPECTRAL_STRATEGY == 0
@@ -196,6 +249,26 @@ public func to_linear_bt709(SpectralPacket radiance, SpectralPacket nm, uint her
     return float3(dot(xyz, float3(3.2409699419, -1.5373831776, -0.4986107603)),
                   dot(xyz, float3(-0.9692436363, 1.8759675015, 0.0415550574)),
                   dot(xyz, float3(0.0556300797, -0.2039769589, 1.0569715142)));
+}
+/// 由采样键消费同一波长包；PBRT 复用 CDF 值求 PDF，其余策略保持原求积规则。
+public func sampled_to_linear_bt709(SpectralPacket radiance, SpectralPacket nm, float u,
+                                    uint hero = 0u) -> float3 {
+#if SPECTRAL_STRATEGY == 1
+    float3 xyz = 0.;
+#define F(i)                                                                                       \
+    {                                                                                              \
+        let up = frac(u + float(i) / float(SPECTRAL_CHANNELS));                                    \
+        let weight = observer(packet_lane(nm, i)).xyz / color::spectrum::visible_sample_pdf(up);   \
+        xyz += packet_lane(radiance, i) * weight;                                                  \
+    }
+    PACKET_EACH(F)
+#undef F
+    return float3(dot(xyz, float3(3.2409699419, -1.5373831776, -0.4986107603)),
+                  dot(xyz, float3(-0.9692436363, 1.8759675015, 0.0415550574)),
+                  dot(xyz, float3(0.0556300797, -0.2039769589, 1.0569715142)));
+#else
+    return to_linear_bt709(radiance, nm, hero);
+#endif
 }
 /// 仅归一化整条路径的方向密度，不重复计入波长PDF。
 /// HWSS 2014 §3.2 的路径采样技术混合（https://doi.org/10.1111/cgf.12419）：

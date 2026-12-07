@@ -91,6 +91,10 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                 "-O3",
                 "-I",
                 atmosphere::SHADER_DIR,
+                "-I",
+                "../realtime_pt/shaders",
+                "-I",
+                laser_engine::openpbr::SHADER_DIR,
                 "-o",
             ])
             .arg(&out)
@@ -98,15 +102,31 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
     assert!(status.success());
     let code = std::fs::read(out)?;
     let constants = [prime_renderer::DecodeKey::BLOCK.constants()];
+    // Fog 只读几何距离。近场接收面使空气中的透射率严格小于一，水下则发布恒等输运。
+    let triangles = [
+        [
+            [-100., -100., 100., 0.],
+            [-100., 100., 100., 0.],
+            [100., 100., 100., 0.],
+        ],
+        [
+            [-100., -100., 100., 0.],
+            [100., 100., 100., 0.],
+            [100., -100., 100., 0.],
+        ],
+    ];
     let mut gpu = RayDispatch::new_instanced_with_features(
         None,
         winit::dpi::PhysicalSize::new(1, 1),
         true,
         TriangleScene {
-            triangles: &[],
+            triangles: &triangles,
             storage: &[0; 16],
         },
-        &[],
+        &[laser_engine::vulkan::TriangleInstance {
+            triangles: 0..2,
+            transform: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+        }],
         size_of::<realtime_pt::Params>(),
         RayOutput::Hdr(None),
         Default::default(),
@@ -126,7 +146,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                     false,
                     false,
                 ))),
-                Some(realtime_pt::ANY_HIT),
+                None,
             )
         },
     )?;

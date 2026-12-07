@@ -46,6 +46,7 @@ static const uint MAX_BOUNCES = 64;
 static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
+#include "environment_miss.slang"
 #include "path_state.slang"
 #include "stage_contracts.slang"
 #ifndef AB_VALIDATE
@@ -72,10 +73,16 @@ func ab_record(RayDesc ray, uint tag, float distance) {
 #endif
 
 #include "view_fog_record.slang"
-func visible_light(SpectralShadow light) -> SpectralPacket {
+func query_light(SpectralShadow light, WavelengthSample sample, PathStatus source, float3 rgb)
+    -> SpectralPacket {
     if (!any(light.contribution > 0.))
         return SpectralPacket(0.);
-    var shadow : MaterialHit = {PathStatus.Shadow};
+    let spectral = source != PathStatus.Shadow;
+    var shadow : MaterialHit = {source};
+    if (spectral)
+        set_environment_query(shadow, sample);
+    if (source == PathStatus.EmitterShadow)
+        shadow.color = rgb;
     RayDesc ray = {light.origin, 0., light.direction, light.limit};
 #if AB_VALIDATE
     ab_record(ray, 1u, ray.TMax);
@@ -84,7 +91,17 @@ func visible_light(SpectralShadow light) -> SpectralPacket {
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xff, 0, 1, 0, ray, shadow);
-    return shadow.status == PathStatus.Miss ? light.contribution : SpectralPacket(0.);
+    if (shadow.status != PathStatus.Miss)
+        return SpectralPacket(0.);
+    return spectral ? light.contribution * load_environment(shadow) : light.contribution;
+}
+func visible_light(SpectralShadow light, WavelengthSample sample = {}, bool solar = false)
+    -> SpectralPacket {
+    return query_light(light, sample, solar ? PathStatus.SolarShadow : PathStatus.Shadow,
+                       float3(0.));
+}
+func visible_emitter(SpectralShadow light, WavelengthSample sample, float3 rgb) -> SpectralPacket {
+    return query_light(light, sample, PathStatus.EmitterShadow, rgb);
 }
 
 #include "callable_stages.slang"
@@ -186,6 +203,11 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
     hit.distance = RayTCurrent();
 #endif
 }[shader("miss")] void miss_main(inout MaterialHit hit) {
+#if !VIEW_FOG_PASS && !OPTICAL_GUIDES
+    if (hit.status == PathStatus.Scatter || hit.status == PathStatus.SolarShadow ||
+        hit.status == PathStatus.EmitterShadow)
+        evaluate_environment(hit);
+#endif
     hit.status = PathStatus.Miss;
     hit.distance = RayTCurrent();
 }
@@ -232,30 +254,26 @@ func trace_path(uint frame) -> float3 {
     var ray = camera_ray(params.camera, sampler.sample_2d(CAMERA_JITTER));
 #endif
     PathState path = {};
-    let wavelength_hero =
-        SPECTRAL_STRATEGY == 2
-            ? min(uint(sampler.sample_1d(0x40000002u) * SPECTRAL_CHANNELS), SPECTRAL_CHANNELS - 1u)
-            : 0u;
-    path.wavelengths = spectral::wavelengths(sampler.sample_1d(0x40000001u), wavelength_hero);
+    path.wavelength_sample = wavelength_sample(sampler);
+    path.wavelengths = spectral::wavelengths(path.wavelength_sample.u, path.wavelength_sample.hero);
     path.throughput = path.pdf_weights = SpectralPacket(1. / float(SPECTRAL_CHANNELS));
     let medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
-    path.extinction =
-        any(medium.xyz > 0.) ? stage_source(medium.xyz, path.wavelengths, 2) : SpectralPacket(0.);
+    path.extinction = spectral::unbounded_coefficients(medium.xyz);
     path.medium_ior = medium.w;
     let initial_ior = path.medium_ior;
     SpectralPacket radiance = SpectralPacket(0.);
-    bool missed = false;
-    float miss_distance = 0.;
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         MaterialHit hit = {PathStatus.Scatter};
         hit.emission_mis = uint(path.bsdf_pdf > 0.);
+        set_environment_query(hit, path.wavelength_sample, path.bsdf_pdf);
         trace_material(ray, hit);
 #if AB_VALIDATE
         ab_record(ray, 0u, hit.distance);
 #endif
         if (hit.status == PathStatus.Miss) {
-            missed = true;
-            miss_distance = hit.distance;
+            radiance = radiance +
+                       path.throughput * load_environment(hit) *
+                           spectral::transmittance(path.extinction, path.wavelengths, hit.distance);
             break;
         }
         radiance = radiance + stage_arrival(hit, path);
@@ -284,13 +302,8 @@ func trace_path(uint frame) -> float3 {
     FinishCall finish = {};
     finish.nm = path.wavelengths;
     finish.radiance = radiance;
-    finish.throughput = path.throughput;
-    finish.extinction = path.extinction;
-    finish.direction = ray.Direction;
-    finish.distance = miss_distance;
-    finish.pdf = path.bsdf_pdf;
-    finish.missed = uint(missed);
-    finish.hero = wavelength_hero;
+    finish.sample_u = path.wavelength_sample.u;
+    finish.hero = path.wavelength_sample.hero;
 #if AB_INLINE & 1
     execute_finish(finish);
 #else

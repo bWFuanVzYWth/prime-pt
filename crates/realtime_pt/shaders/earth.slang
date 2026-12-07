@@ -27,21 +27,23 @@ public struct Air {
     public atmosphere::Spectrum solar_spectrum;
     public float disk, sun_enabled, simple_sun, reserved;
 
-    /// 直接消费大气原生光谱SkyView和太阳谱；旧回放的均匀灯光才做RGB重建。
-    public func background_spectrum(float3 dir, float3 sun, SpectralPacket nm) -> SpectralPacket {
-        if (sky_scale == 0.)
-            return spectral::emission(dir.y > 0. ? float3(0.12 * saturate(sun.y * 8.)) : float3(0),
-                                      nm);
+    /// 只查原生八节点；调用方负责 sky_scale!=0 与连续波长投影。
+    public func native_background(float3 dir, float3 sun) -> atmosphere::Spectrum {
         let horizontal = length(sun.xz);
         let axis = horizontal > 0. ? sun.xz / horizontal : float2(0., 1.);
         let local = float3(dot(dir.xz, float2(axis.y, -axis.x)), dir.y, dot(dir.xz, axis));
         SkyRows rows = {mapping};
         SkyPixels low = {sky_low};
         SkyPixels high = {sky_high};
-        atmosphere::Spectrum values = {
-            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, low, local),
-            sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, high, local)};
-        return spectral::native_spectrum(values, nm);
+        return {sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, low, local),
+                sky_scale * atmosphere::mapped_sky_spectrum(*parameters, rows, high, local)};
+    }
+    /// 直接消费大气原生光谱SkyView和太阳谱；旧回放的均匀灯光才做RGB重建。
+    public func background_spectrum(float3 dir, float3 sun, SpectralPacket nm) -> SpectralPacket {
+        if (sky_scale == 0.)
+            return spectral::emission(dir.y > 0. ? float3(0.12 * saturate(sun.y * 8.)) : float3(0),
+                                      nm);
+        return spectral::native_spectrum(native_background(dir, sun), nm);
     }
     /// 太阳盘保留八个原生波长，不乘RGB重建的D65。
     public func sun_spectrum(SpectralPacket nm) -> SpectralPacket {

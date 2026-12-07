@@ -1,6 +1,7 @@
 import hwss;
 import atmosphere_spectrum;
 import spectrum_packet;
+import visible_wavelengths;
 #include "spectrum_config.slangh"
 [[vk::binding(1, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> film;
 struct Args {
@@ -13,7 +14,23 @@ struct Args {
     let dims = DispatchRaysDimensions().xy;
     let index = p.y * dims.x + p.x;
     let hero = SPECTRAL_STRATEGY == 2 ? index % SPECTRAL_CHANNELS : 0u;
-    let nm = spectral::wavelengths((float(index) + 0.5) / float(dims.x * dims.y), hero);
+    let sample_u = (float(index) + 0.5) / float(dims.x * dims.y);
+    let nm = spectral::wavelengths(sample_u, hero);
+    if (args.control.x == 8) {
+        float error = 0.;
+#if SPECTRAL_STRATEGY == 1
+#define F(i)                                                                                       \
+    {                                                                                              \
+        let up = frac(sample_u + float(i) / float(SPECTRAL_CHANNELS));                             \
+        let old_pdf = color::spectrum::visible_wavelength_pdf(packet_lane(nm, i));                 \
+        error = max(error, abs(color::spectrum::visible_sample_pdf(up) / old_pdf - 1.));           \
+    }
+        PACKET_EACH(F)
+#undef F
+#endif
+        film[p] = float4(error, 0., 0., 1.);
+        return;
+    }
     let power = args.control.x == 2   ? SpectralPacket(1.)
                 : args.control.x == 3 ? spectral::emission(float3(1.), nm)
                                       : spectral::native_spectrum(args.solar, nm);
@@ -31,7 +48,9 @@ struct Args {
         PACKET_EACH(F)
 #undef F
     }
-    film[p] = float4(spectral::to_linear_bt709(spectrum / float(SPECTRAL_CHANNELS), nm, hero), 1.);
+    film[p] = float4(
+        spectral::sampled_to_linear_bt709(spectrum / float(SPECTRAL_CHANNELS), nm, sample_u, hero),
+        1.);
 } struct Hit {
     float unused;
 };

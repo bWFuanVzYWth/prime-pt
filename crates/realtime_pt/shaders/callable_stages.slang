@@ -15,16 +15,8 @@ func execute_finish(inout FinishCall data) {
     data.rgb = float3(0.1);
     return;
 #endif
-    var radiance = data.radiance;
-    if (data.missed != 0) {
-        PathState path = {};
-        path.wavelengths = data.nm;
-        path.throughput = data.throughput;
-        path.extinction = data.extinction;
-        path.bsdf_pdf = data.pdf;
-        radiance = radiance + shade_miss(data.direction, data.distance, path);
-    }
-    data.rgb = spectral::to_linear_bt709(apply_view_fog(radiance, data.nm), data.nm, data.hero);
+    data.rgb = spectral::sampled_to_linear_bt709(apply_view_fog(data.radiance), data.nm,
+                                                 data.sample_u, data.hero);
 }
 
 #if (defined(CALLABLE_KIND) && CALLABLE_KIND == 0)
@@ -155,9 +147,8 @@ func execute_source(inout SourceCall data) {
         return;
     }
 #endif
-    data.value = data.kind == 1   ? params.air.sun_spectrum(data.nm)
-                 : data.kind == 2 ? spectral::coefficient(data.rgb, data.nm)
-                                  : spectral::emission(data.rgb, data.nm);
+    data.value = data.kind == 2 ? spectral::coefficient(data.rgb, data.nm)
+                                : spectral::emission(data.rgb, data.nm);
 }
 
 #if (defined(CALLABLE_KIND) && CALLABLE_KIND == 6)

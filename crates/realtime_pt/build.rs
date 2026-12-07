@@ -1,4 +1,30 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 与 Slang 的默认包宽度共享唯一配置源；不能让宿主分配量与 Fog/Guide 的 stride 漂移。
+    let config = format!(
+        "{}/spectrum_config.slangh",
+        laser_engine::openpbr::SHADER_DIR
+    );
+    println!("cargo:rerun-if-changed={config}");
+    let source = std::fs::read_to_string(config)?;
+    let channels: u32 = source
+        .lines()
+        .find_map(|line| line.strip_prefix("#define SPECTRAL_CHANNELS "))
+        .ok_or("missing default SPECTRAL_CHANNELS")?
+        .trim()
+        .parse()?;
+    if !(3..=9).contains(&channels) {
+        return Err("unsupported default SPECTRAL_CHANNELS".into());
+    }
+    let layout = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
+    std::fs::write(
+        layout.join("fog_layout.rs"),
+        format!(
+            "/// 游戏默认波长包宽度，与 Slang spectrum_config.slangh 同源。\n\
+             pub const SPECTRAL_CHANNELS: u32 = {channels};\n\
+             /// 每像素 FP32 透射率及散射光，按 uint4 补齐；默认六通道为 48 B。\n\
+             pub const VIEW_FOG_BYTES_PER_PIXEL: u32 = (2 * SPECTRAL_CHANNELS).div_ceil(4) * 16;\n"
+        ),
+    )?;
     mc_rt_surface::compile_ray_programs(
         "shaders/path_trace.slang",
         &[
