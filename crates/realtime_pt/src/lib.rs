@@ -3,6 +3,7 @@ mod air;
 mod sensor;
 mod spectral_sampling;
 pub use air::Air;
+// 阶段函数全部内联进 raygen，生产管线不安装 callable SBT。
 mc_rt_surface::ray_programs!();
 
 /// 首次提交前安装sRGB8、OpenPBR能量、RGB光谱系数与CIE/D65表，由dispatch独占至会话结束。

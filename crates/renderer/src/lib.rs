@@ -12,7 +12,9 @@ pub use geometry::{
     FrameMaterials, PreparedSection, SectionMaterials, build_static_quads, quad_lights,
     static_decode_keys,
 };
-pub use laser_engine::vulkan::{BorrowedDevice, FrameStatus, RayFeatures, RayGeometry};
+pub use laser_engine::vulkan::{
+    BorrowedDevice, CallableShader, FrameStatus, RayFeatures, RayGeometry,
+};
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
 pub use offscreen::{OffscreenPt, SequenceOptions};

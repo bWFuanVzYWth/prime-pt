@@ -88,6 +88,7 @@ fn sky_probe() -> Result<RayDispatch> {
         },
         &[],
         RayProgram {
+            callables: &[],
             raygen: &code,
             miss: &code,
             closest_hit: &code,

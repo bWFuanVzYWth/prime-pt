@@ -8,9 +8,13 @@ pub type Camera = [[f32; 4]; 4];
 #[macro_export]
 macro_rules! ray_programs {
     () => {
+        $crate::ray_programs!(&[]);
+    };
+    ($callables:expr) => {
         /// 创建光追管线的 raygen、miss 和 closest-hit 程序描述。
         pub fn program(omm: bool, ser: bool) -> laser_engine::vulkan::RayProgram<'static> {
             laser_engine::vulkan::RayProgram {
+                callables: $callables,
                 raygen: match (omm, ser) {
                     (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main.spv")),
                     (false, true) => {

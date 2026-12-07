@@ -47,12 +47,39 @@ static const uint ROULETTE_START = 2;
 static const uint CAMERA_JITTER = 0, BSDF_UV = 2, ROULETTE = 3, BSDF_COMPONENT = 5;
 
 #include "path_state.slang"
+#include "stage_contracts.slang"
+#ifndef AB_VALIDATE
+#define AB_VALIDATE 0
+#endif
+#if AB_VALIDATE
+func ab_init() {
+    film[DispatchRaysIndex().xy] = float4(0., 0., 2166136., 3747613.);
+}
+func ab_record(RayDesc ray, uint tag, float distance) {
+    let pixel = DispatchRaysIndex().xy;
+    uint4 state = uint4(film[pixel]);
+    if (tag == 0)
+        state.x += 1;
+    else
+        state.y += 1;
+    uint2 h = state.zw;
+    h = (h ^ asuint(ray.Origin.xy)) * uint2(16777619u, 2246822519u);
+    h = (h ^ asuint(ray.Direction.xy)) * uint2(3266489917u, 668265263u);
+    h = (h ^ asuint(float2(ray.Direction.z, distance))) * uint2(16777619u, 2246822519u);
+    state.zw = h & 0xffffffu;
+    film[pixel] = float4(state);
+}
+#endif
+
 #include "view_fog_record.slang"
 func visible_light(SpectralShadow light) -> SpectralPacket {
     if (!any(light.contribution > 0.))
         return SpectralPacket(0.);
     var shadow : MaterialHit = {PathStatus.Shadow};
     RayDesc ray = {light.origin, 0., light.direction, light.limit};
+#if AB_VALIDATE
+    ab_record(ray, 1u, ray.TMax);
+#endif
     TraceRay(scene,
              SURFACE_RAY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
                  RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
@@ -60,7 +87,9 @@ func visible_light(SpectralShadow light) -> SpectralPacket {
     return shadow.status == PathStatus.Miss ? light.contribution : SpectralPacket(0.);
 }
 
+#include "callable_stages.slang"
 #include "path_stages.slang"
+#include "stage_dispatch.slang"
 
 void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
                 bool emission_mis) {
@@ -72,6 +101,11 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
     hit.status = PathStatus.Scatter;
     let triangle = emitter::load_hit_triangle(face, primitive);
     hit.endpoint = emitter::surface_point(triangle, attr.barycentrics);
+#if OPTICAL_GUIDES
+    // shooting 只在同一帧验证光路拓扑；这里的 TLAS 槽不作为跨帧稳定身份。
+    hit.instance = instance;
+    hit.quad = face.first_quad + face.quad;
+#endif
     let view = -WorldRayDirection();
     let geometric =
         dot(hit.endpoint.normal, view) < 0. ? -hit.endpoint.normal : hit.endpoint.normal;
@@ -184,7 +218,14 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
 
 #if !OPTICAL_GUIDES
 func trace_path(uint frame) -> float3 {
+#if AB_VALIDATE
+    ab_init();
+#endif
+#if defined(AB_FIXED_SAMPLE)
+    let sampler = path_sampler(AB_FIXED_SAMPLE);
+#else
     let sampler = path_sampler(frame);
+#endif
 #if RR_COLOR
     var ray = camera_ray(params.camera, 0.5 + params.rr_jitter);
 #else
@@ -198,26 +239,30 @@ func trace_path(uint frame) -> float3 {
     path.wavelengths = spectral::wavelengths(sampler.sample_1d(0x40000001u), wavelength_hero);
     path.throughput = path.pdf_weights = SpectralPacket(1. / float(SPECTRAL_CHANNELS));
     let medium = params.camera.origin.w != 0. ? dielectric::water() : dielectric::AIR;
-    path.extinction = spectral::coefficient(medium.xyz, path.wavelengths);
+    path.extinction =
+        any(medium.xyz > 0.) ? stage_source(medium.xyz, path.wavelengths, 2) : SpectralPacket(0.);
     path.medium_ior = medium.w;
     let initial_ior = path.medium_ior;
     SpectralPacket radiance = SpectralPacket(0.);
+    bool missed = false;
+    float miss_distance = 0.;
     for (uint bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
         MaterialHit hit = {PathStatus.Scatter};
         hit.emission_mis = uint(path.bsdf_pdf > 0.);
         trace_material(ray, hit);
+#if AB_VALIDATE
+        ab_record(ray, 0u, hit.distance);
+#endif
         if (hit.status == PathStatus.Miss) {
-            radiance = radiance + shade_miss(ray.Direction, hit.distance, path);
+            missed = true;
+            miss_distance = hit.distance;
             break;
         }
-        radiance = radiance + arrive_at_surface(hit, path);
+        radiance = radiance + stage_arrival(hit, path);
         if (hit.status == PathStatus.Dielectric) {
-            advance_dielectric(hit, sampler, bounce, path, ray);
+            stage_dielectric(hit, sampler, bounce, path, ray);
         } else {
-            // hit 的解码/发光数据到此消费完毕；仅 surface/path 跨两个阴影查询。
-            let surface = prepare_surface(hit, -ray.Direction, path.wavelengths);
-            shade_direct(surface, path, sampler, bounce, radiance);
-            if (bounce + 1 == MAX_BOUNCES || !advance_surface(surface, sampler, bounce, path, ray))
+            if (!stage_surface(hit, sampler, bounce, path, ray, radiance))
                 break;
         }
         if (bounce + 1 == MAX_BOUNCES || !any(path.throughput > 0.))
@@ -236,8 +281,22 @@ func trace_path(uint frame) -> float3 {
             path.throughput = path.throughput / survival;
         }
     }
-    return spectral::to_linear_bt709(apply_view_fog(radiance, path.wavelengths), path.wavelengths,
-                                     wavelength_hero);
+    FinishCall finish = {};
+    finish.nm = path.wavelengths;
+    finish.radiance = radiance;
+    finish.throughput = path.throughput;
+    finish.extinction = path.extinction;
+    finish.direction = ray.Direction;
+    finish.distance = miss_distance;
+    finish.pdf = path.bsdf_pdf;
+    finish.missed = uint(missed);
+    finish.hero = wavelength_hero;
+#if AB_INLINE & 1
+    execute_finish(finish);
+#else
+    CallShader(STAGE_FINISH, finish);
+#endif
+    return finish.rgb;
 }
 #endif
 
@@ -308,7 +367,9 @@ func reproject(uint2 pixel, uint2 size, float3 sample_value) -> float4 {
 #endif
     let target = uint2(pixel.x, DispatchRaysDimensions().y - 1 - pixel.y);
     let linear = radiance;
-#if RR_COLOR
+#if AB_VALIDATE
+    // 数量/签名由 trace_path 写出；此处不覆盖。诊断图不进入 RR 或性能采样。
+#elif RR_COLOR
     let v = select(isfinite(linear), clamp(linear, 0., 65504.), float3(0.));
     rr_noisy[pixel] = float4(v, 1.);
 #elif ACCUMULATE

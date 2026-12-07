@@ -115,6 +115,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
             let main = realtime_pt::program(features.opacity_micromap, features.shader_reorder);
             (
                 RayProgram {
+                    callables: &[],
                     raygen: &code,
                     debug_info: false,
                     ..main
@@ -193,6 +194,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
         },
         &[],
         RayProgram {
+            callables: &[],
             raygen: &code,
             miss: &code,
             closest_hit: &code,

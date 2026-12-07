@@ -236,7 +236,29 @@ fn main() -> Result<()> {
     };
     let mut session = if let Some(path) = &args.spectral_raygen {
         let code = fs::read(path)?;
-        OffscreenPt::with_raygen(scene, &atlas, args.validate, &code)?
+        let dir = path.parent().ok_or("shader has no parent directory")?;
+        if dir.join("callable_0.spv").is_file() {
+            let stages: Vec<Vec<u8>> = (0..7)
+                .map(|i| fs::read(dir.join(format!("callable_{i}.spv"))))
+                .collect::<std::io::Result<_>>()?;
+            let entries = [
+                c"finish_main",
+                c"local_light_main",
+                c"emission_mis_main",
+                c"opaque_main",
+                c"lambert_main",
+                c"dielectric_main",
+                c"source_main",
+            ];
+            let callables: Vec<_> = stages
+                .iter()
+                .zip(entries)
+                .map(|(spirv, entry)| prime_renderer::CallableShader { spirv, entry })
+                .collect();
+            OffscreenPt::with_shader_stages(scene, &atlas, args.validate, &code, &callables)?
+        } else {
+            OffscreenPt::with_raygen(scene, &atlas, args.validate, &code)?
+        }
     } else if args.rr {
         unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
     } else {

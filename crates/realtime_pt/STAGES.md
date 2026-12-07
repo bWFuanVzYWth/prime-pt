@@ -1,7 +1,9 @@
 # 路径着色阶段与状态契约
 
-入口 `shaders/path_trace.slang`，阶段 `path_stages.slang`，状态 `path_state.slang`。
+入口 `shaders/path_trace.slang`；`stage_dispatch.slang` 组织数据交接，`callable_stages.slang` 实现阶段计算，`path_stages.slang` 保留采样器、表面准备和天空求值，状态在 `path_state.slang` 与 `stage_contracts.slang`。
 编译期波长包 BSDF 核在引擎 `openpbr/shaders/mers_hwss.slang`；重建、大气采样和传感器积分在 `hwss.slang`。
+
+生产默认全部内联，不安装 callable SBT，保留主材质追踪的 SER。阶段结构体是普通函数的值参数，不代表硬件寄存器隔离。`AB_INLINE`、`AB_STUB`、`AB_VALIDATE`、`AB_FIXED_SAMPLE` 和 `AB_SKIP_REORDER` 只供显式消融编译；生产只使用默认内联，未启用常量输出、路径签名、固定样本或关闭重排。
 
 ## 主视线体积通道
 
@@ -28,7 +30,7 @@
 | `PathState` | 29 words / 116 B | 波长、消光、吞吐、完整路径密度比例与前一跳 MIS |
 | `ShadingPoint` | 13 words / 52 B | 几何误差界、法线、入射方向 |
 | `openpbr::hwss::State` | 21 words / 84 B | 两份六通道反射率、材质标量及共享能量 |
-| `PreparedSurface` | 34 words / 136 B | 包含 point 与 BSDF，跨两次阴影查询 |
+| `PreparedSurface` | 34 words / 136 B | 包含 point 与 BSDF，仅在表面计算阶段使用 |
 | `DirectLightWork` | 14 words / 56 B | 一个灯族的选点与评估 |
 | `SpectralShadow` | 13 words / 52 B | 一个灯族的几何阴影和六通道贡献 |
 | `hwss::Evaluation` | 13 words / 52 B | 六通道响应、边缘密度与事件 |
@@ -42,12 +44,12 @@
 ## 顺序与所有权
 
 1. `trace_material → closest_hit_main → decode_hit`：三角形属性读取一次，复用于命中点、法线和发光面积 PDF。closest-hit 不接收波长、吞吐、介质或辐射累计；`emission_mis` 是输入，命中后返回距离和材质。
-2. `arrive_at_surface`：按实际距离施加六通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
-3. `prepare_surface`：RGB 底色重建为六通道反射率。薄层 SSS 先由原 MERS 映射得到 RGB 反射率，再独立重建光谱；不能交换非线性重建与 SSS 缩放。Lambert 不读能量表；PBR 至多读一次，纯金属与匹配 IOR 零次。能量数据由六通道共用。
-4. `sample_direct_family → evaluate_direct_response → prepare_shadow`：只展开一个灯族。局部 RGB 灯重建光谱，太阳直接读取原生谱。BSDF 只做算术，不重读表面纹理或能量表；返回六通道 `SpectralShadow`。
-5. `visible_light`：一次几何阴影后立即累计该族贡献，结束其工作状态，再处理另一族。保留顺序循环、各自 PDF/MIS 与原随机维度。
-6. `advance_surface`：两族结束后，hero lane0 决定唯一出射方向。六通道各自评估完整边缘 PDF，更新完整路径密度比例和吞吐。玻璃/水经过 `advance_dielectric`，使用非色散 IOR、六通道吸收与原 eta 轮盘补偿。
-7. 路径结束后执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不再施加全局 Bradford 适应；大气按原生八节点重建传输系数后乘完整 D65，保留完整多重散射。两个原生 float4 组均参与完整求解；胶片、显示和 RR guide 继续使用 RGB，默认路径传输和介质状态仍为 PBRT 六通道。
+2. `stage_arrival`：按实际距离施加六通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
+3. `stage_surface` 先选局部灯与太阳方向，再由 `execute_vertex` 调用 `prepare_surface`。RGB 底色重建为六通道反射率；薄层 SSS 先做原 MERS 的 RGB 缩放，再独立重建。Lambert 不读能量表，PBR 至多读一次。
+4. `sample_direction` 只选择下一跳；`execute_vertex` 用不展开的三方向循环共享一处连续 `evaluate`，分别求局部灯、阳光、下一跳的响应/PDF。离散质量和 VNDF 导体采样的精确结果直接复用。灯族 MIS 消费旧的路径密度比例，不能先用下一跳密度覆盖。
+5. BSDF 阶段返回紧凑贡献后，`stage_surface` 用旧吞吐构造两份 `SpectralShadow`，随后更新下一跳。完整 BSDF 和展开提案不再跨阴影查询；代价是两份紧凑阴影状态同时存在。`visible_light` 仍逐族完成几何查询；确认有可见贡献才展开局部光源谱或读取太阳谱。
+6. 玻璃/水经过 `stage_dielectric`，使用非色散 IOR、六通道吸收与原 eta 轮盘补偿。所有深度的 delta T/R 均沿用平方根概率，概率补偿保持完整。
+7. miss 只记录路径终点，结束后由 `execute_finish` 合并天空、视距雾并执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不施加全局 Bradford 适应；大气原生八节点保留完整多重散射，两组 float4 均参与完整求解。生产默认仍为 PBRT 六通道。
 
 `HIT_MATERIAL` 只在 closest-hit 解码使用，raygen 根据实际解码值分派。RR guide 的 RGB 是去噪元数据，不参与光谱传输。
 
@@ -61,7 +63,7 @@ PBRT 可见波长分布覆盖 360..830 nm，六通道在 CDF 空间以 1/6 循�
 空间 NEE/BSDF 使用原 power heuristic，光谱技术间使用 balance 权重。
 RR 沿用 `sqrt(max(6 * throughput * eta²))` 的原规则，补偿初始 1/6。
 
-PT 持久状态全部为 FP32，跨视距雾通道记录除外。IOR 与几何非色散，不加入荧光或波长转换。
+PT 持久状态和跨视距雾通道记录全部为 FP32。IOR 与几何非色散，不加入荧光或波长转换。
 大气直接输出原生 430/450/490/550/570/610/650/670 nm 八节点，保留完整高度、多重散射及太阳高度角布局。
 节点间采用 log-log 插值；360..430 与 670..830 nm 沿端点斜率外推。这不是任意波长重新求解。
 物理谱密度与归一化重建谱在 CIE 边界换算单位，不经过 RGB 压缩。

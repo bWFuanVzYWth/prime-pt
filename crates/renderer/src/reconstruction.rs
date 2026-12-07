@@ -42,6 +42,23 @@ pub(crate) unsafe fn prepare(
     p: &mut realtime_pt::Params,
     quality: laser_engine::streamline::Quality,
 ) -> Result<()> {
+    unsafe { prepare_impl(dispatch, p, quality, None) }
+}
+/// 消融固定相机采样点，但 SDK 帧号仍正常递增；只供诊断测试，不改变游戏抖动。
+#[cfg(test)]
+pub(crate) unsafe fn prepare_fixed(
+    dispatch: &mut RayDispatch,
+    p: &mut realtime_pt::Params,
+    quality: laser_engine::streamline::Quality,
+) -> Result<()> {
+    unsafe { prepare_impl(dispatch, p, quality, Some([0.; 2])) }
+}
+unsafe fn prepare_impl(
+    dispatch: &mut RayDispatch,
+    p: &mut realtime_pt::Params,
+    quality: laser_engine::streamline::Quality,
+    fixed_jitter: Option<[f32; 2]>,
+) -> Result<()> {
     let input = unsafe { dispatch.prepare_reconstruction(APPLICATION, quality)? };
     let (camera, proj) = projection(p.camera);
     let (previous, old_proj) = projection(p.previous_camera);
@@ -53,7 +70,7 @@ pub(crate) unsafe fn prepare(
     let ratio = dispatch.extent().0 as f32 / input[0] as f32;
     let phases = (8. * ratio * ratio).round().max(1.) as u32;
     let phase = p.frame % phases + 1;
-    let jitter = [halton(phase, 2), halton(phase, 3)];
+    let jitter = fixed_jitter.unwrap_or([halton(phase, 2), halton(phase, 3)]);
     if !clip_to_previous.is_finite()
         || !proj.is_finite()
         || !view.is_finite()

@@ -153,26 +153,7 @@ fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> Rep
 #[test]
 #[ignore = "requires Vulkan RT and DLSS RR"]
 fn hardware_rr_projection_accuracy() -> Result<()> {
-    // Cargo 的独立测试可执行文件有时位于 build/<crate>/<hash>/out。
-    // Streamline 按模块位置加载签名 DLL；复用构建脚本已部署到 profile 的副本。
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().unwrap();
-    let profile = dir
-        .ancestors()
-        .skip(1)
-        .find(|p| p.join("sl.interposer.dll").is_file())
-        .unwrap_or(dir);
-    if profile != dir {
-        // SDK 更新后旧测试目录仍可能含 DLL；每次使用当前构建部署的版本。
-        for name in [
-            "sl.common.dll",
-            "sl.dlss_d.dll",
-            "nvngx_dlssd.dll",
-            "sl.interposer.dll",
-        ] {
-            std::fs::copy(profile.join(name), dir.join(name))?;
-        }
-    }
+    deploy_projection_sdk()?;
     check_output_orientation()?;
     let extent = if std::env::var_os("PRIME_AUDIT_4K").is_some() {
         [3840, 2160]
@@ -397,4 +378,369 @@ fn check_output_orientation() -> Result<()> {
         );
     }
     pt.close()
+}
+
+fn deploy_projection_sdk() -> Result<()> {
+    // Cargo 的独立测试可执行文件有时位于 build/<crate>/<hash>/out。
+    // Streamline 按模块位置加载签名 DLL；复用构建脚本已部署到 profile 的副本。
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().unwrap();
+    let profile = dir
+        .ancestors()
+        .skip(1)
+        .find(|p| p.join("sl.interposer.dll").is_file())
+        .unwrap_or(dir);
+    if profile != dir {
+        // SDK 更新后旧测试目录仍可能含 DLL；每次使用当前构建部署的版本。
+        for name in [
+            "sl.common.dll",
+            "sl.dlss_d.dll",
+            "nvngx_dlssd.dll",
+            "sl.interposer.dll",
+        ] {
+            let source = profile.join(name);
+            let target = dir.join(name);
+            if std::fs::read(&source)? != std::fs::read(&target).unwrap_or_default() {
+                std::fs::copy(source, target)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan RT and DLSS RR; fixed GPU profiling workload"]
+fn hardware_rr_optical_workload_moving() -> Result<()> {
+    optical_workload(true)
+}
+
+#[test]
+#[ignore = "requires Vulkan RT and DLSS RR; fixed GPU profiling workload"]
+fn hardware_rr_optical_workload_static() -> Result<()> {
+    optical_workload(false)
+}
+
+fn profile_terrain(name: &str, extent: [u32; 2]) -> Result<(ReplayScene, mers::Atlas)> {
+    use glam::DVec3;
+    use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section_path};
+    let (world, eye, target) = if name == "cavern" {
+        (
+            "采葛LLYSH终",
+            DVec3::new(1621.678, 64.95741, 1899.56),
+            DVec3::new(1620.845, 64.78, 1899.036),
+        )
+    } else {
+        (
+            "GNLXC_main_v1.0.1",
+            DVec3::new(1060., 90., 295.),
+            DVec3::new(1160., 98., 382.),
+        )
+    };
+    let root = std::path::PathBuf::from("output/virtual-sections").join(world);
+    let catalog = std::fs::read(root.join("catalog.bin"))?;
+    let export = ExportResources::load(&root, &catalog)?;
+    let atlas = mers::material_resources(&export.presets)?;
+    let mut terrain = Terrain::default();
+    terrain.enable_pbr();
+    terrain.apply(&catalog, &mut VirtualSection::default(), 0)?;
+    terrain.prepare_workers()?;
+    let forward = (target - eye).normalize();
+    let right = forward.cross(DVec3::Y).normalize();
+    let up = right.cross(forward);
+    let scale = (60f64.to_radians() * 0.5).tan();
+    let camera = [
+        DVec3::ZERO,
+        forward,
+        right * (scale * f64::from(extent[0]) / f64::from(extent[1])),
+        up * scale,
+    ]
+    .map(|p| p.as_vec3().extend(0.).to_array());
+    let mut regions = Vec::new();
+    let mut packer = RectanglePacker::default();
+    for (coord, key) in export.sections {
+        let origin = DVec3::from_array(coord.map(|x| f64::from(x) * 64.));
+        if origin.x > target.x + 128.
+            || origin.x + 64. < target.x - 128.
+            || origin.z > target.z + 128.
+            || origin.z + 64. < target.z - 128.
+        {
+            continue;
+        }
+        let section = VirtualSection::load(&section_path(&root, coord), &key)?;
+        let (positions, attributes, _, emission) = section.pack_over(None, &terrain, &mut packer);
+        if !positions.is_empty() {
+            regions.push(ReplayRegion {
+                positions,
+                attributes,
+                emission,
+                offset: (origin - eye).as_vec3().to_array(),
+            });
+        }
+    }
+    eprintln!(
+        "profile terrain={name} regions={} quads={}",
+        regions.len(),
+        regions.iter().map(|r| r.positions.len()).sum::<usize>()
+    );
+    Ok((
+        ReplayScene {
+            world_y: Some(eye.y as f32),
+            sun: glam::Vec3::new(0.45, 0.55, 0.7).normalize().to_array(),
+            camera,
+            extent,
+            atlas_size: atlas.block_size(),
+            atlas: export.rgba,
+            regions,
+        },
+        atlas,
+    ))
+}
+
+fn optical_workload(moving: bool) -> Result<()> {
+    deploy_projection_sdk()?;
+    let extent = [1920, 1080];
+    let (scene, atlas) = if let Ok(name) = std::env::var("PRIME_PROFILE_SCENE") {
+        profile_terrain(&name, extent)?
+    } else {
+        let initial = audit_camera(extent, [0.; 2], 0., 0.62);
+        let atlas = material_fixture()?;
+        let scene = fixture(
+            &[
+                (2., false, GLASS),
+                (3., true, GLASS),
+                (6., false, WALL),
+                (-1., true, WALL),
+            ],
+            initial,
+            extent,
+        );
+        (scene, atlas)
+    };
+    let initial = scene.camera;
+    let features = if std::env::var_os("PRIME_PROFILE_RT").is_some() {
+        RayFeatures {
+            opacity_micromap: true,
+            shader_reorder: true,
+        }
+    } else {
+        RayFeatures::default()
+    };
+    let frozen = std::env::var_os("PRIME_PROFILE_SHADER_DIR")
+        .map(|dir| -> Result<Vec<Vec<u8>>> {
+            let dir = std::path::PathBuf::from(dir);
+            [
+                if features.shader_reorder {
+                    "raygen_main_omm_ser_hdr_rr.spv"
+                } else {
+                    "raygen_main_hdr_rr.spv"
+                },
+                if features.opacity_micromap {
+                    "raygen_main_omm_guides.spv"
+                } else {
+                    "raygen_main_guides.spv"
+                },
+                "miss_main_guides.spv",
+                "closest_hit_main_guides.spv",
+            ]
+            .iter()
+            .map(|name| Ok(std::fs::read(dir.join(name))?))
+            .collect()
+        })
+        .transpose()?;
+    let overrides = frozen.as_ref().map(|v| {
+        (
+            v[0].as_slice(),
+            [v[1].as_slice(), v[2].as_slice(), v[3].as_slice()],
+        )
+    });
+    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare_with_programs(
+        Renderer::RealtimePt,
+        scene,
+        extent,
+        true,
+        features,
+        Some(&atlas),
+        [0; 2],
+        true,
+        true,
+        None,
+        overrides,
+        None,
+    )?
+    else {
+        unreachable!()
+    };
+    let frames = std::env::var("PRIME_GUIDE_FRAMES")
+        .ok()
+        .map(|v| v.parse::<u32>())
+        .transpose()?
+        .unwrap_or(160);
+    gpu.set_stage_timing(true)?;
+    let mut measurements = Vec::new();
+    let start = std::time::Instant::now();
+    for frame in 0..frames {
+        p.previous_camera = p.camera;
+        let x = if moving {
+            0.5 * (frame as f64 * 0.03).sin()
+        } else {
+            0.
+        };
+        p.camera = initial;
+        let shift = glam::Vec3::from_array([initial[2][0], initial[2][1], initial[2][2]])
+            .normalize()
+            * (x as f32);
+        for i in 0..3 {
+            p.camera[0][i] += shift[i];
+        }
+        p.frame = frame;
+        p.history_frames = frame;
+        unsafe { reconstruction::prepare(&mut gpu, &mut p, Quality::Dlaa)? };
+        gpu.submit(bytemuck::bytes_of(&p))?;
+        gpu.wait_for_frame()?;
+        let times = gpu.read_stage_timing()?;
+        if frame >= 32 {
+            measurements.push(format!(
+                "{frame},{:.6},{:.6},{:.6}",
+                times.guide.as_secs_f64() * 1000.,
+                times.path_trace.as_secs_f64() * 1000.,
+                times.reconstruction.as_secs_f64() * 1000.
+            ));
+        }
+    }
+    eprintln!(
+        "optical_workload moving={moving} frames={frames} elapsed_ms={:.3}",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    if let Some(file) = std::env::var_os("PRIME_PROFILE_TIMINGS") {
+        std::fs::write(
+            file,
+            format!("frame,guide_ms,pt_ms,rr_ms\n{}\n", measurements.join("\n")),
+        )?;
+    }
+    if let Some(file) = std::env::var_os("PRIME_PROFILE_NOISY") {
+        std::fs::write(file, gpu.read_reconstruction_noisy()?)?;
+    }
+    gpu.close()?;
+    Ok(())
+}
+
+/// 固定地形、相机、抖动及路径采样身份的单变量消融。诊断签名版与采样/计时版分开编译。
+#[test]
+#[ignore = "requires Vulkan RT; explicit ablation shader directory"]
+fn hardware_noinst_ablation() -> Result<()> {
+    deploy_projection_sdk()?;
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("PRIME_AB_DIR").ok_or("missing PRIME_AB_DIR")?);
+    let validate = std::env::var_os("PRIME_AB_VALIDATE").is_some();
+    let rr = !validate && std::env::var_os("PRIME_AB_RR").is_some();
+    let extent = [1920, 1080];
+    let name = std::env::var("PRIME_AB_SCENE").unwrap_or_else(|_| "cavern".into());
+    let (scene, atlas) = profile_terrain(&name, extent)?;
+    let raygen = std::fs::read(dir.join(if validate {
+        "raygen_validate.spv"
+    } else if rr {
+        "raygen_rr.spv"
+    } else {
+        "raygen_raw.spv"
+    }))?;
+    let entries = [
+        c"finish_main",
+        c"local_light_main",
+        c"emission_mis_main",
+        c"opaque_main",
+        c"lambert_main",
+        c"dielectric_main",
+        c"source_main",
+    ];
+    let stages: Vec<Vec<u8>> = if dir.join("prune-callables").is_file() {
+        Vec::new()
+    } else {
+        (0..7)
+            .map(|i| std::fs::read(dir.join(format!("callable_{i}.spv"))))
+            .collect::<std::io::Result<_>>()?
+    };
+    let callables: Vec<_> = stages
+        .iter()
+        .zip(entries)
+        .map(|(spirv, entry)| CallableShader { spirv, entry })
+        .collect();
+    let guides: Vec<Vec<u8>> = [
+        "raygen_main_omm_guides.spv",
+        "miss_main_guides.spv",
+        "closest_hit_main_guides.spv",
+    ]
+    .iter()
+    .map(|n| std::fs::read(dir.join(n)))
+    .collect::<std::io::Result<_>>()?;
+    let overrides = Some((
+        raygen.as_slice(),
+        [
+            guides[0].as_slice(),
+            guides[1].as_slice(),
+            guides[2].as_slice(),
+        ],
+    ));
+    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare_with_programs(
+        Renderer::RealtimePt,
+        scene,
+        extent,
+        validate,
+        RayFeatures {
+            opacity_micromap: true,
+            shader_reorder: true,
+        },
+        Some(&atlas),
+        [0; 2],
+        false,
+        rr,
+        None,
+        overrides,
+        Some(&callables),
+    )?
+    else {
+        unreachable!()
+    };
+    p.view_fog_enabled = 0;
+    p.use_history = 0;
+    gpu.set_stage_timing(true)?;
+    let frames = std::env::var("PRIME_AB_FRAMES")
+        .unwrap_or_else(|_| if validate { "1" } else { "128" }.into())
+        .parse::<u32>()?;
+    let mut csv = String::from("frame,guide_ms,pt_ms,rr_ms\n");
+    for frame in 0..frames {
+        p.frame = frame;
+        p.history_frames = frame;
+        p.previous_camera = p.camera;
+        if rr {
+            unsafe {
+                reconstruction::prepare_fixed(&mut gpu, &mut p, Quality::Dlaa)?;
+            }
+        }
+        gpu.submit(bytemuck::bytes_of(&p))?;
+        gpu.wait_for_frame()?;
+        if frame >= 32 {
+            let t = gpu.read_stage_timing()?;
+            csv.push_str(&format!(
+                "{frame},{:.6},{:.6},{:.6}\n",
+                t.guide.as_secs_f64() * 1000.,
+                t.path_trace.as_secs_f64() * 1000.,
+                t.reconstruction.as_secs_f64() * 1000.
+            ));
+        }
+    }
+    if let Some(path) = std::env::var_os("PRIME_AB_RESULT") {
+        let path = std::path::PathBuf::from(path);
+        std::fs::write(path.with_extension("csv"), csv)?;
+        let raw = if rr {
+            gpu.read_reconstruction_noisy()?
+        } else {
+            gpu.read_hdr()?
+        };
+        std::fs::write(
+            path.with_extension(if rr { "rgba16f" } else { "rgba32f" }),
+            raw,
+        )?;
+    }
+    gpu.close()?;
+    Ok(())
 }

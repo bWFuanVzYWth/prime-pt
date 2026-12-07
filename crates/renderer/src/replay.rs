@@ -158,6 +158,36 @@ pub(super) fn prepare(
     rr: bool,
     custom_raygen: Option<&[u8]>,
 ) -> Result<(RayDispatch, super::Uniforms)> {
+    prepare_with_programs(
+        mode,
+        capture,
+        [width, height],
+        validate,
+        requested,
+        atlas,
+        ticks,
+        accumulate,
+        rr,
+        custom_raygen,
+        None,
+        None,
+    )
+}
+
+pub(super) fn prepare_with_programs(
+    mode: Renderer,
+    capture: ReplayScene,
+    [width, height]: [u32; 2],
+    validate: bool,
+    requested: RayFeatures,
+    atlas: Option<&mers::Atlas>,
+    ticks: [u32; 2],
+    accumulate: bool,
+    rr: bool,
+    custom_raygen: Option<&[u8]>,
+    overrides: Option<(&[u8], [&[u8]; 3])>,
+    callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
+) -> Result<(RayDispatch, super::Uniforms)> {
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
@@ -211,7 +241,11 @@ pub(super) fn prepare(
                         accumulate,
                     );
                 }
+                if let Some((raygen, _)) = overrides {
+                    program.raygen = raygen;
+                }
                 let program = laser_engine::vulkan::RayProgram {
+                    callables: callables.unwrap_or(program.callables),
                     raygen: custom_raygen.unwrap_or(program.raygen),
                     debug_info: custom_raygen.is_none() && program.debug_info,
                     ..program
@@ -219,9 +253,12 @@ pub(super) fn prepare(
                 (
                     program
                         .with_hit_constants(&constants)
-                        .with_guide_stages(
-                            rr.then(|| realtime_pt::optical_guides(enabled.opacity_micromap)),
-                        )
+                        .with_guide_stages(rr.then(|| {
+                            overrides.map_or_else(
+                                || realtime_pt::optical_guides(enabled.opacity_micromap),
+                                |(_, guides)| guides,
+                            )
+                        }))
                         .with_pre_trace_pass(view_fog.then(|| {
                             realtime_pt::view_fog(enabled.opacity_micromap, accumulate, rr)
                         }))

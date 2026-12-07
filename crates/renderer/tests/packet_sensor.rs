@@ -50,6 +50,7 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
                 },
                 &[],
                 RayProgram {
+                    callables: &[],
                     raygen: &code,
                     miss: &code,
                     closest_hit: &code,

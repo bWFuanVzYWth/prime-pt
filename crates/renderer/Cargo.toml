@@ -20,4 +20,5 @@ glam = "0.30"
 winit = "0.30.13"
 
 [dev-dependencies]
+terrain = { path = "../terrain" }
 png = "0.18"

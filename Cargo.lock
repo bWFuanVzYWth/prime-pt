@@ -2080,6 +2080,7 @@ dependencies = [
  "png",
  "rayon",
  "realtime_pt",
+ "terrain",
  "vanilla_rt",
  "winit",
 ]
