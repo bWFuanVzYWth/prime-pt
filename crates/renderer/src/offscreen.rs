@@ -100,13 +100,43 @@ impl OffscreenPt {
     }
 
     /// 离屏比较使用调用方独占的 raygen 字节码；只借用至管线创建结束，不改变材质 payload。
+    /// 保留默认 miss；改变波长包配置时须用 `with_spectral_program` 同时替换环境阶段。
     pub fn with_raygen(
         capture: ReplayScene,
         atlas: &mers::Atlas,
         validate: bool,
         raygen: &[u8],
     ) -> Result<Self> {
-        Self::create(capture, atlas, validate, false, Some(raygen), None)
+        Self::create(
+            capture,
+            atlas,
+            validate,
+            false,
+            Some(replay::ReplayShaders { raygen, miss: None }),
+            None,
+        )
+    }
+
+    /// 比较内联光谱变体时同时替换环境 miss；两阶段须使用相同通道数与采样策略。
+    /// 字节码仅借用至管线创建结束，不启用 Guide 或视距雾，不改变命中载荷 ABI。
+    pub fn with_spectral_program(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+        raygen: &[u8],
+        miss: &[u8],
+    ) -> Result<Self> {
+        Self::create(
+            capture,
+            atlas,
+            validate,
+            false,
+            Some(replay::ReplayShaders {
+                raygen,
+                miss: Some(miss),
+            }),
+            None,
+        )
     }
 
     /// 使用同一波长包/采样策略编译的 raygen 与完整 callable SBT。仅借用至管线创建结束。
@@ -123,7 +153,7 @@ impl OffscreenPt {
             atlas,
             validate,
             false,
-            Some(raygen),
+            Some(replay::ReplayShaders { raygen, miss: None }),
             Some(callables),
         )
     }
@@ -133,7 +163,7 @@ impl OffscreenPt {
         atlas: &mers::Atlas,
         validate: bool,
         rr: bool,
-        raygen: Option<&[u8]>,
+        shaders: Option<replay::ReplayShaders<'_>>,
         callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
     ) -> Result<Self> {
         let size = capture.extent;
@@ -153,7 +183,7 @@ impl OffscreenPt {
             [0; 2],
             true,
             rr,
-            raygen,
+            shaders,
             None,
             callables,
         )?

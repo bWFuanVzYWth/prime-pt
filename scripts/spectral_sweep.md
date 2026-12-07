@@ -46,3 +46,27 @@ cargo test --manifest-path ../laser-engine/Cargo.toml -p laser_vulkan --test sha
 ```
 
 指标复用引擎 `render_analysis oklab` 与 `oklab-noise`。等预算σab直接来自重复实验的逐像素K−1样本方差，不能通过异分辨率的误差和耗时乘积替代。所有路径保留64跳安全兜底。
+
+## 优化后的 PBRT 通道复测
+
+环境求值移至 miss 后，变体必须同时编译并替换 raygen 与 miss，保证通道数、采样策略一致。
+`compile_spectral_sweep.py` 为每个配置生成两份 SPIR-V，`app --spectral-miss` 配套加载；
+命中载荷与几何仍共用生产实现。旧的只替换 raygen 的通道扫描不能直接用于新架构。
+
+```powershell
+cargo build --locked --release -p app
+python scripts/compile_spectral_sweep.py --out C:/repositories/prime_pt/output/spectral-channels-1080p-20261207/shaders --strategies pbrt --channels 3 4 5 6 7 8 --reference-strategies uniform pbrt
+python scripts/bench_spectral_channels.py --out output/spectral-channels-1080p-20261207 --width 1920 --height 1080
+python scripts/report_spectral_channels.py --out output/spectral-channels-1080p-20261207
+```
+
+主测 1920×1080、原 dark/open 两视角、PBRT 3–8 通道，50/200/1000 ms 软预算，8 个独立种子。
+另外测三次 128 spp 耗时及 PBRT6 前后漂移。参考是两份独立 Uniform8 8192 spp 的均值，
+有效 16384 spp；PBRT8 2048 spp 用于跨策略残差检查。参考残噪单列，不将候选高 spp 残差等同于偏差。
+所有图像保持同分辨率、原始线性 BT.709 FP32 EXR；不启用 RR、Guide、视距雾或显示泛光。
+本次考察 PT 波长包，不将结果外推到整个游戏帧或 RR 后的观感。
+
+候选每 dispatch 为 1 spp，参考每 dispatch 批量32个独立样本。GPU任务串行，独立预热、
+读回与编码不计入预算；CPU提交与围栏等待计入。记录真实时长及整样本数，不缩放误差来模拟等时间。
+输出 `report.html`、`metrics.csv`、`summary.csv`、`analysis.json`，原始图像位于各视角的
+`equal-time/pbrt-N/ms<budget>-<seed>.exr`。结果目录的二进制/着色器签名不匹配时拒绝续跑。

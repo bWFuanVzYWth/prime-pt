@@ -168,10 +168,17 @@ pub(super) fn prepare(
         ticks,
         accumulate,
         rr,
-        custom_raygen,
+        custom_raygen.map(|raygen| ReplayShaders { raygen, miss: None }),
         None,
         None,
     )
+}
+
+/// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
+#[derive(Clone, Copy)]
+pub(super) struct ReplayShaders<'a> {
+    pub raygen: &'a [u8],
+    pub miss: Option<&'a [u8]>,
 }
 
 pub(super) fn prepare_with_programs(
@@ -184,10 +191,11 @@ pub(super) fn prepare_with_programs(
     ticks: [u32; 2],
     accumulate: bool,
     rr: bool,
-    custom_raygen: Option<&[u8]>,
+    custom: Option<ReplayShaders<'_>>,
     overrides: Option<(&[u8], [&[u8]; 3])>,
     callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
 ) -> Result<(RayDispatch, super::Uniforms)> {
+    let custom_raygen = custom.map(|shaders| shaders.raygen);
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
@@ -247,6 +255,9 @@ pub(super) fn prepare_with_programs(
                 let program = laser_engine::vulkan::RayProgram {
                     callables: callables.unwrap_or(program.callables),
                     raygen: custom_raygen.unwrap_or(program.raygen),
+                    miss: custom
+                        .and_then(|shaders| shaders.miss)
+                        .unwrap_or(program.miss),
                     debug_info: custom_raygen.is_none() && program.debug_info,
                     ..program
                 };

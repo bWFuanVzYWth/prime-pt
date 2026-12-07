@@ -37,7 +37,8 @@ def main():
     rows = {Path(v['path']).stem: v for v in variants['variants']}
     ordinary_variants=[k for k in rows if not k.endswith('-reference')]
     filename = args.out/'runs.json'
-    signature = {'app_sha256': sha(args.app), 'shader_hashes': {k: v['sha256'] for k, v in rows.items()}}
+    signature = {'app_sha256': sha(args.app), 'shader_hashes': {k: v['sha256'] for k, v in rows.items()},
+                 'miss_hashes': {k: v['miss_sha256'] for k, v in rows.items()}}
     if filename.exists():
         record = json.loads(filename.read_text(encoding='utf-8'))
         if record['signature'] != signature:
@@ -68,6 +69,7 @@ def main():
         command = [str(args.app), str(args.cache), '--width', str(size[0]), '--height', str(size[1]),
                    '--eye', SCENES[scene]['eye'], '--target', SCENES[scene]['target'], '--radius', '128', '--fov', '56',
                    '--sample-group', '65536', '--roulette-start', '2', '--spectral-raygen', v['path'],
+                   '--spectral-miss', v['miss_path'],
                    '--batch-ms' if kind=='equal-time' else '--batch-spp', ','.join(map(str, counts)), '--batch-seeds', ','.join(map(str, seeds)), '--output', str(folder)]
         if kind in ['timing','drift-start','drift-end','equal-time']:
             command += ['--batch-warmup','128']

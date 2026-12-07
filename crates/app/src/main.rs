@@ -86,9 +86,12 @@ struct Args {
     sample_group: u32,
     #[arg(long, default_value_t = 0)]
     seed: u32,
-    /// Offline-only compiled spectral raygen; uses the same scene, hit shaders and descriptors.
+    /// Offline raygen override; pair --spectral-miss when changing the wavelength configuration.
     #[arg(long, conflicts_with_all=["rr", "reproject"])]
     spectral_raygen: Option<PathBuf>,
+    /// Matching environment miss; must share the raygen's channel count and sampling strategy.
+    #[arg(long, requires = "spectral_raygen")]
+    spectral_miss: Option<PathBuf>,
     /// Reuse scene and pipeline for a Cartesian product of exact spp counts and seeds.
     #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["rr", "reproject", "frames", "batch_ms"])]
     batch_spp: Vec<std::num::NonZeroU32>,
@@ -237,7 +240,15 @@ fn main() -> Result<()> {
     let mut session = if let Some(path) = &args.spectral_raygen {
         let code = fs::read(path)?;
         let dir = path.parent().ok_or("shader has no parent directory")?;
-        if dir.join("callable_0.spv").is_file() {
+        if let Some(miss) = &args.spectral_miss {
+            OffscreenPt::with_spectral_program(
+                scene,
+                &atlas,
+                args.validate,
+                &code,
+                &fs::read(miss)?,
+            )?
+        } else if dir.join("callable_0.spv").is_file() {
             let stages: Vec<Vec<u8>> = (0..7)
                 .map(|i| fs::read(dir.join(format!("callable_{i}.spv"))))
                 .collect::<std::io::Result<_>>()?;
