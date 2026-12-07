@@ -117,6 +117,10 @@ def main():
         rows=[r for r in runs['runs'] if r['scene']==scene and r['kind'] in ['drift-start','drift-end']]
         times={r['kind']:statistics.median(i['elapsed_ms']/i['spp'] for i in r['images']) for r in rows}
         drift[scene]={**times,'change_pct':100*(times['drift-end']/times['drift-start']-1)}
+        floor=references[scene]['seed_difference']['rgb_rmse']/2
+        references[scene]['estimated_rgb_noise_floor']=floor
+        references[scene]['noise_floor_fraction_of_best_1000ms_rmse']=floor/min(
+            r['rgb_rmse'] for r in summaries if r['scene']==scene and r['budget_ms']==1000)
     for name,rows in [('metrics.csv',raw),('summary.csv',summaries)]:
         with (out/name).open('w',newline='',encoding='utf8') as f:
             writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
@@ -177,6 +181,10 @@ def main():
 <section><h2>高亮样本</h2><p>单像素占整图平方误差超过25%的实验均保留，列在下方。空表表示这批种子没有触发该阈值，不证明不存在罕见亮点。</p><div class="scroll"><table><tr><th>视角/通道</th><th>预算ms</th><th>种子</th><th>RGB RMSE</th><th>单像素误差占比</th><th>像素坐标</th></tr>@@OUTLIERS@@</table></div></section>
 <section><h2>1000 ms 原始图预览</h2><p>统一种子101、每视角固定曝光；只在预览时裁剪并转sRGB、缩至640×360，原始1920×1080浮点EXR保留在各图链接中。</p>@@GALLERY@@</section></main>
 <script>const data=@@DATA@@,columns=[['scene','视角'],['budget_ms','预算ms'],['channels','通道'],['elapsed_ms','实际ms'],['spp','实际spp'],['rgb_rmse','RGB RMSE'],['ok_ab_sigma','彩噪σab×100'],['dark_ok_ab_sigma','暗部彩噪×100'],['ok_ab_rmse','OKab误差×100'],['ms_per_spp','ms/spp']];let key='channels',direction=1;function fmt(v){return v==null?'—':v!==0&&Math.abs(v)<.0001?v.toExponential(3):v.toFixed(5)}function render(){let rows=data.filter(r=>(scene.value==='all'||r.scene===scene.value)&&(budget.value==='all'||r.budget_ms===+budget.value)).sort((a,b)=>direction*(typeof a[key]==='number'?a[key]-b[key]:String(a[key]).localeCompare(String(b[key]))));document.querySelector('#results tbody').innerHTML=rows.map(r=>'<tr>'+columns.map(([k])=>{if(typeof r[k]!=='number')return '<td>'+(r[k]??'—')+'</td>';let s=k.includes('ok_')?100:1,t=fmt(r[k]*s);if(k+'_min'in r)t+='<br><small>('+fmt(r[k+'_min']*s)+'–'+fmt(r[k+'_max']*s)+')</small>';return '<td>'+t+'</td>'}).join('')+'</tr>').join('')}const scene=document.getElementById('scene'),budget=document.getElementById('budget');document.querySelector('#results thead tr').innerHTML=columns.map(([k,t])=>'<th data-key="'+k+'">'+t+'</th>').join('');document.querySelectorAll('th[data-key]').forEach(t=>t.onclick=()=>{direction=key===t.dataset.key?-direction:1;key=t.dataset.key;render()});scene.onchange=budget.onchange=render;render();</script></html>'''
+    caveats='<p class="note">dark 的 RMSE 存在单像素贡献超过99%平方误差的高亮样本，所有样本均保留；不能把有限种子的最低 RMSE 直接解释为稳定画质排名。'
+    caveats+='；'.join(f'{s} 的均值参考 RGB 噪声尺度估计约 {r["estimated_rgb_noise_floor"]:.6g}' for s,r in references.items())
+    caveats+='。彩噪σab由候选种子间方差直接计算，不减参考图；参考残噪不直接进入其方差。</p>'
+    document=document.replace('<section><h2>1000 ms 对比</h2>','<section><h2>1000 ms 对比</h2>'+caveats)
     fragments=dict(EXTENT=f'{width}×{height}',MAIN=main_rows,WINNERS=winners,FIGURES=''.join(figures),DATA=json.dumps(summaries),
                    DRIFT='；'.join(f'{s} 的 PBRT6 前后 ms/spp：{d["drift-start"]:.4f}→{d["drift-end"]:.4f}（{d["change_pct"]:+.2f}%）' for s,d in drift.items()),
                    COMMITS=html.escape(str(runs['commits'])),REF=ref_rows,OUTLIERS=outlier_rows,GALLERY=gallery)
