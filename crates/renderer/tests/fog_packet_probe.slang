@@ -7,14 +7,14 @@ import rgb_spectrum;
 
 // 冻结的旧插值数学；与生产的新固定选择/共享区间实现独立。
 func reference_interpolate(atmosphere::Spectrum values, float nm) -> float {
-    if (!any(values.low > 0.) && !any(values.high > 0.))
+    if (!any(values.low > 0.))
         return 0.;
     uint k = 0;
-    [unroll] for (uint i = 1; i < 7; ++i) k += uint(nm >= SPECTRAL_NODES_NM[i]);
+    [unroll] for (uint i = 1; i < 3; ++i) k += uint(nm >= SPECTRAL_NODES_NM[i]);
     let a = SPECTRAL_NODES_NM[k];
     let t = log(nm / a) / log(SPECTRAL_NODES_NM[k + 1u] / a);
-    let left = k < 4u ? values.low[k & 3u] : values.high[k & 3u];
-    let right = k + 1u < 4u ? values.low[(k + 1u) & 3u] : values.high[(k + 1u) & 3u];
+    let left = values.low[k];
+    let right = values.low[k + 1u];
     if (left <= 0. || right <= 0.)
         return max(lerp(left, right, t), 0.);
     return exp(lerp(log(max(left, 1.17549435e-38)), log(max(right, 1.17549435e-38)), t));
@@ -24,8 +24,7 @@ func reference_interpolate(atmosphere::Spectrum values, float nm) -> float {
 [[vk::binding(23, 0)]] SamplerState reference_sampler;
 [[vk::binding(24, 0)]] Texture2D<float4> reference_lookup;
 func reference_native(atmosphere::Spectrum value, SpectralPacket nm) -> SpectralPacket {
-    atmosphere::Spectrum transfer = {value.low / reference_observer[472],
-                                     value.high / reference_observer[473]};
+    atmosphere::Spectrum transfer = {value.low / reference_observer[472]};
     let scale = reference_observer[471].x * reference_observer[471].y;
     SpectralPacket result = SpectralPacket(0.);
 #define F(i)                                                                                       \
@@ -48,8 +47,8 @@ func reference_native(atmosphere::Spectrum value, SpectralPacket nm) -> Spectral
     let index = pixel.y * DispatchRaysDimensions().x + pixel.x;
     atmosphere::ViewFog native = {};
     let scale = pixel.x % 4u == 0 ? 0. : exp2(float(int(pixel.x % 4u) * 12 - 24));
-    native.light = {float4(0.1, 0.2, 0.3, 0.4) * scale, float4(0.5, 0.6, 0.7, 0.8) * scale};
-    native.tau = {float4(0., 0.01, 0.02, 0.03), float4(0.04, 0.05, 0.06, 0.07)};
+    native.light = {float4(0.1, 0.2, 0.3, 0.4) * scale};
+    native.tau = {float4(0., 0.01, 0.02, 0.03)};
     native.sky = (pixel.x & 1u) != 0;
     // 相邻像素和帧使用不同波长，覆盖符号与跨 uint4 的包边界。
     publish_view_transport(index, native);

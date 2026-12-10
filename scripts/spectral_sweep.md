@@ -2,9 +2,9 @@
 
 在原 `prime_pt` 目录运行，不创建工作树。依赖 Slang 2026.20、Vulkan RT 驱动、`spirv-val`，报告脚本使用 NumPy、Matplotlib、OpenEXR、Pillow。
 
-游戏与普通离屏渲染已收敛为 **PBRT SampleVisible、6 通道**。共享默认值定义在引擎
+游戏与普通离屏渲染当前为 **PBRT SampleVisible、4 通道**，原生大气也是重拟合四节点。共享默认值定义在引擎
 `crates/openpbr/shaders/spectrum_config.slangh`；下面的扫描仍显式覆盖策略和通道数用于复现实验。
-六通道是本轮彩噪与耗时的折中，避免默认跨过已观察到的 6→7 耗时拐点；不代表已证实某一种寄存器溢出原因。
+2026-12-08 用户选择四通道实测；此前六通道折中与八节点大气的报告为历史结果，不能当作当前画质/耗时测量。
 之后太空太阳源谱已统一为 D65，移除最终太阳白点适应；扫描脚本采用当前代码的白点约定。
 历史报告和源码快照保存在 `output/spectral-v2-20261205`，不随默认值修改。
 PBRT 实现、Radziszewski 等 2009 原始采样论文及 Wilkie 等 2014 HWSS 理论出处分别记录在

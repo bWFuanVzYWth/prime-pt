@@ -14,7 +14,7 @@
 
 表面使用 `L_air + T_air * L_surface`；未命中时 SkyView 已含完整积分，只减去近场被遮挡的直接与多重散射，保持远场天空不变。近场上限为 1024 m，并裁到真实首交／球层边界。水下相机跳过空气通道，折射或反射后的次级线段沿用原有 PT。
 
-工作区由 `RayDispatch` 独占，按 **RR 输入分辨率**分配。每像素四个 `uint4` / 64 B，完整保存八个 FP32 辐亮度和八个 FP32 光学深度，不使用半精度或共享指数压缩。末个光学深度的符号位编码天空。Guide 临时借用第三项发布真实深度，Fog 消费并覆写整份记录，阶段间有显式内存依赖。PT 在路径查询全部结束后一次消费记录，重建当前六个波长的透射与入射；不将雾数据带入路径循环，也不改变表面路径的轮盘赌策略。
+工作区由 `RayDispatch` 独占，按 **RR 输入分辨率**分配。默认四通道每像素两个 `uint4` / 32 B，保存同一波长包的 FP32 透射率及带天空修正符号的入射光。Guide 临时借用第一项发布真实深度，Fog 消费后完成原生四节点向 PT 波长包的投影并覆写整份记录，阶段间有显式内存依赖。PT 在路径查询结束后一次消费；不将雾数据带入路径循环，不改变轮盘赌策略。
 
 游戏设置 **Prime Aerial Perspective** 默认 On，保存到 `config/prime-pt-view-fog.txt`；离屏可用 `--no-view-fog`。批量光谱探针的自定义 raygen 不安装该前置通道，避免用一份亚像素记录作用于一次派发中的多个独立相机样本。
 
@@ -22,50 +22,50 @@
 
 ## 数据表示
 
-以下按默认N=6列出源码标量布局，不是物理寄存器或 RT continuation stack 大小。嵌套结构不能重复相加。
+以下按默认N=4列出源码标量布局，不是物理寄存器或 RT continuation stack 大小。嵌套结构不能重复相加。
 
 | 类型 | 数据量 | 生命周期 |
 |---|---:|---|
 | `MaterialHit` | 24 words / 96 B | 一次材质追踪的查询输入/命中输出；RGB 只是源资产表示 |
-| `PathState` | 29 words / 116 B | 波长、消光、吞吐、完整路径密度比例与前一跳 MIS |
+| `PathState` | 23 words / 92 B | 波长、紧凑消光系数、吞吐、完整路径密度比例与前一跳 MIS |
 | `ShadingPoint` | 13 words / 52 B | 几何误差界、法线、入射方向 |
-| `openpbr::hwss::State` | 21 words / 84 B | 两份六通道反射率、材质标量及共享能量 |
-| `PreparedSurface` | 34 words / 136 B | 包含 point 与 BSDF，仅在表面计算阶段使用 |
+| `openpbr::hwss::State` | 17 words / 68 B | 两份四通道反射率、材质标量及共享能量 |
+| `PreparedSurface` | 30 words / 120 B | 包含 point 与 BSDF，仅在表面计算阶段使用 |
 | `DirectLightWork` | 14 words / 56 B | 一个灯族的选点与评估 |
-| `SpectralShadow` | 13 words / 52 B | 一个灯族的几何阴影和六通道贡献 |
-| `hwss::Evaluation` | 13 words / 52 B | 六通道响应、边缘密度与事件 |
-| `hwss::Sample` | 16 words / 64 B | 一次散射阶段的方向与评估 |
-| `hwss::Weights` | 36 words / 144 B | 一次评估/选样内重建，不跨阴影查询 |
+| `SpectralShadow` | 11 words / 44 B | 一个灯族的几何阴影和四通道贡献 |
+| `hwss::Evaluation` | 9 words / 36 B | 四通道响应、边缘密度与事件 |
+| `hwss::Sample` | 12 words / 48 B | 一次散射阶段的方向与评估 |
+| hero 权重 | 2 words / 8 B | 方向选择局部标量；完整 PDF 按消费阶段求值 |
 | `emitter::HitTriangle` | 9 words / 36 B | 命中解码时复用位置、法线和面积 PDF |
 
-采样器、六通道累计、bounce、初始 IOR 和 ray 没有计入上述类型。
+采样器、四通道累计、bounce、初始 IOR 和 ray 没有计入上述类型。
 函数可能内联，活跃数据和 spill 应以实际生成代码/捕获为准。
 
 ## 顺序与所有权
 
 1. `trace_material → closest_hit_main → decode_hit`：三角形属性读取一次，复用于命中点、法线和发光面积 PDF。closest-hit 不接收波长、吞吐、介质或辐射累计；`emission_mis` 是输入，命中后返回距离和材质。
-2. `stage_arrival`：按实际距离施加六通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
-3. `stage_surface` 先选局部灯与太阳方向，再由 `execute_vertex` 调用 `prepare_surface`。RGB 底色重建为六通道反射率；薄层 SSS 先做原 MERS 的 RGB 缩放，再独立重建。Lambert 不读能量表，PBR 至多读一次。
+2. `stage_arrival`：按实际距离施加四通道 Beer 衰减，RGB 发光体在此重建光谱，再用旧路径 PDF 累计发光 MIS。
+3. `stage_surface` 先选局部灯与太阳方向，再由 `execute_vertex` 调用 `prepare_surface`。RGB 底色重建为四通道反射率；薄层 SSS 先做原 MERS 的 RGB 缩放，再独立重建。Lambert 不读能量表，PBR 至多读一次。
 4. `sample_direction` 只选择下一跳；`execute_vertex` 用不展开的三方向循环共享一处连续 `evaluate`，分别求局部灯、阳光、下一跳的响应/PDF。离散质量和 VNDF 导体采样的精确结果直接复用。灯族 MIS 消费旧的路径密度比例，不能先用下一跳密度覆盖。
 5. BSDF 阶段返回紧凑贡献后，`stage_surface` 用旧吞吐构造两份 `SpectralShadow`，随后更新下一跳。完整 BSDF 和展开提案不再跨阴影查询；代价是两份紧凑阴影状态同时存在。`visible_light` 仍逐族完成几何查询；确认有可见贡献才展开局部光源谱或读取太阳谱。
-6. 玻璃/水经过 `stage_dielectric`，使用非色散 IOR、六通道吸收与原 eta 轮盘补偿。所有深度的 delta T/R 均沿用平方根概率，概率补偿保持完整。
-7. miss 只记录路径终点，结束后由 `execute_finish` 合并天空、视距雾并执行 CIE XYZ 积分，直接转换线性 BT.709。Earth 的太空太阳源谱与 RGB 灯统一为 D65，不施加全局 Bradford 适应；大气原生八节点保留完整多重散射，两组 float4 均参与完整求解。生产默认仍为 PBRT 六通道。
+6. 玻璃/水经过 `stage_dielectric`，使用非色散 IOR、四通道吸收与原 eta 轮盘补偿。所有深度的 delta T/R 均沿用平方根概率，概率补偿保持完整。
+7. miss 根据查询类型求背景/太阳原生谱或局部灯 RGB 重建，复用命中几何槽位返回光谱；普通阴影和Guide只写命中状态。`execute_finish` 合并已投影的视距雾并执行 CIE XYZ 积分，转换线性 BT.709。Earth 与 RGB 灯共用 D65，不施加全局 Bradford 适应；原生大气四节点、一组 float4 仍完整求解所有高度与多重散射。生产默认 PBRT 四通道。
 
 `HIT_MATERIAL` 只在 closest-hit 解码使用，raygen 根据实际解码值分派。RR guide 的 RGB 是去噪元数据，不参与光谱传输。
 
 ## 采样与数值契约
 
-PBRT 可见波长分布覆盖 360..830 nm，六通道在 CDF 空间以 1/6 循环移位，整条路径保持不变。
+PBRT 可见波长分布覆盖 360..830 nm，四通道在 CDF 空间以 1/4 循环移位，整条路径保持不变。
 纳米间距不均匀；传感器将原来的 470 常数替换为各通道的 1/p(λ)。
-`pdf_weights` 初始均为 1/6，之后保存六种移位技术的完整路径密度之比。
+`pdf_weights` 初始均为 1/4，之后保存四种移位技术的完整路径密度之比。
 这里是方向路径密度；波长 PDF 仅在最终传感器补偿，不增加常驻状态或改变轮盘赌缩放。
-每跳以 `dot(pdf_weights, pdf)` 更新吞吐，再归一化密度比例，避免长路径乘积下溢；不能每跳重新平均六个 PDF。
+每跳以 `dot(pdf_weights, pdf)` 更新吞吐，再归一化密度比例，避免长路径乘积下溢；不能每跳重新平均四个 PDF。
 空间 NEE/BSDF 使用原 power heuristic，光谱技术间使用 balance 权重。
-RR 沿用 `sqrt(max(6 * throughput * eta²))` 的原规则，补偿初始 1/6。
+RR 沿用 `sqrt(max(4 * throughput * eta²))` 的原规则，补偿初始 1/4。
 
 PT 持久状态和跨视距雾通道记录全部为 FP32。IOR 与几何非色散，不加入荧光或波长转换。
-大气直接输出原生 430/450/490/550/570/610/650/670 nm 八节点，保留完整高度、多重散射及太阳高度角布局。
-节点间采用 log-log 插值；360..430 与 670..830 nm 沿端点斜率外推。这不是任意波长重新求解。
+大气直接输出原生 440/470/600/660 nm 四节点，保留完整高度、多重散射及太阳高度角布局。
+节点间采用 log-log 插值；360..440 与 660..830 nm 沿端点斜率外推。这不是任意波长重新求解。
 物理谱密度与归一化重建谱在 CIE 边界换算单位，不经过 RGB 压缩。
 能量表 44×32×159 RGBA16F 的布局、数据和硬件插值保持不变。
 

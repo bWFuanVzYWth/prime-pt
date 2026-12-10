@@ -2,7 +2,7 @@ module view_fog_packet;
 import spectrum_packet;
 #include "spectrum_config.slangh"
 
-// 布局由有效通道数决定；以 uint4 读写，N=6 时三个块 / 48 B。
+// 布局由有效通道数决定；以 uint4 读写，N=4 时两个块 / 32 B。
 public static const uint FOG_PACKET_BLOCKS = (2u * SPECTRAL_CHANNELS + 3u) / 4u;
 /// 同一像素、同一样本的波长投影；light 已包含天空修正符号与 1/N。
 public struct FogPacket {

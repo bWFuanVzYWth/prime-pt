@@ -75,6 +75,9 @@ fn opaque_roof_blocks_all_view_fog_inscattering() -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan RT and runtime atmosphere initialization"]
 fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
+    // 消费探针只借用 Params 尾部；由宿主布局生成前缀，不能沿用历史 Air 的偏移。
+    let prefix = std::mem::offset_of!(realtime_pt::Params, rr_jitter);
+    assert_eq!(prefix % 16, 0);
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("view_fog_order.spv");
     let status =
         std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()))
@@ -98,6 +101,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                 "-o",
             ])
             .arg(&out)
+            .arg(format!("-DFOG_PREFIX_BLOCKS={}", prefix / 16))
             .status()?;
     assert!(status.success());
     let code = std::fs::read(out)?;
@@ -206,7 +210,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
     let code = std::fs::read(out)?;
     let mut gpu = RayDispatch::new_instanced(
         None,
-        winit::dpi::PhysicalSize::new(50, 1),
+        winit::dpi::PhysicalSize::new(25, 1),
         true,
         TriangleScene {
             triangles: &[],
@@ -235,7 +239,7 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
         .chunks_exact(16)
         .map(bytemuck::pod_read_unaligned)
         .collect();
-    for group in 0..2 {
+    for group in 0..1 {
         let row = &values[group * 25..group * 25 + 25];
         for lane in 0..4 {
             let sigma = f64::from(row[0][lane]);
@@ -297,7 +301,9 @@ fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() ->
             }
         }
         for (lane, nm) in [670_f64, 720., 780., 830.].into_iter().enumerate() {
-            let t = (nm / 650.).ln() / (670_f64 / 650.).ln();
+            let a = f64::from(atmosphere::SPECTRAL_WAVELENGTHS_NM[2]);
+            let b = f64::from(atmosphere::SPECTRAL_WAVELENGTHS_NM[3]);
+            let t = (nm / a).ln() / (b / a).ln();
             let target = 2e-8_f64 * 2_f64.powf(t);
             let actual = f64::from(row[23][lane]);
             assert!(

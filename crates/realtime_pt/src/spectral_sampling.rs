@@ -74,9 +74,9 @@ impl Distribution {
     }
 }
 impl Tables {
-    /// 借用474行传感器标定；输出独占表，无共享缓存。所有PDF归一化，覆盖其非零响应。
+    /// 借用473行传感器标定；输出独占表，无共享缓存。所有PDF归一化，覆盖其非零响应。
     pub(crate) fn new(observer: &[[f32; 4]]) -> Self {
-        assert_eq!(observer.len(), 474);
+        assert_eq!(observer.len(), 473);
         let cmf: Vec<_> = (360..=830).map(|nm| cie_sample(f64::from(nm))).collect();
         let mut white = [0.; 3];
         let mut y_integral = 0.;

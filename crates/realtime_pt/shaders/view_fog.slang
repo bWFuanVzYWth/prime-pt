@@ -4,22 +4,21 @@ import atmosphere_sampling;
 import atmosphere_view_fog;
 import atmosphere_spectrum;
 
-[[vk::binding(25, 0)]] ConstantBuffer<atmosphere::Params> fog_parameters[2];
-[[vk::binding(26, 0)]] StructuredBuffer<float4> fog_medium[2];
-[[vk::binding(27, 0)]] Texture2D<float4> fog_tau[2];
-[[vk::binding(28, 0)]] Texture3D<float4> fog_source[2];
-[[vk::binding(29, 0)]] Texture2D<float4> fog_mean[2];
-[[vk::binding(30, 0)]] Texture2D<float4> fog_high[2];
+[[vk::binding(25, 0)]] ConstantBuffer<atmosphere::Params> fog_parameters[1];
+[[vk::binding(26, 0)]] StructuredBuffer<float4> fog_medium[1];
+[[vk::binding(27, 0)]] Texture2D<float4> fog_tau[1];
+[[vk::binding(28, 0)]] Texture3D<float4> fog_source[1];
+[[vk::binding(29, 0)]] Texture2D<float4> fog_mean[1];
+[[vk::binding(30, 0)]] Texture2D<float4> fog_high[1];
 [[vk::binding(31, 0)]] SamplerState fog_sampler;
 
 // 视线段限于近场 1024 m；主天空已包含远场完整散射，未加载场景的远端不再发射遮挡查询。
 static const float VIEW_FOG_RANGE_KM = 1.024;
-// 八波段物理解只在 Fog 内存活。发布时投影到与 PT 完全相同的波长样本。
+// 四波段物理解只在 Fog 内存活。发布时投影到与 PT 完全相同的波长样本。
 func publish_view_transport(uint index, atmosphere::ViewFog transport) {
     FogPacket result = {SpectralPacket(1.), SpectralPacket(0.)};
 #if SPECTRAL_SAMPLES_PER_DISPATCH == 1
-    if (any(transport.tau.low > 0.) || any(transport.tau.high > 0.) ||
-        any(transport.light.low > 0.) || any(transport.light.high > 0.)) {
+    if (any(transport.tau.low > 0.) || any(transport.light.low > 0.)) {
         let sample = wavelength_sample(path_sampler());
         let nm = spectral::wavelengths(sample.u, sample.hero);
         spectral::project_atmosphere_transport(transport.light, transport.tau, nm,
@@ -76,20 +75,11 @@ func evaluate_view_transport(uint2 pixel, uint index) -> atmosphere::ViewFog {
     if (sky && visibility == 1.) {
         return result;
     }
-    [unroll] for (uint group = 0; group < 2; ++group) {
-        atmosphere::VolumeField field = {
-            fog_parameters[group], fog_medium[group], fog_tau[group], fog_source[group],
-            fog_mean[group],       fog_high[group],   fog_sampler};
-        let transport =
-            field.view_transport(ray.Direction, params.sun, interval, u, visibility, sky);
-        if (group == 0) {
-            result.light.low = transport.light * params.air.sky_scale;
-            result.tau.low = transport.tau;
-        } else {
-            result.light.high = transport.light * params.air.sky_scale;
-            result.tau.high = transport.tau;
-        }
-    }
+    atmosphere::VolumeField field = {fog_parameters[0], fog_medium[0], fog_tau[0], fog_source[0],
+                                     fog_mean[0],       fog_high[0],   fog_sampler};
+    let transport = field.view_transport(ray.Direction, params.sun, interval, u, visibility, sky);
+    result.light.low = transport.light * params.air.sky_scale;
+    result.tau.low = transport.tau;
     return result;
 }
 [shader("raygeneration")] func raygen_main() {

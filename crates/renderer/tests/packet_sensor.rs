@@ -58,14 +58,14 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
                     debug_info: false,
                 },
                 None,
-                48,
+                32,
                 RayOutput::Hdr(None),
             )?;
             realtime_pt::initialize_tables(&mut dispatch)?;
             for mode in 2..=8 {
                 let mut args = bytemuck::cast_slice(&[mode, 0_u32, 0, 0]).to_vec();
                 args.extend(bytemuck::cast_slice(
-                    &std::array::from_fn::<[f32; 4], 2, _>(|g| {
+                    &std::array::from_fn::<[f32; 4], 1, _>(|g| {
                         atmosphere::Parameters::spectral_group(g)
                             .unwrap()
                             .solar_irradiance()

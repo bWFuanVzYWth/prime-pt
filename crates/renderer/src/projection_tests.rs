@@ -113,8 +113,14 @@ const GLASS: u32 = 1;
 const MIRROR: u32 = 2;
 
 #[test]
-#[ignore = "requires Vulkan RT and PRIME_PT_REFERENCE_RAYGEN frozen before environment relocation"]
+#[ignore = "historical eight-band Air ABI; requires a matching pre-relocation reference"]
 fn environment_relocation_matches_frozen_integrator() -> Result<()> {
+    // 旧快照的 Air 为96 B、八个大气节点。物理标定/ABI改变后不能把旧SPIR-V当等价参考。
+    if std::mem::size_of::<realtime_pt::Air>() != 96
+        || atmosphere::SPECTRAL_WAVELENGTHS_NM.len() != 8
+    {
+        return Err("historical frozen integrator requires the 96-byte/eight-band Air ABI".into());
+    }
     let reference = std::fs::read(
         std::env::var_os("PRIME_PT_REFERENCE_RAYGEN").ok_or("missing PRIME_PT_REFERENCE_RAYGEN")?,
     )?;

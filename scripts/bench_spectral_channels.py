@@ -32,6 +32,7 @@ def main():
             raise RuntimeError('inputs changed: use a new output directory')
     else:
         record = dict(signature=signature, app=str(app), cache=str(cache), scenes=SCENES,
+                      atmosphere_nodes_nm=variants.get('atmosphere_nodes_nm', [430,450,490,550,570,610,650,670]),
                       variants=ordinary, extent=[args.width, args.height], rr=False, view_fog=False,
                       bloom=False, timing_spp=128, timing_seeds=[201, 409, 809],
                       seeds=[101, 313, 577, 853, 1237, 1889, 2567, 4093],

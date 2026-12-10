@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!(
             "/// 游戏默认波长包宽度，与 Slang spectrum_config.slangh 同源。\n\
              pub const SPECTRAL_CHANNELS: u32 = {channels};\n\
-             /// 每像素 FP32 透射率及散射光，按 uint4 补齐；默认六通道为 48 B。\n\
+             /// 每像素 FP32 透射率及散射光，按 uint4 补齐；默认四通道为 32 B。\n\
              pub const VIEW_FOG_BYTES_PER_PIXEL: u32 = (2 * SPECTRAL_CHANNELS).div_ceil(4) * 16;\n"
         ),
     )?;

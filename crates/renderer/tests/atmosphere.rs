@@ -45,8 +45,7 @@ fn deep_night_without_fog_does_not_amplify_spectral_tails() -> Result<()> {
             for row in [0, 64, 128, 192, 255] {
                 for column in [0, 128, 255] {
                     let low = probe_pixel(&mut probe, addresses[0], row, column)?;
-                    let high = probe_pixel(&mut probe, addresses[1], row, column)?;
-                    eprintln!("raw ({column},{row}) {low:?} {high:?}");
+                    eprintln!("raw ({column},{row}) {low:?}");
                 }
             }
             probe.close()?;
@@ -123,23 +122,22 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
     let mut dispatch = sky_probe()?;
     let (_, _, pixels) = dispatch.sky_view_spectrum(0.2, elevation)?;
     assert_ne!(
-        pixels[0], pixels[1],
-        "spectral groups must own distinct outputs"
+        pixels[0], 0,
+        "spectral output must own a valid device address"
     );
     assert_eq!(dispatch.sky_view_spectrum(0.2, elevation)?.2, pixels);
     let low = probe_pixel(&mut dispatch, pixels[0], 159, 51)?.map(f32::exp);
-    let high = probe_pixel(&mut dispatch, pixels[1], 159, 51)?.map(f32::exp);
-    let spectrum: [f32; 8] = std::array::from_fn(|i| if i < 4 { low[i] } else { high[i - 4] });
+    let spectrum = low;
     dispatch.close()?;
     let (model, mapping) = atmosphere::Parameters::sky_view(0.2, elevation);
     let rgb = model.solar_irradiance_rgb();
     let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
-    let source: [[f32; 4]; 2] = std::array::from_fn(|g| {
+    let source: [[f32; 4]; 1] = std::array::from_fn(|g| {
         atmosphere::Parameters::spectral_group(g)
             .unwrap()
             .solar_irradiance()
     });
-    let transfer: [f64; 8] =
+    let transfer: [f64; 4] =
         std::array::from_fn(|k| f64::from(spectrum[k]) / f64::from(source[k / 4][k % 4]));
     let nodes = atmosphere::SPECTRAL_WAVELENGTHS_NM.map(f64::from);
     let mut xyz = [0.; 3];
@@ -148,7 +146,7 @@ fn native_sky_spectrum_matches_cie_integration() -> Result<()> {
         let i = nodes
             .partition_point(|v| *v <= wavelength)
             .saturating_sub(1)
-            .min(6);
+            .min(2);
         let t = (wavelength / nodes[i]).ln() / (nodes[i + 1] / nodes[i]).ln();
         // 独立重建传输，再乘完整D65源谱；不复用GPU重建或旧Bradford矩阵。
         let power = (transfer[i].ln() * (1. - t) + transfer[i + 1].ln() * t).exp()

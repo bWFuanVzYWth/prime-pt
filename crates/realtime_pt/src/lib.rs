@@ -158,7 +158,7 @@ pub const ACCUMULATED_HIT: &[u8] =
 
 // std140 嵌套结构体必须从 16 B 边界开始。
 const _: () = assert!(std::mem::offset_of!(Params, air) == 224);
-const _: () = assert!(std::mem::offset_of!(Params, view_fog) == 328);
+const _: () = assert!(std::mem::offset_of!(Params, view_fog) == 296);
 
 /// Guide 后、PT 前的独立视距雾程序；覆盖率和主 PT 共享，廉价命中只返回几何距离。
 pub fn view_fog(omm: bool, offline: bool, rr: bool) -> [&'static [u8]; 3] {

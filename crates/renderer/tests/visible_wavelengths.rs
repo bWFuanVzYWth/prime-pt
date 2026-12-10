@@ -2,7 +2,7 @@ use laser_engine::vulkan::{RayDispatch, RayOutput, RayProgram, TriangleScene};
 use prime_renderer::Result;
 
 const SIDE: u32 = 256;
-const CHANNELS: usize = 6;
+const CHANNELS: usize = 4;
 
 fn probe() -> Result<RayDispatch> {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("visible_wavelengths.spv");
@@ -52,7 +52,7 @@ fn probe() -> Result<RayDispatch> {
             debug_info: false,
         },
         None,
-        48,
+        32,
         RayOutput::Hdr(None),
     )?;
     realtime_pt::initialize_tables(&mut dispatch)?;
@@ -71,7 +71,7 @@ fn run_at(
 ) -> Result<Vec<[f32; 4]>> {
     let mut args = bytemuck::cast_slice(&[mode, offset.to_bits(), first_lane, 0]).to_vec();
     args.extend(bytemuck::cast_slice(
-        &std::array::from_fn::<[f32; 4], 2, _>(|g| {
+        &std::array::from_fn::<[f32; 4], 1, _>(|g| {
             atmosphere::Parameters::spectral_group(g)
                 .unwrap()
                 .solar_irradiance()
@@ -103,14 +103,15 @@ fn visible_packet_matches_pbrt_and_preserves_spectral_integrals() -> Result<()> 
     // 另测逆 CDF 下端点，积分网格则使用中点，避免左矩形公式的有限分辨率偏差。
     let count = f64::from(SIDE * SIDE);
     let mut integral = [0_f64; 2];
-    for first in [0, 3] {
+    for first in (0..CHANNELS as u32).step_by(3) {
+        let lanes = (CHANNELS - first as usize).min(3);
         let boundary = run_at(&mut dispatch, 0, 0., first)?;
         let boundary_pdf = run_at(&mut dispatch, 1, 0., first)?;
         assert_eq!(
             boundary[0][3], CHANNELS as f32,
             "production default channels"
         );
-        for k in 0..3 {
+        for k in 0..lanes {
             let lane = first as usize + k;
             let (expected_nm, expected_pdf) = reference(lane as f64 / CHANNELS as f64);
             assert!((f64::from(boundary[0][k]) - expected_nm).abs() < 0.003);
@@ -121,7 +122,7 @@ fn visible_packet_matches_pbrt_and_preserves_spectral_integrals() -> Result<()> 
         for (i, (nm, pdf)) in wavelengths.iter().zip(&pdfs).enumerate() {
             assert_eq!(nm[3], CHANNELS as f32);
             assert_eq!(pdf[3], CHANNELS as f32);
-            for k in 0..3 {
+            for k in 0..lanes {
                 let lane = first as usize + k;
                 let u = ((i as f64 + 0.5) / count + lane as f64 / CHANNELS as f64).fract();
                 let (expected_nm, expected_pdf) = reference(u);
@@ -134,7 +135,7 @@ fn visible_packet_matches_pbrt_and_preserves_spectral_integrals() -> Result<()> 
             }
         }
     }
-    // 检查真实 GPU 样本的 1/p 补偿，遗漏或重复乘 1/6、误用 470 都会失败。
+    // 检查真实 GPU 样本的 1/p 补偿，遗漏或重复乘 1/4、误用 470 都会失败。
     for (actual, expected) in integral
         .into_iter()
         .zip([470., (830_f64.powi(2) - 360_f64.powi(2)) / 2.])

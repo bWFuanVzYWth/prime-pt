@@ -16,13 +16,15 @@ struct Args {
     let nm =
         spectral::wavelengths((float(index) + asfloat(args.control.y)) / float(size.x * size.y));
     if (args.control.x <= 1) {
-        float3 result;
+        float3 result = 0.;
         for (uint k = 0; k < 3; ++k) {
+            if (args.control.z + k >= SPECTRAL_CHANNELS)
+                continue;
             let wavelength = packet_lane(nm, args.control.z + k);
             result[k] = args.control.x == 0 ? wavelength
                                             : color::spectrum::visible_wavelength_pdf(wavelength);
         }
-        // 不传 -D，连同默认通道数一起验证，避免测试悄悄固定成旧四通道。
+        // 不传 -D，连同生产默认通道数一起验证。
         film[pixel] = float4(result, float(SPECTRAL_CHANNELS));
     } else {
         let power = args.control.x == 2   ? SpectralPacket(1.)

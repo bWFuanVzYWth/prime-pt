@@ -31,7 +31,7 @@ struct WavelengthSample {
     uint hero;
 };
 
-// 3N+11 个标量（N=6时116 B）：消光保留16 B系数，按需展开，不跨查询保存六通道结果。
+// 3N+11 个标量（N=4时92 B）：消光保留16 B系数，按需展开，不跨查询保存光谱包结果。
 // pdf_weights之和为1；closest-hit不接收这些数据。
 struct PathState {
     SpectralPacket wavelengths, throughput, pdf_weights;
@@ -48,14 +48,14 @@ struct ShadingPoint {
     float3 normal, view;
 };
 
-// 2N+22 个标量（N=6时136 B）：仅在表面着色阶段内存活，无资源指针，无完整 OpaqueState。
+// 2N+22 个标量（N=4时120 B）：仅在表面着色阶段内存活，无资源指针，无完整 OpaqueState。
 // bsdf.ior==0 表示 Lambert；其余由已解码的 metalness/subsurface 决定光学 flow。
 struct PreparedSurface {
     ShadingPoint point;
     openpbr::hwss::State bsdf;
 };
 
-// N+7个标量（N=6时52 B），一个灯族的逐波长贡献；几何阴影只查询一次。
+// N+7个标量（N=4时44 B），一个灯族的逐波长贡献；几何阴影只查询一次。
 struct SpectralShadow {
     float3 origin, direction;
     SpectralPacket contribution;

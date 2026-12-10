@@ -24,9 +24,9 @@ def main():
     for name in ['sampling', 'parameters', 'spectrum']:
         (aliases / f'atmosphere_{name}.slang').write_bytes(
             (engine / f'crates/atmosphere/shaders/{name}.slang').read_bytes())
-    nodes = json.loads((engine/'crates/atmosphere/data/spectral8-provenance.json').read_text())['wavelengths_nm']
+    nodes = json.loads((engine/'crates/atmosphere/data/spectral4-provenance.json').read_text())['wavelengths_nm']
     (aliases/'atmosphere_spectrum_nodes.slang').write_text(
-        'module atmosphere_spectrum_nodes;\npublic static const float SPECTRAL_NODES_NM[8] = {'
+        'module atmosphere_spectrum_nodes;\npublic static const float SPECTRAL_NODES_NM[4] = {'
         + ','.join(f'{v}.0' for v in nodes) + '};\n', encoding='utf-8')
     includes = [prime/'crates/realtime_pt/shaders', aliases, prime/'crates/mc_rt_surface/shaders']
     includes += [engine/f'crates/{name}/shaders' for name in
@@ -40,7 +40,7 @@ def main():
     for path in includes:
         common += ['-I', str(path)]
     version = subprocess.run([compiler, '-version'], capture_output=True, text=True, check=True)
-    record = {'compiler': (version.stdout + version.stderr).strip(),
+    record = {'compiler': (version.stdout + version.stderr).strip(), 'atmosphere_nodes_nm': nodes,
               'sources': {}, 'variants': []}
     for repo in [engine, prime]:
         for path in (repo/'crates').glob('*/shaders/*'):

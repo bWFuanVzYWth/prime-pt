@@ -27,6 +27,7 @@ def main():
     args = parser.parse_args()
     out, tool = args.out.resolve(), args.tool.resolve()
     runs = json.loads((out/'runs.json').read_text(encoding='utf8'))
+    atmosphere_nodes=runs.get('atmosphere_nodes_nm', [430,450,490,550,570,610,650,670])
     if not runs.get('complete'):
         raise RuntimeError('benchmark incomplete')
     cache_path = out/'metric-cache.json'
@@ -188,6 +189,7 @@ def main():
     fragments=dict(EXTENT=f'{width}×{height}',MAIN=main_rows,WINNERS=winners,FIGURES=''.join(figures),DATA=json.dumps(summaries),
                    DRIFT='；'.join(f'{s} 的 PBRT6 前后 ms/spp：{d["drift-start"]:.4f}→{d["drift-end"]:.4f}（{d["change_pct"]:+.2f}%）' for s,d in drift.items()),
                    COMMITS=html.escape(str(runs['commits'])),REF=ref_rows,OUTLIERS=outlier_rows,GALLERY=gallery)
+    document=document.replace('原生大气保持完整八节点及多重散射',f'原生大气保持完整{len(atmosphere_nodes)}节点（'+ '/'.join(map(str,atmosphere_nodes))+' nm）及多重散射')
     for key,value in fragments.items():
         document=document.replace('@@'+key+'@@',value)
     assert '@@' not in document

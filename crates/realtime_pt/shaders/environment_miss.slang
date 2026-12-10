@@ -2,7 +2,7 @@
 func set_environment_query(inout MaterialHit hit, WavelengthSample sample, float pdf = 0.) {
     hit.endpoint.position = float3(sample.u, float(sample.hero), pdf);
 }
-// 只写 N 个有效槽位，不为六通道结果构造/回写九项临时数组。
+// 只写 N 个有效槽位，不构造/回写九项临时数组。
 // 命中分支只消费 closest-hit 写回的真实几何；miss 不承诺其余槽位的值。
 func store_environment(inout MaterialHit hit, SpectralPacket value) {
 #define F(i)                                                                                       \

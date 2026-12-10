@@ -1,18 +1,16 @@
 use atmosphere::Parameters;
 use bytemuck::{Pod, Zeroable};
 
-/// 设备持有两组原生float4 SkyView与八波段太阳谱；disk是1−cos(角半径)。
+/// 设备持有一组原生float4 SkyView与四波段太阳谱；disk是1−cos(角半径)。
 #[repr(C)]
 #[derive(Clone, Copy, Default, Zeroable, Pod)]
 pub struct Air {
     sky_low: u64,
-    sky_high: u64,
     parameters: u64,
     mapping: u64,
     sky_scale: f32,
     horizon: f32,
-    spectral_padding: [u32; 2],
-    solar_spectrum: [[f32; 4]; 2],
+    solar_spectrum: [f32; 4],
     disk: f32,
     sun_enabled: f32,
     simple_sun: f32,
@@ -50,13 +48,12 @@ impl Air {
         let horizon = -(h * (2. * radius + h)).sqrt() / (radius + h);
         let mu = sun[1].clamp(-1., 1.);
         let (parameters, mapping, sky) = if sun == [0.; 3] {
-            (0, 0, [0; 2])
+            (0, 0, [0; 1])
         } else {
             dispatch.sky_view_spectrum(h, mu.asin())?
         };
         let mut result = Self {
             sky_low: sky[0],
-            sky_high: sky[1],
             parameters,
             mapping,
             horizon,
@@ -65,17 +62,17 @@ impl Air {
         // 只沿用旧场景的曝光标定标量；下方太阳与天空谱不由此RGB重建。
         let rgb = p.solar_irradiance_rgb();
         let scale = 8. / (0.2627002 * rgb[0] + 0.67799807 * rgb[1] + 0.059301715 * rgb[2]);
-        result.sky_scale = if sky == [0; 2] { 0. } else { scale };
+        result.sky_scale = if sky == [0; 1] { 0. } else { scale };
         let angle = p.sun_angular_radius();
         result.disk = 2. * (0.5 * angle).sin().powi(2);
-        if sky != [0; 2] && mu.asin() + angle > horizon.asin() {
-            result.solar_spectrum = dispatch.sky_sun_spectrum(h, mu, scale)?;
-            result.sun_enabled = f32::from(result.solar_spectrum.iter().flatten().any(|&x| x > 0.));
+        if sky != [0; 1] && mu.asin() + angle > horizon.asin() {
+            result.solar_spectrum = dispatch.sky_sun_spectrum(h, mu, scale)?[0];
+            result.sun_enabled = f32::from(result.solar_spectrum.iter().any(|&x| x > 0.));
         }
         Ok(result)
     }
 }
 
-// 与Slang的std140嵌套Air一致：四个地址32B，标量/显式padding16B，八波段32B，末尾标量16B。
-const _: () = assert!(std::mem::size_of::<Air>() == 96);
-const _: () = assert!(std::mem::offset_of!(Air, solar_spectrum) == 48);
+// 与Slang的std140嵌套Air一致：三个地址24B，两个标量8B，四波段16B，末尾标量16B。
+const _: () = assert!(std::mem::size_of::<Air>() == 64);
+const _: () = assert!(std::mem::offset_of!(Air, solar_spectrum) == 32);

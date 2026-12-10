@@ -1,7 +1,10 @@
 import view_fog_packet;
 import spectrum_packet;
+#ifndef FOG_PREFIX_BLOCKS
+#error FOG_PREFIX_BLOCKS must match the current Params layout
+#endif
 struct Probe {
-    float4 prefix[20];
+    float4 prefix[FOG_PREFIX_BLOCKS];
     float2 jitter;
     uint4 *records;
 };

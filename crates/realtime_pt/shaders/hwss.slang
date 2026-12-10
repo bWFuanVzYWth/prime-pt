@@ -74,7 +74,7 @@ func sampling_pdf(float nm, uint distribution) -> float {
 }
 // PBRT-v4 5f7a606 util/spectrum.h::SampledWavelengths::SampleVisible 的 CDF 循环移位：
 // https://github.com/mmp/pbrt-v4/blob/5f7a606/src/pbrt/util/spectrum.h
-// 默认 N=6 是实测选择（PBRT 默认4）；RBA 2009 §5.4 Eq.(8) 的 PDF/逆 CDF 在引擎
+// 默认 N=4；RBA 2009 §5.4 Eq.(8) 的 PDF/逆 CDF 在引擎
 // color/shaders/visible_wavelengths.slang。与 HWSS 2014 原始波长空间等距移位须区分。
 func wavelength(float u, uint lane) -> float {
     let up = frac(u + float(lane) / float(SPECTRAL_CHANNELS));
@@ -156,7 +156,7 @@ public func evaluate_coefficient(CoefficientSpectrum value, SpectralPacket nm) -
 public func coefficient(float3 rgb, SpectralPacket nm) -> SpectralPacket {
     return evaluate_coefficient(unbounded_coefficients(rgb), nm);
 }
-/// 空气是精确恒等输运，不展开六通道或执行 exp；其余介质保持原来的 Beer 衰减。
+/// 空气是精确恒等输运，不展开光谱包或执行 exp；其余介质保持原来的 Beer 衰减。
 public func transmittance(CoefficientSpectrum extinction, SpectralPacket nm, float distance)
     -> SpectralPacket {
     if (extinction.scale == 0.)
@@ -173,10 +173,10 @@ public func emission(float3 rgb, SpectralPacket nm) -> SpectralPacket {
 #undef F
     return result;
 }
-/// 八节点保存完整多重散射辐亮度；先重建传输系数，再乘完整D65谱，不经过RGB压缩。
+/// 四节点保存完整多重散射辐亮度；先重建传输系数，再乘完整D65谱，不经过RGB压缩。
 /// 必须除以求解使用的同一太阳源谱；直接log-log插值D65辐亮度会重新引入白点误差。
 public func native_spectrum(atmosphere::Spectrum values, SpectralPacket nm) -> SpectralPacket {
-    atmosphere::Spectrum source = {spectrum_observer[472], spectrum_observer[473]};
+    atmosphere::Spectrum source = {spectrum_observer[472]};
     let scale = spectrum_observer[471].x * spectrum_observer[471].y;
     SpectralPacket result = SpectralPacket(0.);
 #define F(i)                                                                                       \
@@ -190,15 +190,15 @@ public func native_spectrum(atmosphere::Spectrum values, SpectralPacket nm) -> S
 #undef F
     return result;
 }
-/// Fog 投影共享波长区间、零谱判定与太阳归一化；原生八节点值只在该阶段内存活。
+/// Fog 投影共享波长区间、零谱判定与太阳归一化；原生四节点值只在该阶段内存活。
 public func project_atmosphere_transport(atmosphere::Spectrum light, atmosphere::Spectrum tau,
                                          SpectralPacket nm, out SpectralPacket transmission,
                                          out SpectralPacket radiance) {
-    atmosphere::Spectrum source = {spectrum_observer[472], spectrum_observer[473]};
-    atmosphere::Spectrum transfer = {light.low / source.low, light.high / source.high};
+    atmosphere::Spectrum source = {spectrum_observer[472]};
+    atmosphere::Spectrum transfer = {light.low / source.low};
     let scale = spectrum_observer[471].x * spectrum_observer[471].y;
-    let has_tau = any(tau.low > 0.) || any(tau.high > 0.);
-    let has_light = any(transfer.low > 0.) || any(transfer.high > 0.);
+    let has_tau = any(tau.low > 0.);
+    let has_light = any(transfer.low > 0.);
     transmission = SpectralPacket(1.);
     radiance = SpectralPacket(0.);
 #define F(i)                                                                                       \
@@ -238,9 +238,9 @@ public func to_linear_bt709(SpectralPacket radiance, SpectralPacket nm, uint her
 #define F(i) power[i % 3] += 3. * packet_lane(radiance, i);
     PACKET_EACH(F)
 #undef F
-    xyz = power.x * spectrum_observer[474u + hero % 3u].xyz +
-          power.y * spectrum_observer[474u + (hero + 1u) % 3u].xyz +
-          power.z * spectrum_observer[474u + (hero + 2u) % 3u].xyz;
+    xyz = power.x * spectrum_observer[473u + hero % 3u].xyz +
+          power.y * spectrum_observer[473u + (hero + 1u) % 3u].xyz +
+          power.z * spectrum_observer[473u + (hero + 2u) % 3u].xyz;
 #else
 #define F(i) xyz += packet_lane(radiance, i) * sensor_weight(packet_lane(nm, i), i);
     PACKET_EACH(F)
