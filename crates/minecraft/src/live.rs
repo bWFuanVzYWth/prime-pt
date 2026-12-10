@@ -1,5 +1,5 @@
 //! Minecraft FFM 入口。ClientSession 串行化所有调用，设备相关调用限于渲染线程。
-use prime_pt::{App, BorrowedDevice, CameraSnapshot};
+use prime_pt::{App, BorrowedDevice, CameraSnapshot, SamplingStrategies};
 fn status(result: prime_pt::Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
@@ -23,7 +23,12 @@ pub unsafe extern "C" fn prime_device(
     renderer: i32,
     omm: i32,
     ser: i32,
+    sampling: u32,
 ) -> *mut App {
+    let Some(sampling) = SamplingStrategies::from_bits(sampling) else {
+        eprintln!("prime_pt: unknown sampling strategy");
+        return std::ptr::null_mut();
+    };
     let host = BorrowedDevice {
         instance,
         physical,
@@ -34,8 +39,8 @@ pub unsafe extern "C" fn prime_device(
         shader_reorder: ser != 0,
     };
     let result = match renderer {
-        0 | 2 => unsafe { App::new(host, prime_pt::Renderer::RealtimePt) },
-        1 => unsafe { App::new(host, prime_pt::Renderer::VanillaRt) },
+        0 | 2 => unsafe { App::new(host, prime_pt::Renderer::RealtimePt, sampling) },
+        1 => unsafe { App::new(host, prime_pt::Renderer::VanillaRt, sampling) },
         _ => Err("unknown renderer".into()),
     };
     match result {
@@ -184,7 +189,13 @@ pub unsafe extern "C" fn prime_frame(
             [min_y, max_y],
         )
     } {
-        Ok(prime_pt::FrameStatus::Submitted) => 1,
+        Ok(prime_pt::FrameStatus::Submitted) => {
+            if unsafe { (*app).snapshot_active() } {
+                2
+            } else {
+                1
+            }
+        }
         Ok(_) => 0,
         Err(error) => status(Err(error)),
     }

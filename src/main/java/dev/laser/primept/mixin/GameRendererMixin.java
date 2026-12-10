@@ -11,6 +11,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class GameRendererMixin {
     @Inject(method = {"close", "setLevel"}, at = @At("HEAD"))
     private void primept$reset(CallbackInfo ci) {
-        ClientSession.reset();
+        ClientSession.worldChanged();
+    }
+
+    @Inject(method = "renderItemInHand", at = @At("HEAD"), cancellable = true)
+    private void primept$hideSnapshotHands(CallbackInfo ci) {
+        if (ClientSession.hideSnapshotHands())
+            ci.cancel();
     }
 }

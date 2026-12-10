@@ -78,7 +78,7 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
         if (hit.color.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk)
             expected =
                 expected + params.air.sun_spectrum(returned_nm) *
-                               (pdf > 0. ? lighting::power_weight(pdf, lighting::sun_pdf()) : 1.);
+                               (pdf > 0. ? pt::power_heuristic(pdf, lighting::sun_pdf()) : 1.);
     } else {
         SpectralShadow shadow = {float3(0.), direction, SpectralPacket(0.25), 100.};
         let rgb = pixel.x < 64 ? float3(0.) : float3(1.25, 0.05, 10.);

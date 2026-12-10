@@ -14,13 +14,10 @@ public final class SolarSettings {
 
     /** 沿用旧项目北纬 30°、春分的默认轨迹，季节由用户明确设置。 */
     public SolarSettings() {
-        latitude = DisplaySettings.option(
-            "Prime Solar Latitude", "prime-pt-solar-latitude.txt", -90, 90, 30, "°",
-            "Observer latitude. Positive values are north of the equator.");
-        longitude = DisplaySettings.option(
-            "Prime Solar Ecliptic Longitude", "prime-pt-solar-longitude.txt", 0, 359, 0, "°",
-            "Season: 0 spring equinox, 90 summer solstice, 180 autumn equinox, 270 winter "
-                + "solstice (northern hemisphere).");
+        latitude =
+            DisplaySettings.option("latitude", "prime-pt-solar-latitude.txt", -90, 90, 30, "°");
+        longitude = DisplaySettings.option("solar_longitude", "prime-pt-solar-longitude.txt", 0,
+                                           359, 0, "°");
     }
 
     /**

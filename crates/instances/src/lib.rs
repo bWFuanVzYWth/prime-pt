@@ -3,6 +3,7 @@
 use laser_engine::vulkan::{AffineInstance, InstanceTransforms, SimilarityInstance, Translation};
 use prime_renderer::{LiveRenderer, Result};
 use terrain::Terrain;
+mod features;
 mod frame;
 mod models;
 /// 本轮准备发布的静态几何与平移实例，生命周期截止于同步发布返回。
@@ -16,6 +17,8 @@ pub struct Instances {
     bone_gain: Vec<f32>,
     skins: Vec<u64>,
     last_frame: Vec<u8>,
+    feature_geometry: Option<prime_renderer::RayGeometry>,
+    feature_source: Vec<u8>,
 }
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
     let (v, tail) = bytes

@@ -45,7 +45,7 @@ func execute_mis(inout EmissionMisCall data) {
 #endif
 #endif
 #if (defined(CALLABLE_KIND) && (CALLABLE_KIND == 3 || CALLABLE_KIND == 4)) || (AB_INLINE & 24)
-func execute_vertex(inout VertexCall data) {
+func execute_vertex<let primary_lane : int = -1>(inout VertexCall data) {
     let input = data.surface;
     MaterialHit hit = {};
     hit.endpoint = input.point.endpoint;
@@ -65,7 +65,7 @@ func execute_vertex(inout VertexCall data) {
     let wi = openpbr::kernel::to_local(frame, input.point.view);
     openpbr::hwss::DirectionSample proposal = {};
     if (data.keep_sampling != 0)
-        proposal = openpbr::hwss::sample_direction(wi, data.random, bsdf);
+        proposal = openpbr::hwss::sample_direction<primary_lane>(wi, data.random, bsdf);
     let geometric = dot(input.point.endpoint.normal, input.point.view) < 0.
                         ? -input.point.endpoint.normal
                         : input.point.endpoint.normal;
@@ -85,13 +85,14 @@ func execute_vertex(inout VertexCall data) {
             continue;
         let wo = scatter ? proposal.direction : openpbr::kernel::to_local(frame, world_direction);
         // 离散质量与 VNDF 导体结果来自方向选择阶段，其余方向只进入这一处连续 evaluate。
-        let value =
-            scatter && proposal.evaluated ? proposal.value : openpbr::hwss::evaluate(wi, wo, bsdf);
+        let value = scatter && proposal.evaluated
+                        ? proposal.value
+                        : openpbr::hwss::evaluate<primary_lane>(wi, wo, bsdf);
         if (!scatter) {
             let density = dot(data.posterior, value.pdf);
             let response =
                 value.response *
-                ((data.keep_sampling != 0 ? lighting::power_weight(light_pdf, density) : 1.) /
+                ((data.keep_sampling != 0 ? lighting::mis_weight(light_pdf, density) : 1.) /
                  light_pdf);
             if (slot == 0)
                 data.lamp = response;

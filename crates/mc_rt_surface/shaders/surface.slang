@@ -29,6 +29,10 @@ public static const uint SINGLE_SIDED = 1u << 25;
 static const uint TILED = 1u << 26;
 static const uint OVERLAY = 1u << 27;
 public static const uint TRANSLUCENT = 1u << 28;
+// 动态网格用属性头的独立标记。面方向完整保留给地形。
+static const uint FEATURE_HEADER = 1u << 30;
+public static const uint FEATURE_NO_SHADOW = 8u;
+public static const uint FEATURE_BEAM = 16u;
 public static const float CUTOUT_ALPHA = 0.5;
 
 // 普通面使用四对 UV，合并面在同一列存放矩形描述。规则表内的偏移相对于表首。
@@ -45,6 +49,9 @@ public struct Face {
         return words + 1 + 6 * quad;
     }
 };
+public func world_feature(Face face) -> bool {
+    return (face.words[0] & FEATURE_HEADER) != 0;
+}
 public func load_face(instance : uint, primitive : uint) -> Face {
     var words = geometries[instance].words;
     var quad = primitive >> 1;
@@ -59,7 +66,7 @@ public func load_face(instance : uint, primitive : uint) -> Face {
     }
     let fixedRect = (words[0] >> 31) != 0;
     return {words,     quad,  fixedRect ? words[1 + 6 * quad] : words[1 + quad],
-            fixedRect, first, words[0] & 0x7fffffffu,
+            fixedRect, first, words[0] & 0x3fffffffu,
             0,         true};
 }
 
@@ -106,7 +113,7 @@ func hit_face<let coverage_only : bool>(uint instance, uint primitive, bool stat
             uniform_flags = ((coverage << 8) & mask) == 0;
         }
     } else {
-        count = words[0] & 0x7fffffffu;
+        count = words[0] & 0x3fffffffu;
     }
     uint flags;
     [branch] if (uniform_flags) flags = coverage;
@@ -396,6 +403,27 @@ public struct Surface<let linear_rgb : bool, let attribute_words : uint> {
                                policy, selected);
 
         let coord = quad_uv(uv, primitive, bary);
+        if (world_feature(face)) {
+            let data = records + (8 + attribute_words) * count + 5 * face.quad;
+            let middle = 2 + (primitive & 1);
+            let tint = (1. - bary.x - bary.y) * tint_argb(data[1]) +
+                       bary.x * tint_argb(data[middle]) + bary.y * tint_argb(data[middle + 1]);
+            let source = data[0];
+            if (source == 0xfffffffeu)
+                return sample_atlas(blockAtlas, coord, tint, 0);
+            if (source == 0xfffffffdu)
+                return sample_atlas(itemAtlas, coord, tint, 2);
+            if (source == 0xffffffffu)
+                return {tint, 0, int2(0), 3};
+            let image = face.words + source;
+            let size = uint2(image[0], image[1]);
+            let wrapped = (face.flags & FEATURE_BEAM) != 0 ? frac(coord) : saturate(coord);
+            let at = min(uint2(wrapped * float2(size)), size - 1);
+            let rgba = image[2 + at.y * size.x + at.x];
+            let texel =
+                float4(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, rgba >> 24) / 255.;
+            return {decode_texel(texel) * tint, 0, int2(at), 3};
+        }
         let tint = float4(tint_rgb(face.flags), 1);
         // 动态帧头按粒子起点、骨骼起点、骨骼终点排列。其余实例采样方块图集。
         if (policy.source == TextureSource.Particle)

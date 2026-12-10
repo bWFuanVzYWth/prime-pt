@@ -116,7 +116,9 @@ public func radiance(Face face, uint instance, uint primitive, float2 bary, UvSe
     let opacity = (face.flags & (CUTOUT | TRANSLUCENT)) == CUTOUT && texel.a < CUTOUT_ALPHA
                       ? float(dielectric::entry_at(sampled) != 0)
                       : 1.;
-    let preset = material_texel<true>(sampled, face.flags);
+    mers::Sample preset = {};
+    if (!world_feature(face))
+        preset = material_texel<true>(sampled, face.flags);
     return rec2020(texel.rgb) * (gain(face, instance, sampled, preset) * opacity);
 }
 

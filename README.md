@@ -33,7 +33,17 @@ VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient`
 .\gradlew.bat runClient "-Pworld=Shader Test"
 ```
 
-视频设置中的 **Prime Renderer** 可以切换 **Off**（原版光栅，默认）、**Realtime PT**（1 spp 路径追踪）、**Realtime PT + DLSS RR** 和 **Vanilla RT**。选择保存在 `config/prime-pt-first-hit.txt`，旧值 `true` 和已退役的 ReSTIR 配置会载入 Realtime PT。开启后以玩家的三维位置规划多个 4×4×4 section 批次。三个轴都按世界网格对齐，垂直范围裁剪到当前维度。当前实时几何使用 LOD0。关闭后恢复原版画面。
+视频设置的 **Prime PT · 渲染** 栏包含 **路径追踪** 开关与 **渲染模式**。开启后可切换 **实时**（默认 1 spp）和 **离线快照**，实时模式还可通过 **降噪器** 开启 DLSS 光线重建。关闭路径追踪时，**原版光追** 决定使用光追可见性或原版光栅。渲染器偏好保存在 `config/prime-pt-render.properties`，首次启动会读取旧的 `config/prime-pt-first-hit.txt`。开启后以玩家的三维位置规划多个 4×4×4 section 批次。三个轴都按世界网格对齐，垂直范围裁剪到当前维度。当前实时几何使用 LOD0。
+
+选择 **离线快照** 后，Prime 先发布已加载区块的建网结果，再固定场景、相机、日照和纹理，在完整窗口分辨率上继续累积。游戏逻辑照常运行。切回实时模式后重新处理世界更新，调整窗口尺寸会重新开始累积。离线快照随世界会话结束。
+
+**采样** 栏的 **MIS 启发式** 支持平方启发式（默认）和平衡启发式。**俄罗斯轮盘赌** 和 **菲涅尔采样** 都支持平方根（默认）和线性概率。菲涅尔选项改变透明界面反射与透射的抽样概率，贡献仍按实际 PDF 加权。三个选项由 Vulkan 在创建 PT 管线时特化，切换会重建 PT 会话并重新开始快照累积。
+
+**首表面 2 spp** 默认关闭，可用 `/pt primary_2spp on` 在实时 PT（含 DLSS RR）中启用。两个独立光追 pass 共用相机采样点，首个不透明表面分别选择界面反射和进入材质内部的提案，纯金属和纯漫反射由两条路径共同采样。透明界面按所选菲涅尔 CDF 分层，后续反弹仍使用普通提案。两条路径按完整混合 PDF 加权，第二个 pass 在显示变换或 RR 之前输出线性均值。关闭时沿用 1 spp 管线，离线快照始终保持原采样路径。
+
+游戏内输入 `/pt` 查看设置命令，按 Tab 补全。不带值的命令会显示当前设置，例如 `/pt mis`。设置可通过 `/pt enabled on`、`/pt mode offline`、`/pt mis balance`、`/pt roulette linear` 或 `/pt fresnel sqrt` 直接修改。性能、光照和显示选项也可通过命令查询和修改，参数见菜单提示。
+
+告示牌文字、物品展示框、地图、画和信标光柱进入光追场景。发光物品继续参与局部灯光采样。文字和信标光柱允许阴影射线穿过，牌板和信标底座仍会投影。
 
 独立的 `crates/mers` 提供 MERS 通道、动画帧与 mip 平面、辅助图，以及 Java 26.3 的 1,841 项原版预设。`crates/labpbr` 将 LabPBR 镜面和法线编码解码成同一套数据类型。原版注册表来自旧 Prime 的冻结资源，按 block/item 图集的实际 sprite ID 与独立动画时钟查找，使用命中底色所选的同一纹素。MERS alpha 是次表面散射权重。实时路径对薄片使用薄层 SSS，厚表面或厚度未知时将该份额回退为原底色的漫反射，保留界面反射和金属度。辅助图提供切线法线、分布粗糙度和 IOR。原版纹理被资源包覆盖时保留宿主贴图。重新打包使用 `python scripts/import_vanilla_pbr.py <旧项目的vanilla_pbr目录> <26.3原始客户端JAR>`，来源锁和许可随数据保存在 `crates/mers/assets/vanilla_pbr`。
 
@@ -111,15 +121,15 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 `--eye` 和 `--target` 使用世界方块坐标，省略时从非空区块自动取景。`--radius` 限制目标点周围载入的水平范围，单位为方块。`--ms` 是预热后用于累积完整样本的墙钟预算，以 GPU 围栏确认完成。至少渲染 1 spp，因此极短预算可能被一个样本超过。线性浮点均值在读回前一次转换为 sRGB。命令同时输出实际 spp、累积耗时与包含缓存读取、建场、预热和 PNG 编码的总耗时。
 
-在游戏的 **Prime Renderer** 选择 **Realtime PT + DLSS RR**，或在离屏工具传入 `--rr`。此模式使用DLSS Performance 超分辨率，每帧重建 1 spp 线性 HDR，随后自动曝光和 Prime DRT。运动验收可以使用 `--rr --strafe 6 --yaw 3`。构建前按相邻引擎的 `crates/streamline/README.md` 安装已锁定的 NVIDIA SDK。
+在游戏中开启 **路径追踪**，将 **渲染模式** 设为 **实时**，再把 **降噪器** 设为 **DLSS 光线重建**。离屏工具使用 `--rr`。此模式使用 DLSS Performance 超分辨率，每帧重建 1 spp 线性 HDR，随后自动曝光和 Prime DRT。运动验收可以使用 `--rr --strafe 6 --yaw 3`。构建前按相邻引擎的 `crates/streamline/README.md` 安装已锁定的 NVIDIA SDK。
 
-视频设置 **Prime DRT Hue Compensation** 调整色相恢复比例，范围 0–100%，默认 50%；**Prime DRT Saturation Compensation** 调整 HSV 饱和倍率的增量，范围 −100–50%，默认 0%，−100% 为灰度。两项在 Realtime PT 和 DLSS RR 中即时生效，保留曝光适应和渲染历史，分别保存到 `config/prime-pt-drt-hue.txt` 与 `config/prime-pt-drt-saturation.txt`。这些配置属于游戏客户端；离屏工具沿用引擎默认值。
+视频设置 **色相补偿** 调整色相恢复比例，范围 0–100%，默认 50%；**饱和度** 调整 HSV 饱和倍率的增量，范围 −100–50%，默认 0%，−100% 为灰度。两项在 Realtime PT 和 DLSS RR 中即时生效，保留曝光适应和渲染历史，分别保存到 `config/prime-pt-drt-hue.txt` 与 `config/prime-pt-drt-saturation.txt`。这些配置属于游戏客户端；离屏工具沿用引擎默认值。
 
-视频设置 **Prime Solar Latitude** 调整观测纬度（北为正，−90–90°，默认 30°）；**Prime Solar Ecliptic Longitude** 调整季节（0° 春分、90° 夏至、180° 秋分、270° 冬至，按北半球命名，默认 0°）。太阳轨迹沿用引擎 `atmosphere::SolarOrbit`，按 Minecraft 的 Overworld 时钟作为当地视太阳时：0 tick 为 6:00，6000 tick 为正午。方向遵循 Minecraft 的东 +X、上 +Y、南 +Z，保留地平线以下的太阳方向及极昼／极夜。不从现实日期推算季节，不改变服务器时钟；无天空维度不启用太阳。配置保存在 `config/prime-pt-solar-latitude.txt`、`config/prime-pt-solar-longitude.txt`，修改后逐帧生效。Vanilla RT 保留原版光照。
+视频设置 **观测纬度** 调整观测纬度（北为正，−90–90°，默认 30°）；**太阳黄经** 调整季节（0° 春分、90° 夏至、180° 秋分、270° 冬至，按北半球命名，默认 0°）。太阳轨迹沿用引擎 `atmosphere::SolarOrbit`，按 Minecraft 的 Overworld 时钟作为当地视太阳时：0 tick 为 6:00，6000 tick 为正午。方向遵循 Minecraft 的东 +X、上 +Y、南 +Z，保留地平线以下的太阳方向及极昼／极夜。不从现实日期推算季节，不改变服务器时钟；无天空维度不启用太阳。配置保存在 `config/prime-pt-solar-latitude.txt`、`config/prime-pt-solar-longitude.txt`，修改后逐帧生效。Vanilla RT 保留原版光照。
 
-**Prime Circular Bloom** 默认 **On**，可在视频设置关闭，保存到 `config/prime-pt-circular-bloom.txt`。采用旧项目同一宽带圆孔 Airy 近似：5×5 近场残差和九层二项式远翼，所有有效线性 HDR 像素参加能量守恒的滤波；画外为黑色，越界光量随裁切丢失。滤镜位于 RR 重建后、自动测光与 Prime DRT 前，工作图按尺寸复用，不反馈到 PT／RR 历史。PNG 包含该效果，EXR 保留滤镜前的线性 HDR。离屏工具同样默认开启，可用 `--no-bloom` 关闭；太阳可直接指定 `--sun`，或用 `--solar-ticks 6000 --solar-latitude 30 --solar-longitude 90` 生成夏至正午方向。离屏工具沿用自己的参数，不读取游戏配置。
+**圆孔泛光** 默认 **On**，可在视频设置关闭，保存到 `config/prime-pt-circular-bloom.txt`。采用旧项目同一宽带圆孔 Airy 近似：5×5 近场残差和九层二项式远翼，所有有效线性 HDR 像素参加能量守恒的滤波；画外为黑色，越界光量随裁切丢失。滤镜位于 RR 重建后、自动测光与 Prime DRT 前，工作图按尺寸复用，不反馈到 PT／RR 历史。PNG 包含该效果，EXR 保留滤镜前的线性 HDR。离屏工具同样默认开启，可用 `--no-bloom` 关闭；太阳可直接指定 `--sun`，或用 `--solar-ticks 6000 --solar-latitude 30 --solar-longitude 90` 生成夏至正午方向。离屏工具沿用自己的参数，不读取游戏配置。
 
-**Prime Aerial Perspective** 默认 **On**，在 Guide 后、PT 前沿主视线随机采样一个空气点，并光追判断太阳遮挡，形成淡的视距雾和体积光。复用八波段大气与完整多重散射，遮挡时同时关闭直接和多重散射源项、仅保留消光，避免洞穴漏光。覆盖首个表面前最多 1024 m 的空气段；天空只修正被遮挡的近场散射，避免重复叠雾。RR 复用 Guide 的真实首交距离；水下相机跳过空气雾。设置保存到 `config/prime-pt-view-fog.txt`，离屏用 `--no-view-fog` 关闭。该效果属于光照，PNG 与线性 EXR 均会包含；泛光仍仅作用于显示输出。
+**大气透视** 默认 **On**，在 Guide 后、PT 前沿主视线随机采样一个空气点，并光追判断太阳遮挡，形成淡的视距雾和体积光。复用八波段大气与完整多重散射，遮挡时同时关闭直接和多重散射源项、仅保留消光，避免洞穴漏光。覆盖首个表面前最多 1024 m 的空气段；天空只修正被遮挡的近场散射，避免重复叠雾。RR 复用 Guide 的真实首交距离；水下相机跳过空气雾。设置保存到 `config/prime-pt-view-fog.txt`，离屏用 `--no-view-fog` 关闭。该效果属于光照，PNG 与线性 EXR 均会包含；泛光仍仅作用于显示输出。
 
 加上 `--reproject --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。固定中心射线判断前一帧的同一静态四边形或天空，四邻域通过检查的线性历史按权重融合。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
 
@@ -145,7 +155,7 @@ Realtime PT 在构建时分别编译实时着色、离屏累积和 RR 光学导�
 
 ## Opacity micromap
 
-视频设置里的 **Prime OMM** 默认为 **Auto**。宿主在创建 Vulkan 设备时协商 `VK_EXT_opacity_micromap` 及其 `micromap` 特性；支持时 Realtime PT 和 Vanilla RT 可以使用 OMM，选择 **Off** 则使用软件 alpha 判定。离线回放使用相同选择，命令行参数为 `--omm auto` 和 `--omm off`。
+视频设置里的 **不透明度微网格** 默认为 **Auto**。宿主在创建 Vulkan 设备时协商 `VK_EXT_opacity_micromap` 及其 `micromap` 特性；支持时 Realtime PT 和 Vanilla RT 可以使用 OMM，选择 **Off** 则使用软件 alpha 判定。离线回放使用相同选择，命令行参数为 `--omm auto` 和 `--omm off`。
 
 发布构建预编译两种渲染器的 OMM、SER 开关组合。any-hit 按 OMM 选择，miss 和 closest-hit 由各组合共享。进入世界或切换选项时，模组按当前设置创建管线，并烘焙本资源代的纹理覆盖模板与模型 BLAS。新加载或被编辑的区块沿用现有的分帧建网和 BLAS 发布流程。
 
@@ -153,13 +163,13 @@ Realtime PT 在构建时分别编译实时着色、离屏累积和 RR 光学导�
 
 ## Shader Execution Reordering
 
-视频设置 **Prime SER** 默认为 **Auto**。当设备支持 `VK_EXT_ray_tracing_invocation_reorder`、启用对应特性，并且驱动报告 `REORDER` 时，Realtime PT 和 Vanilla RT 会在遍历结束、调用材质着色器之前请求重排。Realtime PT 的阴影射线只判断可见性，沿用普通追踪。选择 **Off** 可单独关闭 SER，场景就绪日志会列出 OMM 与 SER 的实际状态。离线回放支持 `--ser auto` 和 `--ser off`。
+视频设置 **着色器执行重排** 默认为 **Auto**。当设备支持 `VK_EXT_ray_tracing_invocation_reorder`、启用对应特性，并且驱动报告 `REORDER` 时，Realtime PT 和 Vanilla RT 会在遍历结束、调用材质着色器之前请求重排。Realtime PT 的阴影射线只判断可见性，沿用普通追踪。选择 **Off** 可单独关闭 SER，场景就绪日志会列出 OMM 与 SER 的实际状态。离线回放支持 `--ser auto` 和 `--ser off`。
 
 ## 实时捕获边界
 
 - Java 按 Rust 请求转发原版方块及生物群系的调色板和压缩存储字。资源换代时转发模型、状态属性、遮挡形状、生物群系颜色目录与采样参数。Rust 依据 Minecraft 26.3 的原版规则选择群系、计算颜色和面遮挡。
 - 区块管理器持有每批的 section 网格、着色属性和 BLAS。局部修改只捕获受影响的 section，重建所属批次的 BLAS。发布时从待生效的覆盖集合构建 TLAS，复用其余 BLAS。内部及一圈邻域共 6×6×6 个 section 必须同时就绪。MC 26.3 的 FULL 列提供维度高度内的全部 section，因此捕获前检查 36 列；缺列时挂起请求，直到加载通知补齐再捕获。已知空气和高度范围外按空处理。
-- 视频设置 **Prime Build Budget** 手动控制每帧可请求的 virtual section 数量，默认 8，范围 0–64。一个 virtual section 约含 4×4×4 个 Minecraft section。6×6 列全部 FULL 后，同一请求的脏槽共享一份带边界的压缩邻域。缺列的请求挂起等待通知。帧 N 完成规划和原始捕获，在绘制前把整批派给 Rayon，并行解码、建网和准备材质。帧 N+1 可以先规划并捕获新请求，绘制前才等待上一批、验证编辑或移动撤销的票据、录制上传并发布。每次至多一批在途。额度耗尽仍发布已完成的覆盖并清退域外区块。调节预算即时生效。
+- 视频设置 **区块建网额度** 手动控制每帧可请求的 virtual section 数量，默认 8，范围 0–64。一个 virtual section 约含 4×4×4 个 Minecraft section。6×6 列全部 FULL 后，同一请求的脏槽共享一份带边界的压缩邻域。缺列的请求挂起等待通知。帧 N 完成规划和原始捕获，在绘制前把整批派给 Rayon，并行解码、建网和准备材质。帧 N+1 可以先规划并捕获新请求，绘制前才等待上一批、验证编辑或移动撤销的票据、录制上传并发布。每次至多一批在途。额度耗尽仍发布已完成的覆盖并清退域外区块。调节预算即时生效。
 - 资源换代时捕获整个方块状态目录，预计算确定性模型分支。地形更新时将所有静态方块和流体的可见面烘焙进所在 4×4×4 section 批次的 BLAS，同时写入 UV、裁切标志和生物群系乘色。每个非空虚拟 section 对应一个 BLAS 和一个静态 TLAS 实例。内部按材质解码键排列 geometry，射线用实例 SBT 基址和 GeometryIndex 选择命中记录。所有可独立放置的无染色烘焙部件都在资源初始化时构建模板，支持下落实体。
 - 生物基础模型复用原版姿态、皮肤和刚性部件，启用或资源换代时枚举基础部件、成年和幼年模型，预建整代模板 BLAS 并上传资源包 textures/entity 下的皮肤。Vulkan 渲染器独占模板和设备地址表。帧内按固定槽号借用，撤下旧 TLAS 并等待在途工作结束后才能释放旧代。下落方块复用完整未染色方块模板，单四边形粒子共享单位平面。当前覆盖基础外观，装备层、运行时下载皮肤和自定义粒子绘制尚待接入。粒子采用首命中 alpha 裁切。
-- 静态覆盖的 Vulkan 实例和命中属性地址表常驻 GPU。动态帧只上传当前姿态和着色参数，GPU 复制静态记录、生成动态实例并构建 TLAS。纯静态覆盖未变时只更新帧参数。光追着色器直接采样 Minecraft 的方块、粒子和物品图集。两条管线都在 raygen 写入最终 RGBA8。两者都通过同一图形队列复制到游戏主颜色附件。宿主拥有 Vulkan 设备、队列、图集及颜色附件。实时路径没有像素回读，复用提交资源仍需等待 fence。离线诊断命令回读数据以生成文件。
+- 静态覆盖的 Vulkan 实例和命中属性地址表常驻 GPU。动态帧上传当前姿态、着色参数以及展示物的可见网格，GPU 复制静态记录、生成动态实例并构建 TLAS。纯静态覆盖未变时只更新帧参数。光追着色器直接采样 Minecraft 的方块、粒子和物品图集。字形等独立纹理按更新版本缓存像素。两条管线都在 raygen 写入最终 RGBA8，并通过同一图形队列复制到游戏主颜色附件。宿主拥有 Vulkan 设备、队列、图集及颜色附件。复用提交资源仍需等待 fence。离线诊断命令回读数据以生成文件。

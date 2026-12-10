@@ -21,12 +21,14 @@ final class LiveNative implements AutoCloseable {
     final boolean physical;
     final boolean omm;
     final boolean ser;
+    final int sampling;
 
     LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
-               boolean omm, boolean ser, boolean rr) throws Throwable {
+               boolean omm, boolean ser, boolean rr, int sampling) throws Throwable {
         this.omm = omm;
         this.physical = !vanillaRt;
         this.ser = ser;
+        this.sampling = sampling;
         var mod = FabricLoader.getInstance().getModContainer("prime_pt").orElseThrow();
         var directory = Files.createTempDirectory("prime-pt-live-");
         directory.toFile().deleteOnExit();
@@ -41,10 +43,10 @@ final class LiveNative implements AutoCloseable {
                        dll, StandardCopyOption.REPLACE_EXISTING);
             var library = SymbolLookup.libraryLookup(dll, arena);
             var linker = Linker.nativeLinker();
-            var bind = linker.downcallHandle(library.findOrThrow("prime_device"),
-                                             FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG,
-                                                                   JAVA_LONG, JAVA_LONG, JAVA_INT,
-                                                                   JAVA_INT, JAVA_INT, JAVA_INT));
+            var bind = linker.downcallHandle(
+                library.findOrThrow("prime_device"),
+                FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT,
+                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
             presets =
                 linker.downcallHandle(library.findOrThrow("prime_presets"),
                                       FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -72,7 +74,7 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_INT));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(24 + 2 * 64 + 18 * 4);
+            camera = buffer(232);
             origin = buffer(24);
             app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
                                                   device.vkDevice().getPhysicalDevice().address(),
@@ -82,7 +84,7 @@ final class LiveNative implements AutoCloseable {
                                                   vanillaRt ? 1
                                                   : rr      ? 2
                                                             : 0,
-                                                  omm ? 1 : 0, ser ? 1 : 0);
+                                                  omm ? 1 : 0, ser ? 1 : 0, sampling);
             if (app.address() == 0)
                 throw new IllegalStateException("Cannot create ray tracing pipeline");
 
@@ -142,9 +144,9 @@ final class LiveNative implements AutoCloseable {
             throw new IllegalStateException("Resource publish failed");
     }
 
-    boolean frame(ByteBuffer camera, long target, long depth, long atlas, long particles,
-                  long items, long ticks, ByteBuffer features, int width, int height,
-                  net.minecraft.core.BlockPos player, int settings, int minY, int maxY)
+    int frame(ByteBuffer camera, long target, long depth, long atlas, long particles, long items,
+              long ticks, ByteBuffer features, int width, int height,
+              net.minecraft.core.BlockPos player, int settings, int minY, int maxY)
         throws Throwable {
         int status = (int)frame.invokeExact(
             app, MemorySegment.ofBuffer(camera), target, depth, atlas, particles, items, ticks,
@@ -152,7 +154,7 @@ final class LiveNative implements AutoCloseable {
             player.getY(), player.getZ(), settings, minY, maxY);
         if (status < 0)
             throw new IllegalStateException("First-hit dispatch failed");
-        return status == 1;
+        return status;
     }
 
     private void cleanLibraries() {

@@ -130,6 +130,20 @@ pub fn compile_ray_programs(
                 let mut hdr = flags.clone();
                 hdr.push("-DACCUMULATE=1");
                 compile("raygen_main", "raygeneration", &format!("{name}_hdr"), &hdr)?;
+                for (output, flag) in [("hdr", "-DACCUMULATE=1"), ("rr", "-DRR_COLOR=1")] {
+                    for (lane, define) in
+                        [(0, "-DPRIMARY_SPLIT_LANE=0"), (1, "-DPRIMARY_SPLIT_LANE=1")]
+                    {
+                        let mut split = flags.clone();
+                        split.extend([flag, define]);
+                        compile(
+                            "raygen_main",
+                            "raygeneration",
+                            &format!("{name}_primary{lane}_{output}"),
+                            &split,
+                        )?;
+                    }
+                }
             }
         }
     }

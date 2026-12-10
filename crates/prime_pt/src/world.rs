@@ -128,6 +128,14 @@ fn config() -> Config {
 }
 
 impl World {
+    pub(super) fn snapshot_ready(&self) -> bool {
+        // 发布完已加载区块的建网结果，再冻结。缺少 FULL 列的请求继续等待宿主。
+        !self.in_flight
+            && self.partial.is_none()
+            && self.regions.pending_requests() == self.waiting.len()
+            && self.regions.visible().next().is_some()
+    }
+
     pub(super) fn new(renderer: LiveRenderer) -> Self {
         Self {
             #[cfg(feature = "upload-bench")]

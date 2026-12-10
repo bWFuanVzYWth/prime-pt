@@ -17,7 +17,7 @@ public func proposal<let draw : bool>(Face face, uint instance, inout float2 q, 
 public func proposal<let draw : bool>(Face face, uint instance, inout float2 q, float2 choice,
                                       float2 jitter, out UvSelection selected) -> float {
     selected = {};
-    if (params.alias_offset == 0)
+    if (params.alias_offset == 0 || world_feature(face))
         return 1.;
     let extent = light_extent(face);
     let cell = min(uint2(q * extent), extent - 1);

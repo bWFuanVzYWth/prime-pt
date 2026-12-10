@@ -21,6 +21,7 @@ struct Hit {
     float4 texel;
     uint flags;
     float t;
+    bool feature;
 };
 
 [shader("miss")] func miss_main(inout hit : Hit) { hit.t = -1.; }
@@ -33,6 +34,7 @@ struct Hit {
     hit.texel =
         Surface<false, ATTRIBUTE_WORDS>.decode(face, instance, primitive, attr.barycentrics).texel;
     hit.flags = face.flags;
+    hit.feature = world_feature(face);
     hit.t = RayTCurrent();
 }
 
@@ -53,9 +55,10 @@ struct Hit {
             break;
         let opacity = (hit.flags & TRANSLUCENT) != 0 ? hit.texel.a : 1;
         let direction = hit.flags >> 29;
-        let light = params.faceLight[direction >> 2][direction & 3];
+        let light = hit.feature ? 1. : params.faceLight[direction >> 2][direction & 3];
         color += remaining * opacity * hit.texel.rgb * light;
-        remaining *= 1 - opacity;
+        if (!hit.feature || (hit.flags & FEATURE_BEAM) == 0)
+            remaining *= 1 - opacity;
         if (remaining <= MIN_TRANSMITTANCE)
             break;
         ray.TMin = asfloat(asuint(hit.t) + 1);

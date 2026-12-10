@@ -12,6 +12,7 @@ repositories { mavenCentral() }
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'
     implementation 'net.fabricmc:fabric-loader:0.19.5'
+    include(implementation('net.fabricmc.fabric-api:fabric-resource-loader-v1:3.0.4+fcdff87f5d'))
 }
 java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
 

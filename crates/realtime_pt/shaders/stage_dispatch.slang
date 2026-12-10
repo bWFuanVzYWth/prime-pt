@@ -33,14 +33,17 @@ func stage_arrival(MaterialHit hit, inout PathState path) -> SpectralPacket {
     }
     return path.throughput * stage_source(hit.color * hit.intensity, path.wavelengths, 0) * weight;
 }
-func stage_dielectric(MaterialHit hit, sampling::CyclesPure rng, uint bounce, inout PathState path,
-                      inout RayDesc ray) {
+func stage_dielectric<let primary_lane : int = -1>(MaterialHit hit, sampling::CyclesPure rng,
+                                                   uint bounce, inout PathState path,
+                                                   inout RayDesc ray) {
     DielectricCall data = {};
     data.incoming = ray.Direction;
     data.normal =
         dot(ray.Direction, hit.endpoint.normal) < 0. ? hit.endpoint.normal : -hit.endpoint.normal;
     data.ratio = hit.ior / path.medium_ior;
     data.random = rng.sample_1d((bounce << 3) | BSDF_COMPONENT);
+    if (primary_lane >= 0)
+        data.random = (float(primary_lane) + data.random) * 0.5;
 
 #if AB_INLINE & 32
     execute_dielectric(data);
@@ -58,8 +61,10 @@ func stage_dielectric(MaterialHit hit, sampling::CyclesPure rng, uint bounce, in
     ray.Direction = data.outgoing;
     ray.TMin = 0.;
 }
-func stage_surface(MaterialHit hit, sampling::CyclesPure rng, uint bounce, inout PathState path,
-                   inout RayDesc ray, inout SpectralPacket radiance) -> bool {
+func stage_surface<let primary_lane : int = -1>(MaterialHit hit, sampling::CyclesPure rng,
+                                                uint bounce, inout PathState path,
+                                                inout RayDesc ray, inout SpectralPacket radiance)
+    -> bool {
     let view = -ray.Direction;
     // 不透明 delta 导体无连续 NEE；在创建 BSDF 前即可作同一支持域判定。
     let delta_metal = hit.ior > 0. && hit.metalness == 1. && hit.roughness * hit.roughness < 1e-4;
@@ -99,7 +104,7 @@ func stage_surface(MaterialHit hit, sampling::CyclesPure rng, uint bounce, inout
                            rng.sample_1d((bounce << 3) | BSDF_COMPONENT));
     vertex.keep_sampling = uint(bounce + 1 < MAX_BOUNCES);
 #if AB_INLINE & 24
-    execute_vertex(vertex);
+    execute_vertex<primary_lane>(vertex);
 #else
     CallShader(hit.ior == 0. ? STAGE_LAMBERT : STAGE_OPAQUE, vertex);
 #endif

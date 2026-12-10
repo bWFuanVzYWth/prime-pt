@@ -18,6 +18,7 @@ pub use laser_engine::vulkan::{
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
 pub use offscreen::{OffscreenPt, SequenceOptions};
+pub use realtime_pt::SamplingStrategies;
 pub use replay::{
     RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
 };
@@ -188,6 +189,7 @@ fn empty_scene() -> TriangleScene<'static> {
 
 /// Minecraft 转发的世界坐标和列主序矩阵，对应 Java 相机快照。
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct CameraSnapshot {
     position: [f64; 3],
     rotation: [f32; 16],
@@ -203,11 +205,13 @@ pub struct CameraSnapshot {
     solar_latitude: i32,
     solar_longitude: u32,
     view_fog: u32,
+    snapshot: u32,
+    reserved: u32,
 }
 
-// Java LiveNative 的 224B 原生缓冲区；ClientSession 从字节 196 写入显示与太阳轨迹设置。
+// 与 Java LiveNative 的原生相机缓冲区一致。
 const _: () = {
-    assert!(size_of::<CameraSnapshot>() == 224);
+    assert!(size_of::<CameraSnapshot>() == 232);
     assert!(std::mem::offset_of!(CameraSnapshot, hue_compensation) == 196);
     assert!(std::mem::offset_of!(CameraSnapshot, saturation_compensation) == 200);
     assert!(std::mem::offset_of!(CameraSnapshot, circular_bloom) == 204);
@@ -215,9 +219,28 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, solar_latitude) == 212);
     assert!(std::mem::offset_of!(CameraSnapshot, solar_longitude) == 216);
     assert!(std::mem::offset_of!(CameraSnapshot, view_fog) == 220);
+    assert!(std::mem::offset_of!(CameraSnapshot, snapshot) == 224);
 };
 
 impl CameraSnapshot {
+    /// 宿主是否请求在当前场景上累积离线快照。
+    pub fn snapshot_requested(&self) -> bool {
+        self.snapshot != 0
+    }
+
+    /// 场景尚未就绪时允许宿主先显示实时帧。
+    pub fn with_snapshot(mut self, enabled: bool) -> Self {
+        self.snapshot = u32::from(enabled);
+        self
+    }
+
+    /// 快照只接收显示端的调节，光照、相机与视距雾随捕获帧固定。
+    pub fn update_snapshot_display(&mut self, live: &Self) {
+        self.hue_compensation = live.hue_compensation;
+        self.saturation_compensation = live.saturation_compensation;
+        self.circular_bloom = live.circular_bloom;
+    }
+
     fn basis(&self, origin: [i32; 3]) -> Option<mc_rt_surface::Camera> {
         let position = glam::DVec3::from_array(self.position)
             - glam::DVec3::from_array(origin.map(|s| f64::from(s) * 16.0));
@@ -262,7 +285,9 @@ pub struct LiveRenderer {
     #[cfg(feature = "upload-bench")]
     pub draw_times: [u64; 4],
     mode: Renderer,
+    sampling: SamplingStrategies,
     rr: bool,
+    snapshot: bool,
     rr_quality: laser_engine::streamline::Quality,
     previous_view: Option<(mc_rt_surface::Camera, [i32; 3])>,
     frame: u32,
@@ -297,9 +322,10 @@ impl LiveRenderer {
     /// 借用宿主设备，首次收到材质目录时创建管线。
     /// # Safety
     /// 宿主必须满足 RayDispatch::new_borrowed 的设备与队列约束，且在会话销毁前保持有效。
-    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Self {
+    pub unsafe fn new(host: BorrowedDevice, mode: Renderer, sampling: SamplingStrategies) -> Self {
         Self {
             mode,
+            sampling,
             host: Some(host),
             ..Default::default()
         }
@@ -345,33 +371,57 @@ impl LiveRenderer {
             opacity_micromap: host.opacity_micromap,
             shader_reorder: host.shader_reorder,
         });
+        let sampling = self.sampling.constants();
+        let miss_constants = if self.mode == Renderer::RealtimePt {
+            program.specialization = &sampling;
+            &sampling[..1]
+        } else {
+            &[]
+        };
         if self.rr {
             program.raygen =
                 realtime_pt::rr_raygen(host.opacity_micromap, host.shader_reorder, false);
+        } else if self.mode == Renderer::RealtimePt {
+            program.raygen =
+                realtime_pt::accumulated_raygen(host.opacity_micromap, host.shader_reorder);
+            program.closest_hit = realtime_pt::ACCUMULATED_HIT;
         }
-        let mut dispatch = unsafe {
-            RayDispatch::new_borrowed(
-                host,
-                PhysicalSize::new(1, 1),
-                empty_scene(),
-                &[],
-                program
-                    .with_hit_constants(&constants)
-                    .with_guide_stages(
-                        self.rr
-                            .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
-                    )
-                    .with_pre_trace_pass(
-                        (self.mode == Renderer::RealtimePt)
-                            .then(|| realtime_pt::view_fog(host.opacity_micromap, false, self.rr)),
-                    )
-                    .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
-                Some(any_hit),
-                self.mode.uniform_bytes(),
-                self.mode.output(self.rr),
-            )?
+        let following = if self.mode == Renderer::RealtimePt && self.sampling.primary_split() {
+            let [first, second] =
+                realtime_pt::primary_raygens(host.opacity_micromap, host.shader_reorder, self.rr);
+            program.raygen = first;
+            Some(second)
+        } else {
+            None
         };
+        let mut dispatch =
+            unsafe {
+                RayDispatch::new_borrowed(
+                    host,
+                    PhysicalSize::new(1, 1),
+                    empty_scene(),
+                    &[],
+                    program
+                        .with_hit_constants(&constants)
+                        .with_ray_passes(following.as_slice())
+                        .with_miss_constants(miss_constants)
+                        .with_guide_stages(
+                            self.rr
+                                .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
+                        )
+                        .with_pre_trace_pass((self.mode == Renderer::RealtimePt).then(|| {
+                            realtime_pt::view_fog(host.opacity_micromap, !self.rr, self.rr)
+                        }))
+                        .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
+                    Some(any_hit),
+                    self.mode.uniform_bytes(),
+                    self.mode.output(self.rr),
+                )?
+            };
         dispatch.prepare_instance_pipeline()?;
+        if following.is_some() {
+            dispatch.allocate_shader_history(16)?;
+        }
         if self.mode == Renderer::RealtimePt {
             realtime_pt::initialize_tables(&mut dispatch)?;
             dispatch.initialize_atmosphere()?;
@@ -538,6 +588,22 @@ impl LiveRenderer {
         };
         if self.dispatch()?.extent() != (width as usize, height as usize) {
             self.dispatch()?.resize(PhysicalSize::new(width, height))?;
+            if self.mode == Renderer::RealtimePt
+                && self.sampling.primary_split()
+                && width != 0
+                && height != 0
+            {
+                // RR 的输入分辨率不超过输出分辨率，同一中间缓冲可跨质量档复用。
+                let bytes = (u64::from(width) * u64::from(height))
+                    .checked_mul(16)
+                    .ok_or("primary radiance extent overflow")?;
+                self.dispatch()?.allocate_shader_history(bytes)?;
+            }
+            self.invalidate_history(GlobalReset::RenderDomainChanged);
+        }
+        let snapshot = camera.snapshot_requested() && self.mode == Renderer::RealtimePt && !self.rr;
+        if self.snapshot != snapshot {
+            self.snapshot = snapshot;
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
         if self.rr {
@@ -591,7 +657,13 @@ impl LiveRenderer {
             p.materials = self.materials;
             p.alias_offset = self.alias_offset;
             p.atlas_ticks = atlas_ticks;
-            p.history_frames = self.history.accepted_frames();
+            p.history_frames = if self.rr || snapshot {
+                self.history.accepted_frames()
+            } else {
+                0
+            };
+            self.dispatch()?
+                .freeze_exposure(snapshot && p.history_frames != 0);
             #[cfg(feature = "upload-bench")]
             {
                 self.draw_times[1] = air.elapsed().as_nanos() as u64;

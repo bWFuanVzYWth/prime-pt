@@ -1,7 +1,7 @@
 //! 一次开启到关闭之间的实时会话。宿主设备借用随渲染器一起结束。
 use prime_renderer::LiveRenderer;
 pub use prime_renderer::{
-    BorrowedDevice, CameraSnapshot, FrameStatus, GlobalReset, Renderer, Result,
+    BorrowedDevice, CameraSnapshot, FrameStatus, GlobalReset, Renderer, Result, SamplingStrategies,
 };
 pub use world::TerrainEvent;
 use world::World;
@@ -12,6 +12,7 @@ pub struct App {
     // renderer 先结束在途帧，再释放命中着色器按地址读取的皮肤缓冲。
     world: World,
     instances: instances::Instances,
+    snapshot: Option<(CameraSnapshot, [u32; 2])>,
 }
 
 impl App {
@@ -93,11 +94,16 @@ impl App {
     /// 从宿主借用设备，为本次会话创建地形管理器。
     /// # Safety
     /// 设备和图形队列必须满足 LiveRenderer::new 的契约并存活到 App 销毁。
-    pub unsafe fn new(host: BorrowedDevice, mode: Renderer) -> Result<Self> {
-        let renderer = unsafe { LiveRenderer::new(host, mode) };
+    pub unsafe fn new(
+        host: BorrowedDevice,
+        mode: Renderer,
+        sampling: SamplingStrategies,
+    ) -> Result<Self> {
+        let renderer = unsafe { LiveRenderer::new(host, mode, sampling) };
         Ok(Self {
             instances: Default::default(),
             world: World::new(renderer),
+            snapshot: None,
         })
     }
 
@@ -169,6 +175,7 @@ impl App {
     }
     /// 显式构建整代实例模板，撤回旧 TLAS 后一起替换目录和皮肤。
     pub fn models(&mut self, packet: &[u8]) -> Result<()> {
+        self.snapshot = None;
         self.world.collect_for_models()?;
         self.instances
             .models(&mut self.world.renderer, &self.world.catalog, packet)
@@ -190,6 +197,25 @@ impl App {
         settings: i32,
         heights: [i32; 2],
     ) -> Result<FrameStatus> {
+        if camera.snapshot_requested() {
+            if let Some((captured, ticks)) = &mut self.snapshot {
+                captured.update_snapshot_display(camera);
+                return unsafe {
+                    self.world.renderer.draw(
+                        captured,
+                        self.world.origin,
+                        target,
+                        depth,
+                        atlas,
+                        *ticks,
+                        width,
+                        height,
+                    )
+                };
+            }
+        } else {
+            self.snapshot = None;
+        }
         let mut published = false;
         let before = self.world.static_generation;
         self.world.plan_with_scene(
@@ -231,9 +257,11 @@ impl App {
             self.world.timings.dynamic += dynamic.elapsed();
         }
         self.world.dispatch_captures()?;
+        let camera =
+            camera.with_snapshot(camera.snapshot_requested() && self.world.snapshot_ready());
         let status = unsafe {
             self.world.renderer.draw(
-                camera,
+                &camera,
                 self.world.origin,
                 target,
                 depth,
@@ -244,6 +272,13 @@ impl App {
             )?
         };
         if matches!(status, FrameStatus::Submitted) {
+            if camera.snapshot_requested() {
+                self.snapshot = Some((camera, atlas_ticks));
+                eprintln!(
+                    "Offline snapshot accepted ({} terrain instances)",
+                    self.world.static_count
+                );
+            }
             #[cfg(feature = "upload-bench")]
             let presented = std::time::Instant::now();
             self.world.presented();
@@ -253,5 +288,10 @@ impl App {
             }
         }
         Ok(status)
+    }
+
+    /// 已提交快照的资源留在当前会话中，直至宿主切回实时或换代。
+    pub fn snapshot_active(&self) -> bool {
+        self.snapshot.is_some()
     }
 }

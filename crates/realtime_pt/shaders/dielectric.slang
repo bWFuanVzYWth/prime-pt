@@ -2,10 +2,13 @@ module dielectric;
 import color;
 import materials;
 import surface;
-import transmission_composition;
 import math_frame;
+import math_delta;
+import closure_reflection;
+import contract_flags;
 
 namespace dielectric {
+[[vk::constant_id(2)]] const uint FRESNEL_LINEAR = 0;
 // xyz 为工作色域内的消光系数，w 为绝对折射率。长度单位为方块。
 public static const float4 AIR = float4(0., 0., 0., 1.);
 public func medium(float3 unit_transmission, float ior) -> float4 {
@@ -43,7 +46,9 @@ public func scatter(float3 direction, float3 normal, float eta, float u, out flo
                     out float3 weight) -> bool {
     let basis = openpbr::kernel::frame_from_normal(normal);
     let wi = openpbr::kernel::to_local(basis, -direction);
-    let sample = openpbr::closure::SolidDelta.sample(wi, float3(0., 0., u), eta);
+    let sample =
+        openpbr::kernel::refractive_delta_sample(wi, u, openpbr::closure::dielectric_fresnel(eta),
+                                                 openpbr::kernel::LOBE_ALL, FRESNEL_LINEAR == 0);
     weight = sample.pdf > 0. ? sample.response.value / sample.pdf : float3(0.);
     outgoing = normalize(openpbr::kernel::to_world(basis, sample.wo));
     return sample.wo.z < 0.;

@@ -32,6 +32,7 @@ struct Frame<'a> {
     blocks: &'a [u8],
     particles: &'a [u8],
     bones: &'a [u8],
+    features: &'a [u8],
 }
 fn segment<'a, T: Pod>(bytes: &mut &'a [u8], len: u32) -> Result<&'a [u8]> {
     if !(len as usize).is_multiple_of(size_of::<T>()) {
@@ -52,6 +53,7 @@ impl<'a> Frame<'a> {
                 blocks: &[],
                 particles: &[],
                 bones: &[],
+                features: &[],
             });
         }
         for i in 0..3 {
@@ -61,14 +63,12 @@ impl<'a> Frame<'a> {
         let blocks = segment::<FallingBlock>(&mut bytes, lengths[0])?;
         let particles = segment::<Particle>(&mut bytes, lengths[1])?;
         let bones = segment::<Bone>(&mut bytes, lengths[2])?;
-        if !bytes.is_empty() {
-            return Err("trailing instance bytes".into());
-        }
         Ok(Self {
             eye,
             blocks,
             particles,
             bones,
+            features: bytes,
         })
     }
 }
@@ -233,6 +233,8 @@ impl Instances {
             && frame.blocks.is_empty()
             && frame.particles.is_empty()
             && frame.bones.is_empty()
+            && frame.features.is_empty()
+            && self.feature_geometry.is_none()
         {
             if let Some((templates, placements)) = prefix {
                 renderer
@@ -245,11 +247,43 @@ impl Instances {
         output.blocks(&frame, self, catalog)?;
         output.particles(&frame)?;
         output.bones(&frame, self)?;
+        let old = self.feature_geometry;
+        let changed = self.feature_source.as_slice() != frame.features;
+        let feature = if changed {
+            features::build(renderer, frame.features)?
+        } else {
+            old
+        };
+        if feature.is_some() {
+            output.blocks.push(Translation {
+                template: self.bone_base + u32::try_from(self.bone_gain.len())?,
+                offset: frame.eye,
+            });
+            // 平移段位于粒子和骨骼之前，发光倍率与同一实例槽对齐。
+            output.emission.insert(output.block_weights.len(), 0.);
+            output.block_weights.push(1.);
+        }
         // 有些下落方块没有可见部件；实际动态流为空时只在需要撤下旧实例或更新前缀时发布。
         let visible =
             !(output.blocks.is_empty() && output.particles.is_empty() && output.bones.is_empty());
-        if visible || !self.last_frame.is_empty() || prefix.is_some() {
-            output.submit(renderer, static_count, prefix)?;
+        if visible || !self.last_frame.is_empty() || prefix.is_some() || changed {
+            renderer.dispatch()?.set_dynamic_geometry(feature)?;
+            if let Err(error) = output.submit(renderer, static_count, prefix) {
+                let dispatch = renderer.dispatch()?;
+                dispatch.set_dynamic_geometry(old)?;
+                if changed && let Some(geometry) = feature {
+                    dispatch.release_geometry(geometry)?;
+                }
+                return Err(error);
+            }
+        }
+        if changed {
+            if let Some(geometry) = old {
+                renderer.dispatch()?.release_geometry(geometry)?;
+            }
+            self.feature_geometry = feature;
+            self.feature_source.clear();
+            self.feature_source.extend_from_slice(frame.features);
         }
         self.last_frame.clear();
         if visible {
@@ -278,6 +312,7 @@ mod tests {
             blocks: &[],
             particles: &[],
             bones: bytemuck::bytes_of(&bone),
+            features: &[],
         };
         let mut output = Publication::default();
         output.bones(&frame, &resources).unwrap();

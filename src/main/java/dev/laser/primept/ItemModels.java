@@ -130,7 +130,8 @@ final class ItemModels implements SubmitNodeCollector {
         }
         if (frame == null)
             return;
-        var stack = context == ItemDisplayContext.GROUND                  ? single
+        var stack = (context == ItemDisplayContext.GROUND || context == ItemDisplayContext.FIXED)
+                        ? single
                     : context.leftHand() == (mainArm == HumanoidArm.LEFT) ? main
                                                                           : off;
         if (stack.isEmpty())
@@ -152,6 +153,8 @@ final class ItemModels implements SubmitNodeCollector {
         if (captured && (context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND ||
                          context == ItemDisplayContext.FIRST_PERSON_RIGHT_HAND))
             firstPersonLayers.add(quads);
+        if (captured && framed != null)
+            framed.markItem(quads);
     }
 
     // 这里只收集物品。原版手臂和特殊模型不得写进未消费的栅格提交队列。
@@ -251,6 +254,30 @@ final class ItemModels implements SubmitNodeCollector {
         poses.popPose();
         single = ItemStack.EMPTY;
         frame = null;
+    }
+
+    private WorldFeatures framed;
+    void framed(net.minecraft.client.renderer.entity.ItemFrameRenderer<?> renderer,
+                net.minecraft.client.renderer.entity.state.ItemFrameRenderState state,
+                ItemStack stack, Vec3 eye, CameraRenderState camera, DynamicCapture capture,
+                WorldFeatures features) {
+        if (stack.isEmpty())
+            return;
+        frame = capture;
+        framed = features;
+        single = stack;
+        var offset = renderer.getRenderOffset(state);
+        poses.pushPose();
+        try {
+            poses.translate(state.x - eye.x + offset.x, state.y - eye.y + offset.y,
+                            state.z - eye.z + offset.z);
+            renderer.submit(state, poses, this, camera);
+        } finally {
+            poses.popPose();
+            single = ItemStack.EMPTY;
+            framed = null;
+            frame = null;
+        }
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

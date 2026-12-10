@@ -6,6 +6,27 @@ pub use air::Air;
 // 阶段函数全部内联进 raygen，生产管线不安装 callable SBT。
 mc_rt_surface::ray_programs!();
 
+/// PT 管线的采样策略。位掩码只在会话创建时跨 FFM 传入。
+#[derive(Clone, Copy, Default)]
+pub struct SamplingStrategies(u32);
+
+impl SamplingStrategies {
+    /// 低三位选择平衡 MIS、线性轮盘赌和线性菲涅尔提案，第四位启用实时首面双 pass。
+    pub fn from_bits(bits: u32) -> Option<Self> {
+        (bits & !15 == 0).then_some(Self(bits))
+    }
+
+    /// raygen 的 SpecId 0..=2。miss 只使用同一个 MIS 值（SpecId 0）。
+    pub fn constants(self) -> [u32; 3] {
+        [self.0 & 1, (self.0 >> 1) & 1, (self.0 >> 2) & 1]
+    }
+
+    /// 仅在宿主选择实时 PT 双样本时为真。
+    pub fn primary_split(self) -> bool {
+        self.0 & 8 != 0
+    }
+}
+
 /// 首次提交前安装sRGB8、OpenPBR能量、RGB光谱系数与CIE/D65表，由dispatch独占至会话结束。
 /// 材质目录换代不需要重传；裸用 program() 的调用方也必须先调用此函数。
 pub fn initialize_tables(dispatch: &mut laser_vulkan::RayDispatch) -> laser_vulkan::Result<()> {
@@ -92,6 +113,42 @@ pub fn rr_raygen(omm: bool, ser: bool, offline: bool) -> &'static [u8] {
         (true, true, true) => {
             include_bytes!(concat!(env!("OUT_DIR"), "/raygen_main_omm_ser_hdr_rr.spv"))
         }
+    }
+}
+
+/// 首面分离的两个实时 raygen。先写绑定 10 的 FP32 辐射，第二条路径完成后发布均值。
+pub fn primary_raygens(omm: bool, ser: bool, rr: bool) -> [&'static [u8]; 2] {
+    macro_rules! pair {
+        ($features:literal, $output:literal) => {
+            [
+                include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/raygen_main",
+                    $features,
+                    "_primary0_",
+                    $output,
+                    ".spv"
+                )),
+                include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/raygen_main",
+                    $features,
+                    "_primary1_",
+                    $output,
+                    ".spv"
+                )),
+            ]
+        };
+    }
+    match (omm, ser, rr) {
+        (false, false, false) => pair!("", "hdr"),
+        (false, false, true) => pair!("", "rr"),
+        (false, true, false) => pair!("_ser", "hdr"),
+        (false, true, true) => pair!("_ser", "rr"),
+        (true, false, false) => pair!("_omm", "hdr"),
+        (true, false, true) => pair!("_omm", "rr"),
+        (true, true, false) => pair!("_omm_ser", "hdr"),
+        (true, true, true) => pair!("_omm_ser", "rr"),
     }
 }
 

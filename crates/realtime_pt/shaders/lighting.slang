@@ -11,6 +11,7 @@ import sampling;
 import surface;
 
 namespace lighting {
+[[vk::constant_id(0)]] const uint MIS_BALANCE = 0;
 public static const float FAR_DISTANCE = 1e6;
 static const uint LIGHT_SELECT = 1, LIGHT_AREA = 4, SUN_AREA = 6;
 
@@ -23,14 +24,17 @@ public func sun_pdf() -> float {
     return rcp(2. * math::PI * params.air.disk);
 }
 
-// 两个策略各取一个样本的 power heuristic。先缩放，以免远处或近掠射角 PDF 溢出。
-public func power_weight(float pdf, float other) -> float {
+// 两个策略各取一个样本。先缩放，以免远处或近掠射角 PDF 溢出。
+public func mis_weight(float pdf, float other) -> float {
+    if (pdf <= 0.)
+        return 0.;
     if (pdf >= other) {
         let ratio = other / pdf;
-        return rcp(1. + ratio * ratio);
+        return rcp(1. + (MIS_BALANCE != 0 ? ratio : ratio * ratio));
     }
     let ratio = pdf / other;
-    return ratio * ratio / (1. + ratio * ratio);
+    let relative = MIS_BALANCE != 0 ? ratio : ratio * ratio;
+    return relative / (1. + relative);
 }
 
 public func emission_weight(pt::SurfacePoint hit, float area, uint quad, uint instance,
@@ -45,7 +49,7 @@ public func emission_weight(pt::SurfacePoint hit, float area, uint quad, uint in
     if (r2 <= 0.)
         return 1.;
     let cosine = abs(dot(hit.normal, delta * rsqrt(r2)));
-    return power_weight(bsdf_pdf * cosine * area, choice * r2);
+    return mis_weight(bsdf_pdf * cosine * area, choice * r2);
 }
 
 public func sun_direction(float3 sun, sampling::CyclesPure rng, uint domain) -> float3 {

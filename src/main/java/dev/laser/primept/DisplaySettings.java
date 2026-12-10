@@ -28,17 +28,14 @@ public final class DisplaySettings {
 
     /** 读取已保存的补偿；无配置时色相为 50%，饱和度为 0%。 */
     public DisplaySettings() {
-        hue = option("Prime DRT Hue Compensation", "prime-pt-drt-hue.txt", 0, 100, 50, "%",
-                     "Restore the hue before tone mapping. 0% disables hue compensation.");
-        saturation = option("Prime DRT Saturation Compensation", "prime-pt-drt-saturation.txt",
-                            -100, 50, 0, "%",
-                            "Adjust saturation after tone mapping. -100% is grayscale; 0% adds "
-                                + "no saturation boost.");
-        bloom = toggle("Prime Circular Bloom", "prime-pt-circular-bloom.txt");
-        viewFog = toggle("Prime Aerial Perspective", "prime-pt-view-fog.txt");
+        hue = option("hue", "prime-pt-drt-hue.txt", 0, 100, 50, "%");
+        saturation = option("saturation", "prime-pt-drt-saturation.txt", -100, 50, 0, "%");
+        bloom = toggle("bloom", "prime-pt-circular-bloom.txt");
+        viewFog = toggle("view_fog", "prime-pt-view-fog.txt");
     }
 
-    private static OptionInstance<Boolean> toggle(String name, String filename) {
+    private static OptionInstance<Boolean> toggle(String key, String filename) {
+        String name = "primept.settings." + key;
         Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
         boolean enabled = true;
         try {
@@ -47,23 +44,21 @@ public final class DisplaySettings {
         } catch (IOException error) {
             org.slf4j.LoggerFactory.getLogger("prime_pt").warn("Cannot read {}", name, error);
         }
-        return new OptionInstance<>(name, OptionInstance.noTooltip(),
-                                    (caption, value)
-                                        -> Component.literal(value ? "On" : "Off"),
-                                    new OptionInstance.Enum<>(java.util.List.of(true, false),
-                                                              com.mojang.serialization.Codec.BOOL),
-                                    enabled, value -> {
-                                        try {
-                                            Files.writeString(path, value.toString());
-                                        } catch (IOException error) {
-                                            org.slf4j.LoggerFactory.getLogger("prime_pt")
-                                                .warn("Cannot save {}", name, error);
-                                        }
-                                    });
+        return OptionInstance.createBoolean(
+            name, OptionInstance.cachedConstantTooltip(Component.translatable(name + ".tooltip")),
+            enabled, value -> {
+                try {
+                    Files.writeString(path, value.toString());
+                } catch (IOException error) {
+                    org.slf4j.LoggerFactory.getLogger("prime_pt")
+                        .warn("Cannot save {}", name, error);
+                }
+            });
     }
 
-    static OptionInstance<Integer> option(String name, String filename, int min, int max,
-                                          int fallback, String unit, String tooltip) {
+    static OptionInstance<Integer> option(String key, String filename, int min, int max,
+                                          int fallback, String unit) {
+        String name = "primept.settings." + key;
         Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
         int initial = fallback;
         try {
@@ -73,9 +68,9 @@ public final class DisplaySettings {
             org.slf4j.LoggerFactory.getLogger("prime_pt").warn("Cannot read {}", name, error);
         }
         return new OptionInstance<>(
-            name, OptionInstance.cachedConstantTooltip(Component.literal(tooltip)),
+            name, OptionInstance.cachedConstantTooltip(Component.translatable(name + ".tooltip")),
             (caption, value)
-                -> caption.copy().append(": " + value + unit),
+                -> Component.translatable("options.generic_value", caption, value + unit),
             new OptionInstance.IntRange(min, max), initial, value -> {
                 try {
                     Files.writeString(path, value.toString());

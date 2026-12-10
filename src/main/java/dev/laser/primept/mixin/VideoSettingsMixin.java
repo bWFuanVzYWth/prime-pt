@@ -1,6 +1,7 @@
 package dev.laser.primept.mixin;
 import dev.laser.primept.ClientSession;
 import dev.laser.primept.DisplaySettings;
+import dev.laser.primept.RenderSettings;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.*;
@@ -16,18 +17,21 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
     }
     @Inject(method = "addOptions()V", at = @At("HEAD"))
     private void primept$option(CallbackInfo ci) {
-        list.addBig(ClientSession.OPTION);
-        list.addBig(ClientSession.DLSS_QUALITY);
-        list.addBig(ClientSession.OMM);
-        list.addBig(ClientSession.SER);
-        list.addBig(ClientSession.BUILD_BUDGET);
+        var render = ((RenderSettings.Owner)options).primept$renderSettings();
         var display = ((DisplaySettings.Owner)options).primept$displaySettings();
-        list.addBig(display.hue);
-        list.addBig(display.saturation);
-        list.addBig(display.bloom);
-        list.addBig(display.viewFog);
         var solar = ((DisplaySettings.Owner)options).primept$solarSettings();
-        list.addBig(solar.latitude);
-        list.addBig(solar.longitude);
+
+        list.addHeader(Component.translatable("primept.section.rendering"));
+        list.addSmall(render.enabled, render.offline, render.dlss, ClientSession.DLSS_QUALITY,
+                      render.vanillaRt);
+        list.addHeader(Component.translatable("primept.section.sampling"));
+        list.addSmall(render.balanceMis, render.linearRoulette, render.linearFresnel,
+                      render.primarySplit);
+        list.addHeader(Component.translatable("primept.section.performance"));
+        list.addSmall(ClientSession.OMM, ClientSession.SER, ClientSession.BUILD_BUDGET);
+        list.addHeader(Component.translatable("primept.section.lighting"));
+        list.addSmall(solar.latitude, solar.longitude, display.viewFog);
+        list.addHeader(Component.translatable("primept.section.display"));
+        list.addSmall(display.hue, display.saturation, display.bloom);
     }
 }
