@@ -4,8 +4,18 @@ import earth;
 import contract_energy_lut;
 import mers;
 import surface;
+#if OFFLINE_PHOTONS
+import vcm;
+#endif
 
 public struct Params {
+#if OFFLINE_PHOTONS
+    public vcm::Iteration iteration;
+    public float3 scene_center;
+    public uint probe_count;
+    public float3 scene_extent;
+    public uint vcm_diagnostics;
+#endif
     public Camera camera;
     public float3 sun;
     public uint frame;

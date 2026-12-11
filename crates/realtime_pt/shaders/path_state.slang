@@ -7,7 +7,8 @@ enum PathStatus {
     Miss,
     SolarShadow,
     EmitterShadow,
-    Overlay
+    Overlay,
+    LightPath
 };
 
 // 24 个 32-bit 标量 / 96 B：仅在 trace_material 边界传递。

@@ -157,7 +157,7 @@ pub(super) fn prepare(
     accumulate: bool,
     rr: bool,
     custom_raygen: Option<&[u8]>,
-) -> Result<(RayDispatch, super::Uniforms)> {
+) -> Result<(Box<RayDispatch>, super::Uniforms)> {
     prepare_with_programs(
         mode,
         capture,
@@ -168,7 +168,7 @@ pub(super) fn prepare(
         ticks,
         accumulate,
         rr,
-        custom_raygen.map(|raygen| ReplayShaders { raygen, miss: None }),
+        custom_raygen.map(|raygen| ReplayShaders::Pt { raygen, miss: None }),
         None,
         None,
     )
@@ -176,9 +176,13 @@ pub(super) fn prepare(
 
 /// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
 #[derive(Clone, Copy)]
-pub(super) struct ReplayShaders<'a> {
-    pub raygen: &'a [u8],
-    pub miss: Option<&'a [u8]>,
+pub(super) enum ReplayShaders<'a> {
+    Pt {
+        raygen: &'a [u8],
+        miss: Option<&'a [u8]>,
+    },
+    #[cfg(feature = "vcm")]
+    Vcm(&'a super::offscreen::VcmSetup),
 }
 
 pub(super) fn prepare_with_programs(
@@ -194,8 +198,11 @@ pub(super) fn prepare_with_programs(
     custom: Option<ReplayShaders<'_>>,
     overrides: Option<(&[u8], [&[u8]; 3])>,
     callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
-) -> Result<(RayDispatch, super::Uniforms)> {
-    let custom_raygen = custom.map(|shaders| shaders.raygen);
+) -> Result<(Box<RayDispatch>, super::Uniforms)> {
+    let (custom_raygen, custom_miss) = match custom {
+        Some(ReplayShaders::Pt { raygen, miss }) => (Some(raygen), miss),
+        _ => (None, None),
+    };
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
@@ -216,10 +223,38 @@ pub(super) fn prepare_with_programs(
         .copied()
         .map(super::DecodeKey::constants)
         .collect();
-    let view_fog =
-        mode == Renderer::RealtimePt && custom_raygen.is_none() && capture.world_y.is_some();
-    let mut dispatch =
-        RayDispatch::new_instanced_with_features(
+    let view_fog = mode == Renderer::RealtimePt && custom.is_none() && capture.world_y.is_some();
+    let mut dispatch = match custom {
+        #[cfg(feature = "vcm")]
+        Some(ReplayShaders::Vcm(setup)) => {
+            let (program, camera, any_hit, probe) = realtime_pt::vcm_program();
+            let probe_stages = [probe, program.miss, program.closest_hit];
+            let variants = program
+                .with_hit_constants(&constants)
+                .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS);
+            let mut variants = setup.cache.configure(variants, &camera);
+            let probes = setup.params.probe_count;
+            if probes > 0 {
+                let width = probes.min(1024);
+                variants = variants
+                    .with_pre_trace_pass(Some(probe_stages))
+                    .with_pre_trace_extent(width, probes.div_ceil(width));
+            }
+            let mut gpu = Box::new(RayDispatch::new_instanced(
+                None,
+                PhysicalSize::new(width, height),
+                validate,
+                empty_scene(),
+                &[],
+                variants,
+                Some(any_hit),
+                size_of_val(&setup.params),
+                mode.output(false),
+            )?);
+            gpu.allocate_shader_history(setup.bytes)?;
+            gpu
+        }
+        _ => Box::new(RayDispatch::new_instanced_with_features(
             None,
             PhysicalSize::new(width, height),
             validate,
@@ -255,9 +290,7 @@ pub(super) fn prepare_with_programs(
                 let program = laser_engine::vulkan::RayProgram {
                     callables: callables.unwrap_or(program.callables),
                     raygen: custom_raygen.unwrap_or(program.raygen),
-                    miss: custom
-                        .and_then(|shaders| shaders.miss)
-                        .unwrap_or(program.miss),
+                    miss: custom_miss.unwrap_or(program.miss),
                     debug_info: custom_raygen.is_none() && program.debug_info,
                     ..program
                 };
@@ -277,7 +310,8 @@ pub(super) fn prepare_with_programs(
                     Some(any_hit),
                 )
             },
-        )?;
+        )?),
+    };
     let [w, h] = capture.atlas_size;
     if mode == super::Renderer::RealtimePt {
         realtime_pt::initialize_tables(&mut dispatch)?;
@@ -383,7 +417,11 @@ pub(super) fn prepare_with_programs(
     Ok((dispatch, uniforms))
 }
 
-fn write_image(mut dispatch: RayDispatch, [width, height]: [u32; 2], path: &Path) -> Result<()> {
+fn write_image(
+    mut dispatch: Box<RayDispatch>,
+    [width, height]: [u32; 2],
+    path: &Path,
+) -> Result<()> {
     let pixels = dispatch.read_display()?;
     dispatch.close()?;
     save_display(&pixels, [width, height], path)

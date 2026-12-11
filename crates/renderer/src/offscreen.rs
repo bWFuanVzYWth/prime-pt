@@ -55,12 +55,45 @@ impl SequenceOptions {
 
 /// 一代固定场景和分辨率的离屏会话。几何与图集只上传一次，跨序列复用分配。
 pub struct OffscreenPt {
-    dispatch: RayDispatch,
+    // 回放构建的 GPU 会话在堆上持有，避免多层返回值占满 Windows 主线程栈。
+    dispatch: Box<RayDispatch>,
     base: realtime_pt::Params,
     size: [u32; 2],
     history: [u64; 2],
     temporal: FrameHistory,
     rr: bool,
+    #[cfg(feature = "vcm")]
+    vcm: Option<VcmParams>,
+}
+
+/// 不影响缓存和抽样的离屏输出筛选。两个标志可以组合。
+#[cfg(feature = "vcm")]
+#[derive(Clone, Copy, Default)]
+pub struct VcmDiagnostics {
+    /// RGB 分别输出太阳、局部灯合并次数和路径命中率。
+    pub counts: bool,
+    /// 只输出光侧经至少一次纯离散散射后直接合并的贡献，排除连接与相机直达光。
+    pub caustics: bool,
+}
+
+#[cfg(feature = "vcm")]
+pub(super) struct VcmSetup {
+    pub cache: vcm::Cache,
+    pub params: VcmParams,
+    pub bytes: u64,
+}
+
+/// 与 materials.slang 的 OFFLINE_PHOTONS 布局一致。
+#[cfg(feature = "vcm")]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(super) struct VcmParams {
+    iteration: vcm::Iteration,
+    center: [f32; 3],
+    pub probe_count: u32,
+    extent: [f32; 3],
+    diagnostics: u32,
+    scene: realtime_pt::Params,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +121,68 @@ impl OffscreenPt {
         Self::create(capture, atlas, validate, false, None, None)
     }
 
+    /// 创建静态 VCM 实验会话。探测条数设为零时使用原始相机中心提议。
+    /// 探测与视距雾共用前置 pass，此模式只计算表面传输和环境光。
+    #[cfg(feature = "vcm")]
+    pub fn new_vcm(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+        paths: u32,
+        probes: u32,
+        diagnostics: VcmDiagnostics,
+    ) -> Result<Self> {
+        if probes > paths || probes % 16 != 0 {
+            return Err(
+                "VCM probes must be a multiple of 16 and at most the light path count".into(),
+            );
+        }
+        let vertices = capture.regions.iter().flat_map(|region| {
+            region
+                .positions
+                .iter()
+                .flatten()
+                .map(move |point| std::array::from_fn(|i| point[i] + region.offset[i]))
+        });
+        let cache = vcm::Cache::new(paths, vcm::DEFAULT_PATH_VERTICES, vertices)?;
+        // 连接区存法线与 IOR，另给每槽留两个 float4 的材质，每条探测路径一个 float4。
+        let bytes = cache.workspace_bytes()
+            + 32 * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES)
+            + 16 * u64::from(probes);
+        if bytes > u64::from(u32::MAX) {
+            return Err("VCM material and probe storage exceeds shader address range".into());
+        }
+        let [lo, hi] = cache.bounds().map(Vec3::from_array);
+        let mut iteration = cache.iteration();
+        let [eye, forward, _, up] = capture.camera.map(|x| Vec4::from_array(x).truncate());
+        iteration.set_pixel_radius(
+            eye.to_array(),
+            forward.to_array(),
+            2. * up.length() / capture.extent[1] as f32,
+        )?;
+        let params = VcmParams {
+            iteration,
+            center: ((hi + lo) * 0.5).to_array(),
+            probe_count: probes,
+            extent: ((hi - lo) * 0.5).to_array(),
+            diagnostics: u32::from(diagnostics.counts) | (u32::from(diagnostics.caustics) << 1),
+            scene: bytemuck::Zeroable::zeroed(),
+        };
+        let setup = VcmSetup {
+            cache,
+            params,
+            bytes,
+        };
+        Self::create(
+            capture,
+            atlas,
+            validate,
+            false,
+            Some(replay::ReplayShaders::Vcm(&setup)),
+            None,
+        )
+    }
+
     /// 创建使用 DLSS RR 性能档的离屏 PT 会话。
     /// # Safety
     /// 调用方独占进程的 Streamline 生命周期，直到此会话关闭。
@@ -112,7 +207,7 @@ impl OffscreenPt {
             atlas,
             validate,
             false,
-            Some(replay::ReplayShaders { raygen, miss: None }),
+            Some(replay::ReplayShaders::Pt { raygen, miss: None }),
             None,
         )
     }
@@ -131,7 +226,7 @@ impl OffscreenPt {
             atlas,
             validate,
             false,
-            Some(replay::ReplayShaders {
+            Some(replay::ReplayShaders::Pt {
                 raygen,
                 miss: Some(miss),
             }),
@@ -153,7 +248,7 @@ impl OffscreenPt {
             atlas,
             validate,
             false,
-            Some(replay::ReplayShaders { raygen, miss: None }),
+            Some(replay::ReplayShaders::Pt { raygen, miss: None }),
             Some(callables),
         )
     }
@@ -197,6 +292,11 @@ impl OffscreenPt {
             history: [0; 2],
             temporal: FrameHistory::default(),
             rr,
+            #[cfg(feature = "vcm")]
+            vcm: match shaders {
+                Some(replay::ReplayShaders::Vcm(setup)) => Some(setup.params),
+                _ => None,
+            },
         })
     }
 
@@ -221,14 +321,21 @@ impl OffscreenPt {
                 crate::reconstruction::prepare(&mut self.dispatch, p, Default::default())?;
             }
         }
+        #[cfg(feature = "vcm")]
+        if let Some(mut params) = self.vcm {
+            params.iteration.frame = [p.frame, vcm::MAX_BOUNCES, 0, p.seed];
+            params.scene = *p;
+            return self.submit_sample(bytemuck::bytes_of(&params));
+        }
         p.view_fog = self
             .dispatch
             .prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
         p.view_fog_enabled = u32::from(p.view_fog != 0);
-        if !matches!(
-            self.dispatch.submit(bytemuck::bytes_of(p))?,
-            FrameStatus::Submitted
-        ) {
+        self.submit_sample(bytemuck::bytes_of(p))
+    }
+
+    fn submit_sample(&mut self, bytes: &[u8]) -> Result<()> {
+        if !matches!(self.dispatch.submit(bytes)?, FrameStatus::Submitted) {
             return Err("offscreen sample was not submitted".into());
         }
         self.dispatch.wait_for_frame()?;
@@ -267,6 +374,10 @@ impl OffscreenPt {
             && (options.strafe_blocks != 0. || options.yaw_degrees != 0.)
         {
             return Err("moving accumulation requires reprojection".into());
+        }
+        #[cfg(feature = "vcm")]
+        if self.vcm.is_some() && options.reproject {
+            return Err("VCM requires a static camera".into());
         }
         if !self.rr && options.reproject && self.history[0] == 0 {
             let n = u64::from(self.size[0]) * u64::from(self.size[1]);
@@ -335,6 +446,10 @@ impl OffscreenPt {
     /// 启停独立视距雾通道；默认开启。比较时应在启动下一次独立累积之前修改。
     /// 关闭时既不发射主视线／太阳阴影，也不读取跨通道工作区。
     pub fn set_view_fog(&mut self, enabled: bool) {
+        #[cfg(feature = "vcm")]
+        if self.vcm.is_some() {
+            return;
+        }
         self.dispatch.set_pre_trace_enabled(enabled);
     }
 

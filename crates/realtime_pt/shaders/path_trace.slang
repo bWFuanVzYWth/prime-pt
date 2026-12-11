@@ -172,6 +172,11 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
             emitter::inverse_area_pdf(face, instance, primitive, attr.barycentrics, triangle);
         hit.instance = instance;
         hit.quad = face.first_quad + face.quad;
+#if OFFLINE_PHOTONS
+        hit.emission_mis = 1u + uint((face.flags & SINGLE_SIDED) != 0);
+        if (hit.emission_mis == 2u && HitKind() != HIT_KIND_TRIANGLE_FRONT_FACE)
+            hit.intensity = 0.;
+#endif
     }
 #endif
     if (hit.status == PathStatus.Scatter || hit.intensity > 0.)

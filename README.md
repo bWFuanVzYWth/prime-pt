@@ -135,6 +135,29 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 全局历史由渲染会话持有。累积、重投影和后续降噪器通过 `FrameHistory` 读取同一有效帧数，成功提交后才推进。`invalidate_history(GlobalReset)` 只接受世界替换、场景身份域替换、渲染域变化和显式请求。普通相机运动、光照变化与局部区块更新保留全局历史，重投影仍逐像素剔除失配样本。
 
+### 静态 VCM 与独立相机探测
+
+`vcm` 是离屏 `app` 的可选 Cargo feature，游戏默认构建不启用。每轮全帧共用单波长，发射 524288 条光路，每条保留 4 个顶点槽，默认半径为 1 像素，沿用引擎的渐进收缩与 256 跳安全上限。仅支持静态相机，保留大气背景和太阳，关闭视距雾、RR 和重投影。
+
+```powershell
+cargo build --release -p app --features vcm
+target/release/app.exe "output/virtual-sections/采葛LLYSH终" --vcm --vcm-photons 524288 --vcm-probes 16384 --eye 1508,362,501 --target 1542,205,426 --radius 380 --fov 56 --width 640 --height 360 --frames 64 --output output/vcm.exr
+```
+
+`--vcm-probes` 默认为 0，使用相机中心的截断柯西太阳提议和相机位置查灯树。正值要求是 16 的倍数且不超过发射条数。每轮先追踪独立的稀疏相机路径，沿 BSDF 和介质传播，在可连接散射点中均匀保留一个。每个探测点占 16 字节，结果仅在 GPU 上保留一轮。
+
+太阳按光路编号分配 16 个探测点。75% 的概率均匀选一个投影圆盘，25% 沿用原提议，失效点退回原提议。对重叠圆盘累加密度。局部灯在单个目标点查灯树，保留每盏灯的非零选择概率，方向等权混合余弦分布与目标圆锥。相机端用配对光路编号恢复同一条件下的发射密度，光子合并沿用各自光路的 MIS 前缀。探测覆盖半径取探测距离的 5%，最小半格，与合并半径独立。
+
+加 `--vcm-stats` 可将线性 EXR 的 R、G 分别改为每条相机路径通过几何与 BSDF 检查的太阳、局部灯合并次数，B 为至少合并一次的相机路径比例。计数包含直接照明，不能单独衡量焦散质量。
+
+`python scripts/bench_vcm_probes.py` 使用 NumPy 和 OpenEXR，对两份导出的四个机位运行 16 spp 合并统计、三个种子的 64 spp 和 2 秒对照。可用 `--views cavern lava` 选择机位。参考取两种提议各自独立种子的 512 spp 线性均值。结果写入 `output/vcm-camera-guiding/results.csv`，`--analyze-only` 可从已有输出重算。线性 RMSE 保留极亮样本，对数亮度误差以参考图平均亮度归一化后计算 `log1p(max(Y, 0) / mean(Y_ref))` 的 RMSE。低频功率与引擎 `render_analysis` 一样排除直流，仅计入半径不超过 1/32 cycles/pixel 的频带。
+
+#### 水晶群焦散对照
+
+`--vcm-caustics` 只输出从光源出发、经至少一次离散散射且中间无连续散射、最后与相机路径合并的贡献。保留原有 VCM 通量、MIS 权重和相机路径吞吐。搭配 `--vcm-stats` 时只计入这些光子。该层不包含顶点连接、相机直接命中以及先漫反射再经玻璃的贡献，策略权重也可能随提议变化。
+
+`python -B scripts/bench_vcm_crystals.py` 在导出的采葛地形上测试三个水晶投影近景。分辨率 640×360，竖直视场角 48°，加载半径 168 格。两个机位沿用默认太阳方向，另一个采用较高的太阳仰角。可传 `--views 01 20 02` 选择机位。脚本先计时完整画面，再按同种子、同帧数重放焦散层。参考图取两种提议各 512 spp 的平均，焦散占比为两层参考图的平均亮度之比。另以三个种子的逐像素 RGB 样本方差的全图均值开平方，衡量不依赖参考图的波动。结果见 `output/crystal-vcm/results.csv`。
+
 ## Nsight Graphics 抓帧
 
 在项目根目录用 PowerShell 7 运行准备脚本。它默认构建带 Slang 源码调试信息的 `nsight` 档位，并输出 Nsight 的三个启动字段。

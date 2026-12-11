@@ -17,6 +17,8 @@ pub use laser_engine::vulkan::{
 };
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 pub use mc_rt_surface::DecodeKey;
+#[cfg(feature = "vcm")]
+pub use offscreen::VcmDiagnostics;
 pub use offscreen::{OffscreenPt, SequenceOptions};
 pub use realtime_pt::SamplingStrategies;
 pub use replay::{

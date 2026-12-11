@@ -25,25 +25,65 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
              pub const VIEW_FOG_BYTES_PER_PIXEL: u32 = (2 * SPECTRAL_CHANNELS).div_ceil(4) * 16;\n"
         ),
     )?;
-    mc_rt_surface::compile_ray_programs(
-        "shaders/path_trace.slang",
-        &[
-            (atmosphere::SHADER_DIR, "atmosphere_sampling"),
-            (atmosphere::SHADER_DIR, "atmosphere_volume"),
-            (atmosphere::SHADER_DIR, "atmosphere_view_fog"),
-            (atmosphere::SHADER_DIR, "atmosphere_spectrum"),
-            (offline_pt::SHADER_DIR, "offline_pt"),
-            (mers::SHADER_DIR, "mers"),
-            (laser_engine::openpbr::SHADER_DIR, "api"),
-            (laser_engine::color::SHADER_DIR, "color"),
-            (laser_engine::color::SHADER_DIR, "rgb_spectrum"),
-            (laser_engine::color::SHADER_DIR, "visible_wavelengths"),
-            (laser_engine::light_tree::SHADER_DIR, "light_tree"),
-            (laser_engine::pt::SHADER_DIR, "pt"),
-            (laser_engine::shader_math::SHADER_DIR, "math"),
-            (laser_engine::sampling::SHADER_DIR, "sampling"),
-            (laser_engine::brdf::SHADER_DIR, "brdf"),
-        ],
-        true,
-    )
+    let modules = [
+        (atmosphere::SHADER_DIR, "atmosphere_sampling"),
+        (atmosphere::SHADER_DIR, "atmosphere_volume"),
+        (atmosphere::SHADER_DIR, "atmosphere_view_fog"),
+        (atmosphere::SHADER_DIR, "atmosphere_spectrum"),
+        (offline_pt::SHADER_DIR, "offline_pt"),
+        (mers::SHADER_DIR, "mers"),
+        (laser_engine::openpbr::SHADER_DIR, "api"),
+        (laser_engine::color::SHADER_DIR, "color"),
+        (laser_engine::color::SHADER_DIR, "rgb_spectrum"),
+        (laser_engine::color::SHADER_DIR, "visible_wavelengths"),
+        (laser_engine::light_tree::SHADER_DIR, "light_tree"),
+        (laser_engine::pt::SHADER_DIR, "pt"),
+        (laser_engine::shader_math::SHADER_DIR, "math"),
+        (laser_engine::sampling::SHADER_DIR, "sampling"),
+        (laser_engine::brdf::SHADER_DIR, "brdf"),
+    ];
+    mc_rt_surface::compile_ray_programs("shaders/path_trace.slang", &modules, true)?;
+
+    #[cfg(feature = "vcm")]
+    {
+        let mut flags = vec![
+            "-I",
+            mc_rt_surface::SHADER_DIR,
+            "-I",
+            vcm::SHADER_DIR,
+            "-DOFFLINE_PHOTONS=1",
+            "-DACCUMULATE=1",
+            "-DSPECTRAL_CHANNELS=1",
+            "-DSPECTRAL_STRATEGY=1",
+            "-emit-spirv-directly",
+        ];
+        for (dir, _) in modules {
+            flags.extend(["-I", dir]);
+        }
+        for (entry, stage, suffix) in [
+            ("closest_hit_main", "closesthit", "hit"),
+            ("miss_main", "miss", "miss"),
+            ("any_hit_main", "anyhit", "any_hit"),
+            ("raygen_main", "raygeneration", "gather"),
+            ("raygen_main", "raygeneration", "emit"),
+            ("raygen_main", "raygeneration", "probe"),
+        ] {
+            let mut mode = flags.clone();
+            if suffix == "probe" {
+                mode.push("-DPHOTON_PROBE=1");
+            } else if suffix == "emit" {
+                mode.push("-DPHOTON_EMIT=1");
+            }
+            laser_engine::shader_build::compile_entry(
+                &layout,
+                "shaders/offline_vcm.slang",
+                entry,
+                stage,
+                "spirv_1_5",
+                &mode,
+                &format!("vcm_{suffix}.spv"),
+            )?;
+        }
+    }
+    Ok(())
 }

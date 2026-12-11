@@ -84,6 +84,36 @@ pub struct Params {
     pub view_fog: u64,
 }
 
+/// 离屏 VCM 的发射、相机、透明测试与独立相机探测程序。
+#[cfg(feature = "vcm")]
+pub fn vcm_program() -> (
+    laser_vulkan::RayProgram<'static>,
+    [&'static [u8]; 1],
+    &'static [u8],
+    &'static [u8],
+) {
+    macro_rules! stage {
+        ($name:literal) => {{
+            let bytes: &'static [u8] =
+                include_bytes!(concat!(env!("OUT_DIR"), "/vcm_", $name, ".spv"));
+            bytes
+        }};
+    }
+    (
+        laser_vulkan::RayProgram {
+            callables: &[],
+            raygen: stage!("emit"),
+            miss: stage!("miss"),
+            closest_hit: stage!("hit"),
+            specialization: &[],
+            debug_info: cfg!(shader_debug_info),
+        },
+        [stage!("gather")],
+        stage!("any_hit"),
+        stage!("probe"),
+    )
+}
+
 /// 离屏累积 raygen 支持重投影与可配置的采样序列，须配套使用累积 closest-hit。
 pub fn accumulated_raygen(omm: bool, ser: bool) -> &'static [u8] {
     match (omm, ser) {

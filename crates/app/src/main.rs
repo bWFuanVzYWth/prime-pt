@@ -86,6 +86,26 @@ struct Args {
     sample_group: u32,
     #[arg(long, default_value_t = 0)]
     seed: u32,
+    /// Static VCM experiment (single wavelength, no view fog)
+    #[cfg(feature = "vcm")]
+    #[arg(long, conflicts_with_all=["rr","reproject","spectral_raygen"])]
+    vcm: bool,
+    /// Light paths per iteration
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm", default_value_t = 524288)]
+    vcm_photons: u32,
+    /// Independent camera paths per iteration, multiple of 16 (0 disables guiding)
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm", default_value_t = 0)]
+    vcm_probes: u32,
+    /// Write merge diagnostics instead of radiance (EXR R sun count, G lamp count, B hit fraction)
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm")]
+    vcm_stats: bool,
+    /// Isolate MIS-weighted merges following a nonempty all-delta light prefix, or their counts with --vcm-stats
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm")]
+    vcm_caustics: bool,
     /// Offline raygen override; pair --spectral-miss when changing the wavelength configuration.
     #[arg(long, conflicts_with_all=["rr", "reproject"])]
     spectral_raygen: Option<PathBuf>,
@@ -273,6 +293,27 @@ fn main() -> Result<()> {
     } else if args.rr {
         unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
     } else {
+        #[cfg(feature = "vcm")]
+        if args.vcm {
+            eprintln!(
+                "VCM light paths={}, camera probes={}",
+                args.vcm_photons, args.vcm_probes
+            );
+            OffscreenPt::new_vcm(
+                scene,
+                &atlas,
+                args.validate,
+                args.vcm_photons,
+                args.vcm_probes,
+                prime_renderer::VcmDiagnostics {
+                    counts: args.vcm_stats,
+                    caustics: args.vcm_caustics,
+                },
+            )?
+        } else {
+            OffscreenPt::new(scene, &atlas, args.validate)?
+        }
+        #[cfg(not(feature = "vcm"))]
         OffscreenPt::new(scene, &atlas, args.validate)?
     };
     session.set_circular_bloom(!args.no_bloom)?;

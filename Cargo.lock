@@ -2082,6 +2082,7 @@ dependencies = [
  "realtime_pt",
  "terrain",
  "vanilla_rt",
+ "vcm",
  "winit",
 ]
 
@@ -2202,6 +2203,7 @@ dependencies = [
  "mc_rt_surface",
  "mers",
  "offline_pt",
+ "vcm",
 ]
 
 [[package]]
@@ -2824,6 +2826,15 @@ dependencies = [
  "bytemuck",
  "laser_engine",
  "mc_rt_surface",
+]
+
+[[package]]
+name = "vcm"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "laser_vulkan",
+ "shader_build",
 ]
 
 [[package]]

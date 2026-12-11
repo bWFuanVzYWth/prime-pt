@@ -35,7 +35,11 @@ func evaluate_environment(inout MaterialHit hit) {
     let chord = direction - params.sun;
     let solar =
         !path || (direction.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk);
+#if OFFLINE_PHOTONS
+    let weight = path ? input.z : 1.;
+#else
     let weight = path && input.z > 0. ? lighting::mis_weight(input.z, lighting::sun_pdf()) : 1.;
+#endif
     SpectralPacket value = SpectralPacket(0.);
     if (hit.status == PathStatus.EmitterShadow || params.air.sky_scale == 0.) {
         let sky = path && direction.y > 0. ? 0.12 * saturate(params.sun.y * 8.) : 0.;

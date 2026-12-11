@@ -4,9 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [features]
+vcm = ["dep:vcm", "realtime_pt/vcm"]
 upload-bench = []
 
 [dependencies]
+vcm = { path = "../../../laser-engine/crates/vcm", features = ["vulkan"], optional = true }
 rayon = "1.11"
 mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
