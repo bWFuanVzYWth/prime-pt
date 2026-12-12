@@ -35,7 +35,7 @@ impl Default for SequenceOptions {
 }
 
 impl SequenceOptions {
-    fn camera(self, mut end: mc_rt_surface::Camera, phase: f32) -> mc_rt_surface::Camera {
+    fn camera(self, mut end: voxel_surface::Camera, phase: f32) -> voxel_surface::Camera {
         if phase >= 1. {
             return end;
         }
@@ -57,7 +57,7 @@ impl SequenceOptions {
 pub struct OffscreenPt {
     // 回放构建的 GPU 会话在堆上持有，避免多层返回值占满 Windows 主线程栈。
     dispatch: Box<RayDispatch>,
-    base: realtime_pt::Params,
+    base: voxel_pt::Params,
     size: [u32; 2],
     history: [u64; 2],
     temporal: FrameHistory,
@@ -93,7 +93,7 @@ pub(super) struct VcmParams {
     pub probe_count: u32,
     extent: [f32; 3],
     diagnostics: u32,
-    scene: realtime_pt::Params,
+    scene: voxel_pt::Params,
 }
 
 #[derive(Clone, Copy)]
@@ -117,14 +117,18 @@ impl Length {
 
 impl OffscreenPt {
     /// 创建生产 Realtime PT 的 HDR 输出和静态场景。
-    pub fn new(capture: ReplayScene, atlas: &mers::Atlas, validate: bool) -> Result<Self> {
+    pub fn new(
+        capture: ReplayScene,
+        atlas: &voxel_material::Atlas,
+        validate: bool,
+    ) -> Result<Self> {
         Self::create(capture, atlas, validate, false, None, None)
     }
 
     /// 使用与游戏相同的采样特化和环境 miss。离屏单路径管线不接受首面双 pass。
     pub fn with_sampling(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         sampling: super::SamplingStrategies,
     ) -> Result<Self> {
@@ -146,7 +150,7 @@ impl OffscreenPt {
     #[cfg(feature = "vcm")]
     pub fn new_vcm(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         paths: u32,
         probes: u32,
@@ -208,7 +212,7 @@ impl OffscreenPt {
     /// 调用方独占进程的 Streamline 生命周期，直到此会话关闭。
     pub unsafe fn new_rr(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
     ) -> Result<Self> {
         Self::create(capture, atlas, validate, true, None, None)
@@ -218,7 +222,7 @@ impl OffscreenPt {
     /// 保留默认 miss；改变波长包配置时须用 `with_spectral_program` 同时替换环境阶段。
     pub fn with_raygen(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         raygen: &[u8],
     ) -> Result<Self> {
@@ -236,7 +240,7 @@ impl OffscreenPt {
     /// 字节码仅借用至管线创建结束，不启用 Guide 或视距雾，不改变命中载荷 ABI。
     pub fn with_spectral_program(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         raygen: &[u8],
         miss: &[u8],
@@ -258,7 +262,7 @@ impl OffscreenPt {
     /// 索引与载荷 ABI 由调用方保证；`with_raygen` 默认不安装 callable，须使用内联 raygen。
     pub fn with_shader_stages(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         raygen: &[u8],
         callables: &[laser_engine::vulkan::CallableShader<'_>],
@@ -275,7 +279,7 @@ impl OffscreenPt {
 
     fn create(
         capture: ReplayScene,
-        atlas: &mers::Atlas,
+        atlas: &voxel_material::Atlas,
         validate: bool,
         rr: bool,
         shaders: Option<replay::ReplayShaders<'_>>,
@@ -334,11 +338,17 @@ impl OffscreenPt {
         &self.temporal
     }
 
-    fn sample(&mut self, p: &mut realtime_pt::Params) -> Result<()> {
+    fn sample(&mut self, p: &mut voxel_pt::Params) -> Result<()> {
         p.history_frames = self.temporal.accepted_frames();
         if self.rr {
             unsafe {
-                crate::reconstruction::prepare(&mut self.dispatch, p, Default::default())?;
+                p.prepare_rr(
+                    &mut self.dispatch,
+                    crate::APPLICATION,
+                    Default::default(),
+                    p.frame,
+                    None,
+                )?;
             }
         }
         #[cfg(feature = "vcm")]
@@ -347,10 +357,7 @@ impl OffscreenPt {
             params.scene = *p;
             return self.submit_sample(bytemuck::bytes_of(&params));
         }
-        p.view_fog = self
-            .dispatch
-            .prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
-        p.view_fog_enabled = u32::from(p.view_fog != 0);
+        p.prepare_fog(&mut self.dispatch)?;
         self.submit_sample(bytemuck::bytes_of(p))
     }
 

@@ -1,12 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/minecraft", "crates/instances", "crates/prime_pt", "crates/terrain", "crates/renderer", "crates/realtime_pt", "crates/vanilla_rt", "crates/mc_rt_surface", "crates/mc_opacity", "crates/labpbr", "crates/mers"]
+members = ["crates/app", "crates/minecraft", "crates/instances", "crates/prime_pt", "crates/terrain", "crates/renderer", "crates/vanilla_rt", "crates/mc_opacity", "crates/labpbr", "crates/mers"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+voxel_pt = { path = "../laser-engine/crates/voxel_pt", features = ["streamline"] }
+voxel_material = { path = "../laser-engine/crates/voxel_material" }
+voxel_surface = { path = "../laser-engine/crates/voxel_surface" }
 laser_engine = { path = "../laser-engine" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 

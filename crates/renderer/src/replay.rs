@@ -95,7 +95,7 @@ pub fn replay_with_presets(
     validate: bool,
     output: &Path,
     requested: RayFeatures,
-    atlas: Option<&mers::Atlas>,
+    atlas: Option<&voxel_material::Atlas>,
     ticks: [u32; 2],
 ) -> Result<()> {
     if width == 0 || capture.extent.contains(&0) {
@@ -134,7 +134,7 @@ pub struct RenderStats {
 /// 根据已完成的样本耗时决定是否还能提交下一样本，至少渲染一遍。
 pub fn render_accumulated(
     capture: ReplayScene,
-    atlas: &mers::Atlas,
+    atlas: &voxel_material::Atlas,
     budget: Duration,
     validate: bool,
     output: &Path,
@@ -152,7 +152,7 @@ pub(super) fn prepare(
     [width, height]: [u32; 2],
     validate: bool,
     requested: RayFeatures,
-    atlas: Option<&mers::Atlas>,
+    atlas: Option<&voxel_material::Atlas>,
     ticks: [u32; 2],
     accumulate: bool,
     rr: bool,
@@ -192,7 +192,7 @@ pub(super) fn prepare_with_programs(
     [width, height]: [u32; 2],
     validate: bool,
     requested: RayFeatures,
-    atlas: Option<&mers::Atlas>,
+    atlas: Option<&voxel_material::Atlas>,
     ticks: [u32; 2],
     accumulate: bool,
     rr: bool,
@@ -228,13 +228,18 @@ pub(super) fn prepare_with_programs(
         Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
         _ => None,
     };
+    let frame_mode = if accumulate {
+        voxel_pt::FrameMode::Accumulate
+    } else {
+        voxel_pt::FrameMode::Single
+    };
     let view_fog = mode == Renderer::RealtimePt
         && (custom.is_none() || sampling.is_some())
         && capture.world_y.is_some();
     let mut dispatch = match custom {
         #[cfg(feature = "vcm")]
         Some(ReplayShaders::Vcm(setup)) => {
-            let (program, camera, any_hit, probe) = realtime_pt::vcm_program();
+            let (program, camera, any_hit, probe) = voxel_pt::vcm_program();
             let probe_stages = [probe, program.miss, program.closest_hit];
             let variants = program
                 .with_hit_constants(&constants)
@@ -270,62 +275,41 @@ pub(super) fn prepare_with_programs(
             mode.uniform_bytes(),
             mode.output(rr),
             requested,
-            custom_raygen.is_none() && mode.program(RayFeatures::default()).0.debug_info,
+            custom_raygen.is_none()
+                && mode
+                    .stages(RayFeatures::default(), frame_mode, rr, view_fog)
+                    .program
+                    .debug_info,
             |enabled| {
                 eprintln!(
                     "Ray tracing features: OMM={}, SER={}",
                     enabled.opacity_micromap, enabled.shader_reorder
                 );
-                let (mut program, any_hit) = mode.program(enabled);
+                let mut stages = mode.stages(enabled, frame_mode, rr, view_fog);
                 if let Some(values) = &sampling {
-                    program.specialization = values;
+                    stages.program.specialization = values;
                 }
-                if accumulate {
-                    program.closest_hit = realtime_pt::ACCUMULATED_HIT;
-                    program.raygen = realtime_pt::accumulated_raygen(
-                        enabled.opacity_micromap,
-                        enabled.shader_reorder,
-                    );
+                if let Some((raygen, guides)) = overrides {
+                    stages.program.raygen = raygen;
+                    stages.guides = rr.then_some(guides);
                 }
-                if rr {
-                    program.raygen = realtime_pt::rr_raygen(
-                        enabled.opacity_micromap,
-                        enabled.shader_reorder,
-                        accumulate,
-                    );
+                if let Some(raygen) = custom_raygen {
+                    stages.program.raygen = raygen;
+                    stages.program.debug_info = false;
                 }
-                if let Some((raygen, _)) = overrides {
-                    program.raygen = raygen;
+                if let Some(miss) = custom_miss {
+                    stages.program.miss = miss;
                 }
-                let program = laser_engine::vulkan::RayProgram {
-                    callables: callables.unwrap_or(program.callables),
-                    raygen: custom_raygen.unwrap_or(program.raygen),
-                    miss: custom_miss.unwrap_or(program.miss),
-                    debug_info: custom_raygen.is_none() && program.debug_info,
-                    ..program
-                };
-                (
-                    program
-                        .with_hit_constants(&constants)
-                        .with_miss_constants(sampling.as_ref().map_or(&[], |values| &values[..1]))
-                        .with_guide_stages(rr.then(|| {
-                            overrides.map_or_else(
-                                || realtime_pt::optical_guides(enabled.opacity_micromap),
-                                |(_, guides)| guides,
-                            )
-                        }))
-                        .with_pre_trace_pass(view_fog.then(|| {
-                            realtime_pt::view_fog(enabled.opacity_micromap, accumulate, rr)
-                        }))
-                        .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS),
-                    Some(any_hit),
-                )
+                if let Some(callables) = callables {
+                    stages.program.callables = callables;
+                }
+                stages.specialize(&constants)
             },
         )?),
     };
     let [w, h] = capture.atlas_size;
     if mode == super::Renderer::RealtimePt {
-        realtime_pt::initialize_tables(&mut dispatch)?;
+        voxel_pt::initialize_tables(&mut dispatch)?;
         if view_fog {
             dispatch.initialize_atmosphere()?;
         }
@@ -382,8 +366,8 @@ pub(super) fn prepare_with_programs(
         super::upload_opacity(&mut dispatch, catalog.maps())?;
     }
     for (region, indices) in regions.into_iter().zip(region_indices) {
-        let geometry = super::geometry::build_static_quads_with_presets(
-            mode,
+        let geometry = super::geometry::build_static_section(
+            mode.layout(),
             &mut dispatch,
             &keys,
             atlas,
@@ -410,17 +394,17 @@ pub(super) fn prepare_with_programs(
     );
     if let super::Uniforms::Path(p) = &mut uniforms {
         let snapshot;
-        let aliases = match atlas.map(mers::Atlas::emitter_tables) {
+        let aliases = match atlas.map(voxel_material::Atlas::emitter_tables) {
             Some(data) if !data.is_empty() => data,
             _ => {
-                snapshot = mers::snapshot_alias([w, h], &capture.atlas, atlas)?;
+                snapshot = voxel_material::snapshot_alias([w, h], &capture.atlas, atlas)?;
                 &snapshot
             }
         };
-        (p.materials, p.alias_offset) = super::upload_resources(&mut dispatch, atlas, aliases)?;
+        (p.materials, p.alias_offset) = voxel_pt::upload_materials(&mut dispatch, atlas, aliases)?;
         p.air = match capture.world_y {
-            Some(y) => realtime_pt::Air::earth(&mut dispatch, y, p.sun)?,
-            None => realtime_pt::Air::simple(p.sun),
+            Some(y) => voxel_pt::Air::earth(&mut dispatch, y, p.sun)?,
+            None => voxel_pt::Air::simple(p.sun),
         };
         p.has_materials = u32::from(atlas.is_some());
         p.atlas_ticks = ticks;

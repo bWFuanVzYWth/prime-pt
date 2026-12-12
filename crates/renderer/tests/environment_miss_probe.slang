@@ -1,6 +1,6 @@
 #define raygen_main production_raygen_main
 #define miss_main production_miss_main
-#include "../realtime_pt/shaders/path_trace.slang"
+#include "path_trace.slang"
 #undef raygen_main
 #undef miss_main
 

@@ -7,8 +7,8 @@ edition.workspace = true
 upload-bench = []
 
 [dependencies]
-mers = { path = "../mers" }
-mc_rt_surface = { path = "../mc_rt_surface" }
+voxel_material.workspace = true
+voxel_surface.workspace = true
 mc_opacity = { path = "../mc_opacity" }
 laser_engine.workspace = true
 bytemuck.workspace = true

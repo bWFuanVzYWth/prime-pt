@@ -32,6 +32,6 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         list.addHeader(Component.translatable("primept.section.lighting"));
         list.addSmall(solar.latitude, solar.longitude, display.viewFog);
         list.addHeader(Component.translatable("primept.section.display"));
-        list.addSmall(display.hue, display.saturation, display.bloom);
+        list.addSmall(display.exposure, display.hue, display.saturation, display.bloom);
     }
 }

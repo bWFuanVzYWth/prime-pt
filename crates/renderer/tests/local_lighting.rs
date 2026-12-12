@@ -321,7 +321,7 @@ fn emitter_alias_preserves_energy_and_finds_sparse_emission() -> Result<()> {
             .flat_map(u32::to_le_bytes),
     );
     let uniform = mers::material_resources(&packet)?;
-    let render = |atlas: &mers::Atlas| -> Result<(f64, f64)> {
+    let render = |atlas: &voxel_material::Atlas| -> Result<(f64, f64)> {
         let mut rgba = Vec::new();
         for y in 0..8 {
             for x in 0..9 {

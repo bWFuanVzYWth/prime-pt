@@ -28,12 +28,12 @@ def main():
     (aliases/'atmosphere_spectrum_nodes.slang').write_text(
         'module atmosphere_spectrum_nodes;\npublic static const float SPECTRAL_NODES_NM[4] = {'
         + ','.join(f'{v}.0' for v in nodes) + '};\n', encoding='utf-8')
-    includes = [prime/'crates/realtime_pt/shaders', aliases, prime/'crates/mc_rt_surface/shaders']
+    includes = [engine/'crates/voxel_pt/shaders', aliases, engine/'crates/voxel_surface/shaders']
     includes += [engine/f'crates/{name}/shaders' for name in
                  ['sampling', 'shader_math', 'pt', 'color', 'light_tree', 'openpbr', 'brdf']]
-    includes += list((engine/'crates').glob('*/shaders')) + list((prime/'crates').glob('*/shaders'))
+    includes += [path for path in sorted((engine/'crates').glob('*/shaders')) if path not in includes]
     compiler = os.environ.get('SLANGC', 'slangc')
-    common = [compiler, str(prime/'crates/realtime_pt/shaders/path_trace.slang'), '-O3', '-g0',
+    common = [compiler, str(engine/'crates/voxel_pt/shaders/path_trace.slang'), '-O3', '-g0',
               '-target', 'spirv', '-profile', 'spirv_1_5', '-entry', 'raygen_main',
               '-stage', 'raygeneration', '-fvk-use-entrypoint-name', '-emit-spirv-directly',
               '-DACCUMULATE=1', '-DMATERIAL_SER=1', '-capability', 'spvShaderInvocationReorderEXT']
@@ -42,8 +42,8 @@ def main():
     version = subprocess.run([compiler, '-version'], capture_output=True, text=True, check=True)
     record = {'compiler': (version.stdout + version.stderr).strip(), 'atmosphere_nodes_nm': nodes,
               'sources': {}, 'variants': []}
-    for repo in [engine, prime]:
-        for path in (repo/'crates').glob('*/shaders/*'):
+    for directory in includes:
+        for path in sorted(directory.iterdir()):
             if path.is_file() and path.suffix in ['.slang', '.slangh']:
                 record['sources'][str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     jobs = [(s, strategies[s], n, 1) for s in args.strategies for n in args.channels

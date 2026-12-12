@@ -1181,7 +1181,7 @@ name = "labpbr"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "mers",
+ "voxel_material",
 ]
 
 [[package]]
@@ -1349,14 +1349,6 @@ name = "mc_opacity"
 version = "0.1.0"
 
 [[package]]
-name = "mc_rt_surface"
-version = "0.1.0"
-dependencies = [
- "laser_engine",
- "mers",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1374,6 +1366,9 @@ dependencies = [
 [[package]]
 name = "mers"
 version = "0.1.0"
+dependencies = [
+ "voxel_material",
+]
 
 [[package]]
 name = "minecraft"
@@ -2075,14 +2070,14 @@ dependencies = [
  "glam",
  "laser_engine",
  "mc_opacity",
- "mc_rt_surface",
  "mers",
  "png",
- "rayon",
- "realtime_pt",
  "terrain",
  "vanilla_rt",
  "vcm",
+ "voxel_material",
+ "voxel_pt",
+ "voxel_surface",
  "winit",
 ]
 
@@ -2197,21 +2192,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "realtime_pt"
-version = "0.1.0"
-dependencies = [
- "atmosphere",
- "bytemuck",
- "color",
- "laser_engine",
- "laser_vulkan",
- "mc_rt_surface",
- "mers",
- "offline_pt",
- "vcm",
 ]
 
 [[package]]
@@ -2547,6 +2527,7 @@ name = "streamline"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "glam",
  "libffi",
  "thiserror 2.0.21",
 ]
@@ -2653,11 +2634,11 @@ dependencies = [
  "bytemuck",
  "laser_engine",
  "mc_opacity",
- "mc_rt_surface",
- "mers",
  "rayon",
  "serde",
  "tempfile",
+ "voxel_material",
+ "voxel_surface",
  "zstd",
 ]
 
@@ -2833,7 +2814,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "laser_engine",
- "mc_rt_surface",
+ "voxel_surface",
 ]
 
 [[package]]
@@ -2910,6 +2891,37 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "voxel_material"
+version = "0.1.0"
+
+[[package]]
+name = "voxel_pt"
+version = "0.1.0"
+dependencies = [
+ "atmosphere",
+ "bytemuck",
+ "color",
+ "laser_engine",
+ "laser_vulkan",
+ "offline_pt",
+ "vcm",
+ "voxel_material",
+ "voxel_surface",
+]
+
+[[package]]
+name = "voxel_surface"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "laser_engine",
+ "laser_vulkan",
+ "rayon",
+ "voxel_material",
 ]
 
 [[package]]

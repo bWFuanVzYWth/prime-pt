@@ -41,9 +41,9 @@ fn compile(
     }
     for directory in [
         ".",
-        "../realtime_pt/shaders",
-        "../mc_rt_surface/shaders",
-        "../mers/shaders",
+        voxel_pt::SHADER_DIR,
+        voxel_surface::SHADER_DIR,
+        voxel_material::SHADER_DIR,
         atmosphere::SHADER_DIR,
         laser_engine::sampling::SHADER_DIR,
         laser_engine::openpbr::SHADER_DIR,
@@ -90,15 +90,15 @@ fn specular_chain_matches_snell_and_solid_angle_jacobian() -> Result<()> {
         &[],
         RayProgram {
             raygen: &code,
-            ..realtime_pt::program(false, false)
+            ..voxel_pt::program(false, false)
         },
         None,
-        size_of::<realtime_pt::Params>(),
+        size_of::<voxel_pt::Params>(),
         RayOutput::Hdr(None),
     )?;
-    realtime_pt::initialize_tables(&mut gpu)?;
+    voxel_pt::initialize_tables(&mut gpu)?;
     gpu.set_shared_atlas(1, 1, &[255; 4])?;
-    let params: realtime_pt::Params = bytemuck::Zeroable::zeroed();
+    let params: voxel_pt::Params = bytemuck::Zeroable::zeroed();
     gpu.submit(bytemuck::bytes_of(&params))?;
     let image = gpu.read_hdr()?;
     gpu.close()?;
@@ -151,24 +151,24 @@ fn check_environment_packet(channels: u32, strategy: u32) -> Result<()> {
             miss: &code,
             closest_hit: &code,
             debug_info: false,
-            ..realtime_pt::program(false, false)
+            ..voxel_pt::program(false, false)
         },
         None,
-        size_of::<realtime_pt::Params>(),
+        size_of::<voxel_pt::Params>(),
         RayOutput::Hdr(None),
     )?;
-    realtime_pt::initialize_tables(&mut gpu)?;
+    voxel_pt::initialize_tables(&mut gpu)?;
     gpu.set_shared_atlas(1, 1, &[255; 4])?;
-    let mut p: realtime_pt::Params = bytemuck::Zeroable::zeroed();
+    let mut p: voxel_pt::Params = bytemuck::Zeroable::zeroed();
     p.sun = [0., 1., 0.];
     p.sample_group = 256;
     let mut max_relative = 0.0_f32;
     let mut max_wavelength_delta = 0.0_f32;
     for native in [false, true] {
         p.air = if native {
-            realtime_pt::Air::earth(&mut gpu, 63., p.sun)?
+            voxel_pt::Air::earth(&mut gpu, 63., p.sun)?
         } else {
-            realtime_pt::Air::simple(p.sun)
+            voxel_pt::Air::simple(p.sun)
         };
         for frame in [0, 17, 255, 1024] {
             p.frame = frame;
@@ -222,16 +222,16 @@ fn projected_fog_matches_inline_transport() -> Result<()> {
                 &[],
                 RayProgram {
                     raygen: &code,
-                    ..realtime_pt::program(false, false)
+                    ..voxel_pt::program(false, false)
                 },
                 None,
-                size_of::<realtime_pt::Params>(),
+                size_of::<voxel_pt::Params>(),
                 RayOutput::Hdr(None),
             )?;
-            realtime_pt::initialize_tables(&mut gpu)?;
+            voxel_pt::initialize_tables(&mut gpu)?;
             gpu.set_shared_atlas(1, 1, &[255; 4])?;
             let stride = (2 * channels).div_ceil(4) * 16;
-            let mut p: realtime_pt::Params = bytemuck::Zeroable::zeroed();
+            let mut p: voxel_pt::Params = bytemuck::Zeroable::zeroed();
             p.view_fog = gpu.replace_shader_resources(&vec![0; (stride * 32 * 8) as usize])?;
             p.view_fog_enabled = 1;
             p.sample_group = 256;

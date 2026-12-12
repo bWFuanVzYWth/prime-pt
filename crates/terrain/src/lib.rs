@@ -343,7 +343,7 @@ impl Terrain {
     pub fn untinted_quads(
         &self,
         id: u32,
-        atlas: Option<&mers::Atlas>,
+        atlas: Option<&voxel_material::Atlas>,
     ) -> Result<impl ExactSizeIterator<Item = (&[[f32; 5]; 4], u32, [u32; 2], u8)> + Clone> {
         let part = self
             .parts
@@ -355,8 +355,10 @@ impl Terrain {
                 let mask = atlas.map_or(0, |atlas| {
                     atlas.quad_features(q.points.map(|p| [p[3], p[4]]))
                 });
-                let dielectric = mask & mers::features::DIELECTRIC != 0;
-                if q.flags & 16 != 0 || dielectric && mask & mers::features::NON_DIELECTRIC == 0 {
+                let dielectric = mask & voxel_material::features::DIELECTRIC != 0;
+                if q.flags & 16 != 0
+                    || dielectric && mask & voxel_material::features::NON_DIELECTRIC == 0
+                {
                     return (
                         &q.points,
                         (q.flags & !3) | 16,

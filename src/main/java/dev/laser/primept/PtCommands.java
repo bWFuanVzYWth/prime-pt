@@ -1,6 +1,7 @@
 package dev.laser.primept;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
@@ -49,6 +50,17 @@ public final class PtCommands {
         number(root, "latitude", solar.latitude);
         number(root, "solar_longitude", solar.longitude);
         toggle(root, "view_fog", display.viewFog, "on", "off");
+        root.then(literal("exposure")
+                      .executes(context -> value("exposure", Float.toString(display.exposureEv())))
+                      .then(RequiredArgumentBuilder
+                                .<ClientSuggestionProvider, Float>argument(
+                                    "ev", FloatArgumentType.floatArg(-4, 4))
+                                .executes(context -> {
+                                    float ev = FloatArgumentType.getFloat(context, "ev");
+                                    display.exposure.set(
+                                        Math.round(ev * DisplaySettings.STEPS_PER_EV));
+                                    return value("exposure", Float.toString(display.exposureEv()));
+                                })));
         number(root, "hue", display.hue);
         number(root, "saturation", display.saturation);
         toggle(root, "bloom", display.bloom, "on", "off");

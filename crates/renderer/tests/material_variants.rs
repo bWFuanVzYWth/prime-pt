@@ -221,7 +221,7 @@ fn normal_mapping_follows_the_visible_uv_leaf() -> Result<()> {
     packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
     let atlas = mers::material_resources(&packet)?;
     assert_ne!(
-        atlas.block_features([0, 0], [31, 15]) & mers::features::NORMAL,
+        atlas.block_features([0, 0], [31, 15]) & voxel_material::features::NORMAL,
         0
     );
 

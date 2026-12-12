@@ -2,7 +2,7 @@
 
 将 laser-engine 与 prime_pt 放在同一父目录。Cargo 从 `../laser-engine` 加载本地引擎依赖。
 
-Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子、生物部件及掉落／手持物品的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，`crates/realtime_pt` 实现每帧 1 spp 的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 `crates/mc_rt_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
+Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子、生物部件及掉落／手持物品的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，引擎的 `voxel_pt` 实现每帧 1 spp 的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 引擎的 `voxel_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
 
 从 Prime PT 项目根目录运行以下命令，将路径替换为已有的 Prime PT 捕获目录。需要支持 Vulkan ray tracing pipeline 的设备和 Slang 编译器。
 
@@ -51,13 +51,13 @@ VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient`
 
 告示牌文字、物品展示框、地图、画和信标光柱进入光追场景。发光物品继续参与局部灯光采样。文字和信标光柱允许阴影射线穿过，牌板和信标底座仍会投影。
 
-独立的 `crates/mers` 提供 MERS 通道、动画帧与 mip 平面、辅助图，以及 Java 26.3 的 1,841 项原版预设。`crates/labpbr` 将 LabPBR 镜面和法线编码解码成同一套数据类型。原版注册表来自旧 Prime 的冻结资源，按 block/item 图集的实际 sprite ID 与独立动画时钟查找，使用命中底色所选的同一纹素。MERS alpha 是次表面散射权重。实时路径对薄片使用薄层 SSS，厚表面或厚度未知时将该份额回退为原底色的漫反射，保留界面反射和金属度。辅助图提供切线法线、分布粗糙度和 IOR。原版纹理被资源包覆盖时保留宿主贴图。重新打包使用 `python scripts/import_vanilla_pbr.py <旧项目的vanilla_pbr目录> <26.3原始客户端JAR>`，来源锁和许可随数据保存在 `crates/mers/assets/vanilla_pbr`。
+引擎的 `voxel_material` 提供 MERS 通道、动画帧、mip 平面与辅助图。`crates/mers` 只负责宿主捕获包解析、介质匹配与 Java 26.3 的 1,841 项原版预设。`crates/labpbr` 将 LabPBR 镜面和法线编码解码成同一套数据类型。原版注册表来自旧 Prime 的冻结资源，按 block/item 图集的实际 sprite ID 与独立动画时钟查找，使用命中底色所选的同一纹素。MERS alpha 是次表面散射权重。实时路径对薄片使用薄层 SSS，厚表面或厚度未知时将该份额回退为原底色的漫反射，保留界面反射和金属度。辅助图提供切线法线、分布粗糙度和 IOR。原版纹理被资源包覆盖时保留宿主贴图。重新打包使用 `python scripts/import_vanilla_pbr.py <旧项目的vanilla_pbr目录> <26.3原始客户端JAR>`，来源锁和许可随数据保存在 `crates/mers/assets/vanilla_pbr`。
 
 Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕获的太阳方向。主世界使用引擎 Earth 八阶散射天空和经过大气消光的太阳。天空在 miss 中查表，日光按有限角半径的圆盘采样。海平面对应 0.5 km。太阳仰角或观察高度改变时，在光追设备上用原始 Earth 标定重新生成 256×256 的 RGBA32F SkyView。离屏工具可用 `--sun X,Y,Z` 指定太阳方向。命中原版方块或物品图集的已登记纹素时，使用 OpenPBR 计算散射、显式日光和局部面光源的 MIS 权重。其余不透明表面使用 Lambert，树叶等镂空纹理按 alpha 阈值裁切。水和玻璃使用光滑介电界面，按 Fresnel 采样反射和折射，超过临界角时全反射。水的折射率为 1.333，玻璃为 1.5。水和染色玻璃按实际传播距离计算 Beer–Lambert 吸收，玻璃窗格使用模型厚度。上游提供封闭、绕序向外的介质模型。每条路径只保存当前介质，反射时保留，正面透射时切换为材质内部，背面透射时切换为空气。局部灯穿过折射面的贡献由路径采样。地形、实体和粒子的纹理及乘色分别按 sRGB 解码，光传输在线性 Rec.2020 中进行，再转为线性 BT.709 写入 RGBA32F。游戏、回放和离屏输出都由引擎测光、适应曝光并用 Prime DRT 生成 sRGB 图像。
 
 每次散射由 closest-hit 解码材质、选取光源样本并求出直接光贡献，同时采样下一跳。raygen 使用返回的光源方向与距离查询阴影，累加可见样本的线性 Rec.2020 贡献，再发射下一跳。路径在当前顶点终止时仍会结算直接光。每个有连续 BSDF 分量的顶点分别采一个局部面光源和一个太阳盘方向，各自查询可见性。局部灯通过 GPU 两级树按接收点选择实例与发光面，再用 Walker–Vose 别名表按线性发光亮度抽取纹素，并在纹素内抖动。表按资源代生成，动画按帧时长平均，当前帧决定实际辐射。重复纹理先选单元，着色器按命中三角形的实际面积换算 PDF。完整纹理映射保留 1/32 的均匀分量，截取子区域时提高该分量。直接光与 BSDF 下一跳命中同一光源的贡献使用 MIS 合并。夜间和无太阳的维度也会追踪局部灯。
 
-每像素每帧发出一条带抖动的相机射线，直接显示该样本。采样使用引擎的 Cycles Pure Sobol，每个完整采样组结束后更换扰乱种子。默认 Sobol 组长为 256，路径从第 2 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 另存 48 B 顶点及 4 B 发光强度，用于重建交点、计算安全偏移与读取自发光。原首命中着色器保留在 `crates/realtime_pt/shaders/first_hit.slang`。
+每像素每帧发出一条带抖动的相机射线，直接显示该样本。采样使用引擎的 Cycles Pure Sobol，每个完整采样组结束后更换扰乱种子。默认 Sobol 组长为 256，路径从第 2 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 另存 48 B 顶点及 4 B 发光强度，用于重建交点、计算安全偏移与读取自发光。光追入口和阶段契约见 [voxel_pt](../laser-engine/crates/voxel_pt/STAGES.md)，历史测量见 [HWSS](docs/hwss/HWSS.md)。
 
 光谱传输默认采用 **PBRT SampleVisible、6 通道共路径 HWSS**，沿路径保留各波长响应与混合密度，
 传感器按 `1/(N*p(λ))` 积分为 XYZ，再直接转换为线性 BT.709。
@@ -131,6 +131,8 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 在游戏中开启 **路径追踪**，将 **渲染模式** 设为 **实时**，再把 **降噪器** 设为 **DLSS 光线重建**。离屏工具使用 `--rr`。此模式使用 DLSS Performance 超分辨率，每帧重建 1 spp 线性 HDR，随后自动曝光和 Prime DRT。运动验收可以使用 `--rr --strafe 6 --yaw 3`。构建前按相邻引擎的 `crates/streamline/README.md` 安装已锁定的 NVIDIA SDK。
 
+视频设置 **曝光补偿** 或命令 `/pt exposure -1.25` 在自动曝光之后全局调整显示亮度。范围 −4 至 +4 EV，步长 0.05 EV，默认 0。每提高 1 EV 曝光倍率翻倍。实时、DLSS RR 和游戏内离线快照即时生效，保留曝光适应与累积历史。用 `/pt exposure` 查询当前值。配置 `config/prime-pt-exposure-steps.txt` 保存整数档数。
+
 视频设置 **色相补偿** 调整色相恢复比例，范围 0–100%，默认 50%；**饱和度** 调整 HSV 饱和倍率的增量，范围 −100–50%，默认 0%，−100% 为灰度。两项在 Realtime PT 和 DLSS RR 中即时生效，保留曝光适应和渲染历史，分别保存到 `config/prime-pt-drt-hue.txt` 与 `config/prime-pt-drt-saturation.txt`。这些配置属于游戏客户端；离屏工具沿用引擎默认值。
 
 视频设置 **观测纬度** 调整观测纬度（北为正，−90–90°，默认 30°）；**太阳黄经** 调整季节（0° 春分、90° 夏至、180° 秋分、270° 冬至，按北半球命名，默认 0°）。太阳轨迹沿用引擎 `atmosphere::SolarOrbit`，按 Minecraft 的 Overworld 时钟作为当地视太阳时：0 tick 为 6:00，6000 tick 为正午。方向遵循 Minecraft 的东 +X、上 +Y、南 +Z，保留地平线以下的太阳方向及极昼／极夜。不从现实日期推算季节，不改变服务器时钟；无天空维度不启用太阳。配置保存在 `config/prime-pt-solar-latitude.txt`、`config/prime-pt-solar-longitude.txt`，修改后逐帧生效。Vanilla RT 保留原版光照。
@@ -182,7 +184,7 @@ target/release/app.exe "output/virtual-sections/采葛LLYSH终" --vcm --vcm-phot
 
 ## 表面解码特化
 
-Realtime PT 在构建时分别编译实时着色、离屏累积和 RR 光学导引的 closest-hit SPIR-V。Realtime PT 和 Vanilla RT 在各自的 closest-hit 中调用 `mc_rt_surface` 的 `Surface.decode` 读取纹素，各自定义命中载荷和着色流程。普通模型面、合并地形、粒子和骨骼各有自己的采样路径。地形底图和可选贴层分别记录可达的加权选择、multipart 随机数、像素对齐矩形和任意四角 UV。纹理坐标、权重和颜色存放在表面属性中。
+Realtime PT 在构建时分别编译实时着色、离屏累积和 RR 光学导引的 closest-hit SPIR-V。Realtime PT 和 Vanilla RT 在各自的 closest-hit 中调用 `voxel_surface` 的 `Surface.decode` 读取纹素，各自定义命中载荷和着色流程。普通模型面、合并地形、粒子和骨骼各有自己的采样路径。地形底图和可选贴层分别记录可达的加权选择、multipart 随机数、像素对齐矩形和任意四角 UV。纹理坐标、权重和颜色存放在表面属性中。
 
 载入资源目录时收集并去重解码键，每个键对应当前管线中的一个 hit group。三个 SPIR-V 特化常量指定纹理来源、底图 UV 能力和可选贴层的 UV 能力。Realtime PT 的 closest-hit 用第四个常量裁剪 MERS 读取、法线和发光解码。closest-hit 按材质能力裁剪 BSDF，在命中处完成灯光树采样与 MIS。区块只为批次中出现的键构建几何，动态模型在模板安装时绑定记录，帧内直接通过 SBT 选择 closest-hit。重载后键集合相同则复用管线。发布包包含所需的 SPIR-V，运行时无需 Slang 编译器。
 

@@ -18,7 +18,7 @@ impl Instances {
         let (mut builder, atlas) = renderer.begin_templates()?;
         let one = 1f32.to_bits();
         let billboard = [[[-1., -1., 0.], [-1., 1., 0.], [1., 1., 0.], [1., -1., 0.]]];
-        let attributes = mode.quad_attributes(
+        let attributes = mode.layout().quad_attributes(
             &billboard,
             vec![1, 0x1ffffff, one, one, one, 0, 0, 0, 0, one],
             &[],
@@ -102,7 +102,7 @@ impl Instances {
                         prime_renderer::Renderer::RealtimePt => vec![1.; count],
                         prime_renderer::Renderer::VanillaRt => Vec::new(),
                     };
-                    let attributes = mode.quad_attributes(&positions, attributes, &[])?;
+                    let attributes = mode.layout().quad_attributes(&positions, attributes, &[])?;
                     let slot =
                         builder.build_template(&positions, bytemuck::cast_slice(&attributes))?;
                     builder.set_hit_record(slot, if source.is_some() { item } else { bone })?;
@@ -186,7 +186,7 @@ fn block_template<'a>(
         }
     }
     let max_gain = gains.iter().copied().fold(0., f32::max);
-    let attr = mode.quad_attributes(&positions, attr, &gains)?;
+    let attr = mode.layout().quad_attributes(&positions, attr, &gains)?;
     let bytes = bytemuck::cast_slice(&attr);
     let slot = if indices.is_empty() {
         dispatch.build_template(&positions, bytes)?

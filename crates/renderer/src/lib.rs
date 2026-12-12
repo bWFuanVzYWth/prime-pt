@@ -1,33 +1,37 @@
 //! 组装 Minecraft 光追管线与回放输出。
-pub use mers::skin_alias;
-mod geometry;
+pub use voxel_material::skin_alias;
+use voxel_surface::geometry;
 mod history;
 pub use history::{FrameHistory, GlobalReset};
 mod offscreen;
 #[cfg(all(test, windows))]
 mod projection_tests;
-mod reconstruction;
+use laser_engine::streamline::Application;
+const APPLICATION: Application<'static> = Application {
+    engine_version: c"prime_pt",
+    project_id: c"29d665c9-1f37-4e82-bd7b-5a17aac30bcd",
+};
 mod replay;
 pub use geometry::{
-    FrameMaterials, PreparedSection, SectionMaterials, build_static_quads, quad_lights,
-    static_decode_keys,
+    FrameMaterials, PreparedSection, SectionMaterials, quad_lights, static_decode_keys,
 };
 pub use laser_engine::vulkan::{
     BorrowedDevice, CallableShader, FrameStatus, RayFeatures, RayGeometry,
 };
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
-pub use mc_rt_surface::DecodeKey;
 #[cfg(feature = "vcm")]
 pub use offscreen::VcmDiagnostics;
 pub use offscreen::{OffscreenPt, SequenceOptions};
-pub use realtime_pt::SamplingStrategies;
 pub use replay::{
     RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
 };
+use voxel_pt::FrameMode;
+pub use voxel_pt::SamplingStrategies;
+pub use voxel_surface::DecodeKey;
 use winit::dpi::PhysicalSize;
 pub type Result<T> = laser_engine::capture::Result<T>;
 
-/// 会话建立时固定管线，直至该代场景释放。
+/// 宿主选定的渲染器。场景与管线须使用同一套几何布局。
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Renderer {
     #[default]
@@ -35,17 +39,14 @@ pub enum Renderer {
     VanillaRt,
 }
 
-// 与 emitter.slang 对齐，每面四个 xyz 顶点和一个线性发光强度。
-const PT_ATTRIBUTE_WORDS: usize = 13;
-
-fn append_pt_attributes(words: &mut Vec<u32>, points: &[[[f32; 3]; 4]], emission: &[f32]) {
-    for (i, point) in points.iter().enumerate() {
-        words.extend_from_slice(bytemuck::cast_slice(point));
-        words.push(emission.get(i).copied().unwrap_or(0.).to_bits());
-    }
-}
-
 impl Renderer {
+    /// 为地形、实例和动态模板选择与当前着色器匹配的属性布局。
+    pub fn layout(self) -> geometry::Layout {
+        match self {
+            Self::RealtimePt => geometry::Layout::PathTraced,
+            Self::VanillaRt => geometry::Layout::Layered,
+        }
+    }
     fn output(self, rr: bool) -> laser_engine::vulkan::RayOutput<'static> {
         use laser_engine::{drt::DisplayTransform, vulkan::RayOutput};
         match self {
@@ -55,122 +56,58 @@ impl Renderer {
         }
     }
 
-    /// PT 在 UV 列后为每个 quad 写入四个原始顶点和线性发光强度。空发光列表示全暗。
-    pub fn quad_attributes(
-        self,
-        points: &[[[f32; 3]; 4]],
-        words: Vec<u32>,
-        emission: &[f32],
-    ) -> Result<Vec<u32>> {
-        self.quad_attributes_prefixed(points, words, emission, 0)
-    }
-
-    // 单段静态 BLAS 直接在最终属性缓冲中预留段头。
-    fn quad_attributes_prefixed(
-        self,
-        points: &[[[f32; 3]; 4]],
-        words: Vec<u32>,
-        emission: &[f32],
-        prefix_words: usize,
-    ) -> Result<Vec<u32>> {
-        if self == Self::RealtimePt {
-            let n = points.len();
-            let end = 1 + 9 * n;
-            if words.first() != Some(&u32::try_from(n)?)
-                || end > words.len()
-                || !emission.is_empty() && emission.len() != n
-            {
-                return Err("invalid quad attributes".into());
-            }
-            let mut packed =
-                Vec::with_capacity(prefix_words + words.len() + PT_ATTRIBUTE_WORDS * n);
-            packed.resize(prefix_words, 0);
-            packed.extend_from_slice(&words[..end]);
-            append_pt_attributes(&mut packed, points, emission);
-            packed.extend_from_slice(&words[end..]);
-            return Ok(packed);
-        }
-        if prefix_words == 0 {
-            return Ok(words);
-        }
-        let mut packed = Vec::with_capacity(prefix_words + words.len());
-        packed.resize(prefix_words, 0);
-        packed.extend(words);
-        Ok(packed)
-    }
-
-    fn program(
+    fn stages<'a>(
         self,
         features: RayFeatures,
-    ) -> (laser_engine::vulkan::RayProgram<'static>, &'static [u8]) {
+        frame_mode: FrameMode,
+        rr: bool,
+        fog: bool,
+    ) -> voxel_pt::Stages<'a> {
         let RayFeatures {
             opacity_micromap: omm,
             shader_reorder: ser,
         } = features;
         match self {
-            Self::RealtimePt => (
-                realtime_pt::program(omm, ser),
-                if omm {
-                    realtime_pt::ANY_HIT_OMM
-                } else {
-                    realtime_pt::ANY_HIT
-                },
-            ),
-            Self::VanillaRt => (
-                vanilla_rt::program(omm, ser),
-                if omm {
+            Self::RealtimePt => voxel_pt::Stages::path_trace(features, frame_mode, rr, fog),
+            Self::VanillaRt => voxel_pt::Stages {
+                program: vanilla_rt::program(omm, ser),
+                any_hit: if omm {
                     vanilla_rt::ANY_HIT_OMM
                 } else {
                     vanilla_rt::ANY_HIT
                 },
-            ),
+                following: &[],
+                guides: None,
+                fog: None,
+            },
         }
     }
     fn uniforms(
         self,
-        camera: mc_rt_surface::Camera,
+        camera: voxel_surface::Camera,
         light: [f32; 6],
         sun: [f32; 3],
         frame: u32,
     ) -> Uniforms {
         match self {
-            Self::RealtimePt => Uniforms::Path(realtime_pt::Params {
+            Self::RealtimePt => Uniforms::Path(voxel_pt::Params::new(
                 camera,
-                sun: glam::Vec3::from_array(sun).normalize_or_zero().to_array(),
+                glam::Vec3::from_array(sun).normalize_or_zero().to_array(),
                 frame,
-                materials: 0,
-                material_padding: [0; 2],
-                atlas_ticks: [0; 2],
-                has_materials: 0,
-                roulette_start: SequenceOptions::default().roulette_start,
-                seed: 0,
-                sample_group: SequenceOptions::default().sample_group,
-                history_read: 0,
-                previous_camera: camera,
-                history_write: 0,
-                use_history: 0,
-                same_camera: 0,
-                history_frames: 0,
-                alias_offset: 0,
-                view_fog_enabled: 0,
-                padding: 0,
-                air: Default::default(),
-                rr_jitter: [0.; 2],
-                view_fog: 0,
-            }),
+            )),
             Self::VanillaRt => Uniforms::Lit(vanilla_rt::Params::new(camera, light)),
         }
     }
     fn uniform_bytes(self) -> usize {
         match self {
-            Self::RealtimePt => size_of::<realtime_pt::Params>(),
+            Self::RealtimePt => size_of::<voxel_pt::Params>(),
             Self::VanillaRt => size_of::<vanilla_rt::Params>(),
         }
     }
 }
 
 enum Uniforms {
-    Path(realtime_pt::Params),
+    Path(voxel_pt::Params),
     Lit(vanilla_rt::Params),
 }
 impl Uniforms {
@@ -192,6 +129,7 @@ fn empty_scene() -> TriangleScene<'static> {
 /// Minecraft 转发的世界坐标和列主序矩阵，对应 Java 相机快照。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Default))]
 pub struct CameraSnapshot {
     position: [f64; 3],
     rotation: [f32; 16],
@@ -208,7 +146,7 @@ pub struct CameraSnapshot {
     solar_longitude: u32,
     view_fog: u32,
     snapshot: u32,
-    reserved: u32,
+    exposure_ev: f32,
 }
 
 // 与 Java LiveNative 的原生相机缓冲区一致。
@@ -222,6 +160,7 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, solar_longitude) == 216);
     assert!(std::mem::offset_of!(CameraSnapshot, view_fog) == 220);
     assert!(std::mem::offset_of!(CameraSnapshot, snapshot) == 224);
+    assert!(std::mem::offset_of!(CameraSnapshot, exposure_ev) == 228);
 };
 
 impl CameraSnapshot {
@@ -238,12 +177,24 @@ impl CameraSnapshot {
 
     /// 快照只接收显示端的调节，光照、相机与视距雾随捕获帧固定。
     pub fn update_snapshot_display(&mut self, live: &Self) {
+        self.exposure_ev = live.exposure_ev;
         self.hue_compensation = live.hue_compensation;
         self.saturation_compensation = live.saturation_compensation;
         self.circular_bloom = live.circular_bloom;
     }
 
-    fn basis(&self, origin: [i32; 3]) -> Option<mc_rt_surface::Camera> {
+    fn display_settings(&self) -> Result<laser_engine::drt::PrimeDrtSettings> {
+        use laser_engine::drt::PrimeDrtSettings;
+        let [exposure, _, _, compression] = PrimeDrtSettings::DEFAULT.to_array();
+        Ok(PrimeDrtSettings::new(
+            exposure * self.exposure_ev.exp2(),
+            self.hue_compensation,
+            self.saturation_compensation,
+            compression,
+        )?)
+    }
+
+    fn basis(&self, origin: [i32; 3]) -> Option<voxel_surface::Camera> {
         let position = glam::DVec3::from_array(self.position)
             - glam::DVec3::from_array(origin.map(|s| f64::from(s) * 16.0));
         let basis = glam::Mat4::from_cols_array(&self.rotation).inverse();
@@ -291,7 +242,7 @@ pub struct LiveRenderer {
     rr: bool,
     snapshot: bool,
     rr_quality: laser_engine::streamline::Quality,
-    previous_view: Option<(mc_rt_surface::Camera, [i32; 3])>,
+    previous_view: Option<(voxel_surface::Camera, [i32; 3])>,
     frame: u32,
     history: FrameHistory,
     host: Option<BorrowedDevice>,
@@ -299,25 +250,8 @@ pub struct LiveRenderer {
     hit_keys: Vec<DecodeKey>,
     materials: u64,
     alias_offset: u32,
-    presets: Option<mers::Atlas>,
+    presets: Option<voxel_material::Atlas>,
     solar_orbit: Option<((i32, u32), atmosphere::SolarOrbit)>,
-}
-
-fn upload_resources(
-    dispatch: &mut RayDispatch,
-    atlas: Option<&mers::Atlas>,
-    aliases: &[u32],
-) -> Result<(u64, u32)> {
-    // 偏移零是“没有 alias 表”的哨兵；无 MERS 目录时也要保留一个头字。
-    let mut words = atlas.map_or_else(|| vec![0], mers::Atlas::gpu_words);
-    let alias_offset = if aliases.is_empty() {
-        0
-    } else {
-        u32::try_from(words.len())?
-    };
-    words.extend_from_slice(aliases);
-    let address = dispatch.replace_shader_resources(bytemuck::cast_slice(&words))?;
-    Ok((address, alias_offset))
 }
 
 impl LiveRenderer {
@@ -348,6 +282,18 @@ impl LiveRenderer {
         &self.history
     }
 
+    fn frame_mode(&self) -> FrameMode {
+        if self.mode == Renderer::VanillaRt {
+            FrameMode::Single
+        } else if self.sampling.primary_split() {
+            FrameMode::PrimarySplit
+        } else if self.rr {
+            FrameMode::Single
+        } else {
+            FrameMode::Accumulate
+        }
+    }
+
     /// 当前会话选用的着色管线。
     pub fn mode(&self) -> Renderer {
         self.mode
@@ -369,63 +315,36 @@ impl LiveRenderer {
         let host = self.host.ok_or("missing host device")?;
         let start = std::time::Instant::now();
         let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
-        let (mut program, any_hit) = self.mode.program(RayFeatures {
-            opacity_micromap: host.opacity_micromap,
-            shader_reorder: host.shader_reorder,
-        });
+        let mut stages = self.mode.stages(
+            RayFeatures {
+                opacity_micromap: host.opacity_micromap,
+                shader_reorder: host.shader_reorder,
+            },
+            self.frame_mode(),
+            self.rr,
+            true,
+        );
         let sampling = self.sampling.constants();
-        let miss_constants = if self.mode == Renderer::RealtimePt {
-            program.specialization = &sampling;
-            &sampling[..1]
-        } else {
-            &[]
-        };
-        if self.rr {
-            program.raygen =
-                realtime_pt::rr_raygen(host.opacity_micromap, host.shader_reorder, false);
-        } else if self.mode == Renderer::RealtimePt {
-            program.raygen =
-                realtime_pt::accumulated_raygen(host.opacity_micromap, host.shader_reorder);
-            program.closest_hit = realtime_pt::ACCUMULATED_HIT;
-        }
-        let following = if self.mode == Renderer::RealtimePt && self.sampling.primary_split() {
-            let [first, second] =
-                realtime_pt::primary_raygens(host.opacity_micromap, host.shader_reorder, self.rr);
-            program.raygen = first;
-            Some(second)
-        } else {
-            None
-        };
-        let mut dispatch =
-            unsafe {
-                RayDispatch::new_borrowed(
-                    host,
-                    PhysicalSize::new(1, 1),
-                    empty_scene(),
-                    &[],
-                    program
-                        .with_hit_constants(&constants)
-                        .with_ray_passes(following.as_slice())
-                        .with_miss_constants(miss_constants)
-                        .with_guide_stages(
-                            self.rr
-                                .then(|| realtime_pt::optical_guides(host.opacity_micromap)),
-                        )
-                        .with_pre_trace_pass((self.mode == Renderer::RealtimePt).then(|| {
-                            realtime_pt::view_fog(host.opacity_micromap, !self.rr, self.rr)
-                        }))
-                        .specialize_any_hit_prefix(DecodeKey::UV_CONSTANTS),
-                    Some(any_hit),
-                    self.mode.uniform_bytes(),
-                    self.mode.output(self.rr),
-                )?
-            };
-        dispatch.prepare_instance_pipeline()?;
-        if following.is_some() {
-            dispatch.allocate_shader_history(16)?;
-        }
         if self.mode == Renderer::RealtimePt {
-            realtime_pt::initialize_tables(&mut dispatch)?;
+            stages.program.specialization = &sampling;
+        }
+        let (variants, any_hit) = stages.specialize(&constants);
+        let mut dispatch = unsafe {
+            RayDispatch::new_borrowed(
+                host,
+                PhysicalSize::new(1, 1),
+                empty_scene(),
+                &[],
+                variants,
+                any_hit,
+                self.mode.uniform_bytes(),
+                self.mode.output(self.rr),
+            )?
+        };
+        dispatch.prepare_instance_pipeline()?;
+        self.frame_mode().prepare_extent(&mut dispatch)?;
+        if self.mode == Renderer::RealtimePt {
+            voxel_pt::initialize_tables(&mut dispatch)?;
             dispatch.initialize_atmosphere()?;
         }
         self.materials = 0;
@@ -447,7 +366,7 @@ impl LiveRenderer {
     }
     /// 地形撤下后安装生成本代 SBT 键的图集，上传成功才允许几何使用特化记录。
     /// 无预设的资源代清空旧地址，即使两个资源代恰好共用同一批解码键。
-    pub fn install_material_atlas(&mut self, presets: Option<mers::Atlas>) -> Result<()> {
+    pub fn install_material_atlas(&mut self, presets: Option<voxel_material::Atlas>) -> Result<()> {
         let Some(presets) = presets else {
             self.materials = 0;
             self.alias_offset = 0;
@@ -455,8 +374,11 @@ impl LiveRenderer {
             return Ok(());
         };
         if self.mode == Renderer::RealtimePt {
-            (self.materials, self.alias_offset) =
-                upload_resources(self.dispatch()?, Some(&presets), presets.emitter_tables())?;
+            (self.materials, self.alias_offset) = voxel_pt::upload_materials(
+                self.dispatch()?,
+                Some(&presets),
+                presets.emitter_tables(),
+            )?;
         }
         let [blocks, items] = presets.matched();
         eprintln!("Installed vanilla PBR for {blocks} block-atlas and {items} item-atlas sprites");
@@ -481,18 +403,6 @@ impl LiveRenderer {
         Ok(())
     }
 
-    /// 以本代 SBT 的记录顺序构建一个区块批次的几何。
-    pub fn build_static_quads(
-        &mut self,
-        positions: Vec<[[f32; 3]; 4]>,
-        attributes: Vec<u32>,
-        indices: Vec<u32>,
-        emission: Vec<f32>,
-    ) -> Result<Vec<RayGeometry>> {
-        self.build_static_section(positions, attributes, indices, emission)
-            .map(|geometry| geometry.into_iter().collect())
-    }
-
     /// 每个非空虚拟 section 返回唯一的 BLAS。空 section 不占用 TLAS 槽位。
     pub fn build_static_section(
         &mut self,
@@ -501,8 +411,8 @@ impl LiveRenderer {
         indices: Vec<u32>,
         emission: Vec<f32>,
     ) -> Result<Option<RayGeometry>> {
-        geometry::build_static_quads_with_presets(
-            self.mode,
+        geometry::build_static_section(
+            self.mode.layout(),
             self.dispatch.as_mut().ok_or("missing material catalog")?,
             &self.hit_keys,
             self.presets.as_ref(),
@@ -517,7 +427,7 @@ impl LiveRenderer {
     /// 分借同代只读材质和渲染线程独占的上传设备，允许建网与命令录制重叠。
     pub fn section_upload(&mut self) -> (SectionMaterials<'_>, Option<&mut RayDispatch>) {
         let materials = SectionMaterials {
-            mode: self.mode,
+            mode: self.mode.layout(),
             keys: &self.hit_keys,
             atlas: self.presets.as_ref(),
             mapped: self
@@ -530,7 +440,7 @@ impl LiveRenderer {
     /// 将 CPU 材质所有权交给构建批次。归还前只能使用已经上传的 GPU 资源绘制。
     pub fn take_frame_materials(&mut self) -> FrameMaterials {
         FrameMaterials {
-            mode: self.mode,
+            mode: self.mode.layout(),
             keys: std::mem::take(&mut self.hit_keys),
             atlas: self.presets.take(),
             mapped: self
@@ -549,7 +459,7 @@ impl LiveRenderer {
         &mut self,
     ) -> Result<(
         laser_engine::vulkan::TemplateBuilder<'_>,
-        Option<&mers::Atlas>,
+        Option<&voxel_material::Atlas>,
     )> {
         let dispatch = self.dispatch.as_mut().ok_or("missing material catalog")?;
         Ok((dispatch.begin_templates(), self.presets.as_ref()))
@@ -590,16 +500,8 @@ impl LiveRenderer {
         };
         if self.dispatch()?.extent() != (width as usize, height as usize) {
             self.dispatch()?.resize(PhysicalSize::new(width, height))?;
-            if self.mode == Renderer::RealtimePt
-                && self.sampling.primary_split()
-                && width != 0
-                && height != 0
-            {
-                // RR 的输入分辨率不超过输出分辨率，同一中间缓冲可跨质量档复用。
-                let bytes = (u64::from(width) * u64::from(height))
-                    .checked_mul(16)
-                    .ok_or("primary radiance extent overflow")?;
-                self.dispatch()?.allocate_shader_history(bytes)?;
+            if width != 0 && height != 0 {
+                self.frame_mode().prepare_extent(self.dispatch()?)?;
             }
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
@@ -641,20 +543,13 @@ impl LiveRenderer {
             self.draw_times[0] = start.elapsed().as_nanos() as u64;
         }
         if let Uniforms::Path(p) = &mut uniforms {
-            let [exposure, _, _, compression] =
-                laser_engine::drt::PrimeDrtSettings::DEFAULT.to_array();
-            let display = laser_engine::drt::PrimeDrtSettings::new(
-                exposure,
-                camera.hue_compensation,
-                camera.saturation_compensation,
-                compression,
-            )?;
-            self.dispatch()?.set_display_settings(display)?;
+            self.dispatch()?
+                .set_display_settings(camera.display_settings()?)?;
             self.dispatch()?
                 .set_circular_bloom(camera.circular_bloom != 0)?;
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
-            p.air = realtime_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
+            p.air = voxel_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
             p.has_materials = u32::from(self.materials != 0);
             p.materials = self.materials;
             p.alias_offset = self.alias_offset;
@@ -684,7 +579,7 @@ impl LiveRenderer {
                 }
                 unsafe {
                     let quality = self.rr_quality;
-                    reconstruction::prepare(self.dispatch()?, p, quality)?;
+                    p.prepare_rr(self.dispatch()?, APPLICATION, quality, p.frame, None)?;
                 }
                 #[cfg(feature = "upload-bench")]
                 {
@@ -692,10 +587,7 @@ impl LiveRenderer {
                 }
             }
             self.dispatch()?.set_pre_trace_enabled(camera.view_fog != 0);
-            p.view_fog = self
-                .dispatch()?
-                .prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
-            p.view_fog_enabled = u32::from(p.view_fog != 0);
+            p.prepare_fog(self.dispatch()?)?;
         }
         #[cfg(feature = "upload-bench")]
         let submit = std::time::Instant::now();
@@ -731,24 +623,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiled_and_plain_quads_share_position_column_before_relative_rules() {
-        let points = [[[1.0f32; 3]; 4], [[2.0; 3]; 4]];
-        let mut attributes = vec![0; 19];
-        attributes[..3].copy_from_slice(&[2, 1 << 26, 0x00ffffff]);
-        attributes[3] = 1; // 第一个矩形使用规则表中偏移为 1 的规则。
-        attributes.extend([6, 7]);
-        let packed = Renderer::RealtimePt
-            .quad_attributes(&points, attributes.clone(), &[0., 0.5])
-            .unwrap();
-        assert_eq!(&packed[..19], &attributes[..19]);
-        assert_eq!(&packed[19..31], bytemuck::cast_slice::<_, u32>(&points[0]));
-        assert_eq!(&packed[32..44], bytemuck::cast_slice::<_, u32>(&points[1]));
-        assert_eq!(&packed[44..], &[0.5f32.to_bits(), 6, 7]);
-        assert_eq!(
-            Renderer::VanillaRt
-                .quad_attributes(&points, attributes.clone(), &[0., 0.5])
-                .unwrap(),
-            attributes
-        );
+    fn exposure_updates_frozen_display_only() -> Result<()> {
+        let mut frozen = CameraSnapshot {
+            snapshot: 1,
+            position: [1., 2., 3.],
+            ..Default::default()
+        };
+        for (ev, expected) in [(0., 1.), (-4., 0.0625), (1., 2.), (4., 16.)] {
+            let live = CameraSnapshot {
+                exposure_ev: ev,
+                hue_compensation: 0.7,
+                saturation_compensation: -0.2,
+                ..Default::default()
+            };
+            frozen.update_snapshot_display(&live);
+            assert_eq!(
+                frozen.display_settings()?.to_array(),
+                [expected, 0.7, -0.2, 0.4]
+            );
+            assert_eq!(frozen.position, [1., 2., 3.]);
+            assert!(frozen.snapshot_requested());
+        }
+        Ok(())
     }
 }

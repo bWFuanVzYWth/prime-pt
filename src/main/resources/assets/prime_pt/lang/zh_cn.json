@@ -37,6 +37,8 @@
   "primept.settings.solar_longitude.tooltip": "北半球的春分、夏至、秋分、冬至分别对应 0°、90°、180°、270°。\n/pt solar_longitude 0..359",
   "primept.settings.view_fog": "大气透视",
   "primept.settings.view_fog.tooltip": "沿视线追踪太阳光的遮挡和大气散射。\n/pt view_fog on|off",
+  "primept.settings.exposure": "曝光补偿",
+  "primept.settings.exposure.tooltip": "在自动测光后调节画面亮度。每增加 1 EV，曝光倍率翻倍。\n/pt exposure -4..4",
   "primept.settings.hue": "色相补偿",
   "primept.settings.hue.tooltip": "在色调映射后恢复色相。0% 关闭补偿。\n/pt hue 0..100",
   "primept.settings.saturation": "饱和度",
@@ -63,7 +65,7 @@
   "primept.command.help.sampling": "采样 › mis、roulette、fresnel、primary_2spp、specular_chain",
   "primept.command.help.performance": "性能 › omm、ser、build_budget",
   "primept.command.help.lighting": "光照 › latitude、solar_longitude、view_fog",
-  "primept.command.help.display": "显示 › hue、saturation、bloom",
+  "primept.command.help.display": "显示 › exposure、hue、saturation、bloom",
   "primept.command.value": "当前设置 › %s",
   "primept.command.invalid": "PT 命令无效。输入 /pt 查看帮助。%s"
 }

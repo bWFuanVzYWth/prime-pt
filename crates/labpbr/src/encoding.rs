@@ -37,7 +37,7 @@ pub(crate) fn lab_ior_byte(source: u8) -> u8 {
     encode_ior(lab_ior(source))
 }
 pub(crate) fn lab_mers(pixel: [u8; 4]) -> [f64; 4] {
-    mers::Mers {
+    voxel_material::Mers {
         metalness: if (230..=237).contains(&pixel[1]) || pixel[1] == 255 {
             1.
         } else {

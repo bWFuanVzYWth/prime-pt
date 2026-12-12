@@ -5,8 +5,8 @@ edition.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
-mc_rt_surface = { path = "../mc_rt_surface" }
+voxel_surface.workspace = true
 laser_engine = { workspace = true, features = ["vulkan"] }
 
 [build-dependencies]
-mc_rt_surface = { path = "../mc_rt_surface", features = ["build"] }
+voxel_surface = { workspace = true, features = ["build"] }

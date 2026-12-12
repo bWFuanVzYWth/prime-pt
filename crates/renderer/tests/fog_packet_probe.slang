@@ -1,6 +1,6 @@
 #define VIEW_FOG_PASS 1
 #define raygen_main production_raygen_main
-#include "../realtime_pt/shaders/path_trace.slang"
+#include "path_trace.slang"
 #undef raygen_main
 import atmosphere_spectrum_nodes;
 import rgb_spectrum;

@@ -1,10 +1,10 @@
 use super::{Mesh, ModelQuad, Part, model::Model};
 use laser_engine::rectangle_decomposition::optimal::{QuadLeaf64, SparseOptimalScratch64};
-use mc_rt_surface::{DecodeKey, UvRule};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
 };
+use voxel_surface::{DecodeKey, UvRule};
 
 /// 正向面沿循环轴 (u,v) 展开，反向面交换两轴，以保留原三角形绕序。
 fn axes(dir: u8) -> [usize; 3] {
@@ -77,7 +77,10 @@ impl super::Terrain {
     }
 
     /// 只为资源代可达的 UV、材质与几何组合建表，同时保留动态模板和未知组合的解码记录。
-    pub fn material_keys(&self, atlas: Option<&mers::Atlas>) -> super::Result<Vec<DecodeKey>> {
+    pub fn material_keys(
+        &self,
+        atlas: Option<&voxel_material::Atlas>,
+    ) -> super::Result<Vec<DecodeKey>> {
         let rules = self
             .rules
             .words

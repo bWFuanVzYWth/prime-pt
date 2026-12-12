@@ -11,7 +11,7 @@ fn probe() -> Result<RayDispatch> {
             .args([
                 "tests/visible_probe.slang",
                 "-I",
-                "../realtime_pt/shaders",
+                voxel_pt::SHADER_DIR,
                 "-I",
                 laser_engine::openpbr::SHADER_DIR,
                 "-I",
@@ -55,7 +55,7 @@ fn probe() -> Result<RayDispatch> {
         32,
         RayOutput::Hdr(None),
     )?;
-    realtime_pt::initialize_tables(&mut dispatch)?;
+    voxel_pt::initialize_tables(&mut dispatch)?;
     Ok(dispatch)
 }
 

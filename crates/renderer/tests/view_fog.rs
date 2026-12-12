@@ -76,7 +76,7 @@ fn opaque_roof_blocks_all_view_fog_inscattering() -> Result<()> {
 #[ignore = "requires Vulkan RT and runtime atmosphere initialization"]
 fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
     // 消费探针只借用 Params 尾部；由宿主布局生成前缀，不能沿用历史 Air 的偏移。
-    let prefix = std::mem::offset_of!(realtime_pt::Params, rr_jitter);
+    let prefix = std::mem::offset_of!(voxel_pt::Params, rr_jitter);
     assert_eq!(prefix % 16, 0);
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("view_fog_order.spv");
     let status =
@@ -95,7 +95,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                 "-I",
                 atmosphere::SHADER_DIR,
                 "-I",
-                "../realtime_pt/shaders",
+                voxel_pt::SHADER_DIR,
                 "-I",
                 laser_engine::openpbr::SHADER_DIR,
                 "-o",
@@ -131,12 +131,12 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
             triangles: 0..2,
             transform: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
         }],
-        size_of::<realtime_pt::Params>(),
+        size_of::<voxel_pt::Params>(),
         RayOutput::Hdr(None),
         Default::default(),
-        realtime_pt::program(false, false).debug_info,
+        voxel_pt::program(false, false).debug_info,
         |features| {
-            let main = realtime_pt::program(features.opacity_micromap, features.shader_reorder);
+            let main = voxel_pt::program(features.opacity_micromap, features.shader_reorder);
             (
                 RayProgram {
                     callables: &[],
@@ -145,7 +145,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                     ..main
                 }
                 .with_hit_constants(&constants)
-                .with_pre_trace_pass(Some(realtime_pt::view_fog(
+                .with_pre_trace_pass(Some(voxel_pt::view_fog(
                     features.opacity_micromap,
                     false,
                     false,
@@ -154,9 +154,9 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
             )
         },
     )?;
-    realtime_pt::initialize_tables(&mut gpu)?;
+    voxel_pt::initialize_tables(&mut gpu)?;
     gpu.set_shared_atlas(1, 1, &[255; 4])?;
-    let mut p: realtime_pt::Params = bytemuck::Zeroable::zeroed();
+    let mut p: voxel_pt::Params = bytemuck::Zeroable::zeroed();
     p.camera = [
         [0.; 4],
         [0., 0., 1., 0.],
@@ -164,8 +164,8 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
         [0., 0.1, 0., 0.],
     ];
     p.sun = [0., 1., 0.];
-    p.air = realtime_pt::Air::earth(&mut gpu, 63., p.sun)?;
-    p.view_fog = gpu.prepare_pre_trace_storage(realtime_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
+    p.air = voxel_pt::Air::earth(&mut gpu, 63., p.sun)?;
+    p.view_fog = gpu.prepare_pre_trace_storage(voxel_pt::VIEW_FOG_BYTES_PER_PIXEL)?;
     p.view_fog_enabled = 1;
     p.sample_group = 256;
     for (frame, water) in [false, true, false, true].into_iter().enumerate() {

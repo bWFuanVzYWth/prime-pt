@@ -40,7 +40,7 @@ XYZ-norm对应平坦光谱下独立单波长XYZ总方差目标，不能称为场
 启动时生成2048×8 RGBA32F纹理：CIE/D65及逆CDF引导使用硬件线性插值；区间一次Load取出CDF/PDF端点，解析求逆并用同一PDF计权。上半区CDF存负尾积分，包含负零符号。不要把近似逆CDF的硬件插值结果直接当作最终波长，再搭配不一致的理论PDF。
 
 ```powershell
-cargo test --release -p realtime_pt --lib --features laser_engine/capture,laser_engine/streamline
+cargo test --release --manifest-path ../laser-engine/Cargo.toml -p voxel_pt --lib --features streamline
 cargo test --release -p prime_renderer --test packet_sensor --test visible_wavelengths -- --ignored --test-threads=1
 cargo test --manifest-path ../laser-engine/Cargo.toml -p laser_vulkan --test shader_tables -- --ignored --test-threads=1
 ```

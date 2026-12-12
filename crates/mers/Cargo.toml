@@ -3,3 +3,6 @@ name = "mers"
 version.workspace = true
 edition.workspace = true
 license = "GPL-3.0-only"
+
+[dependencies]
+voxel_material.workspace = true

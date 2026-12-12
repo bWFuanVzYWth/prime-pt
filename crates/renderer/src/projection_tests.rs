@@ -1,7 +1,7 @@
 //! 用独立的 f64 针孔投影、镜面展开和斯涅尔定律校验交给 SDK 的两个 GPU 运动平面。
 use super::*;
 use laser_engine::streamline::Quality;
-use mc_rt_surface::Camera;
+use voxel_surface::Camera;
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -100,7 +100,7 @@ fn audit_camera(extent: [u32; 2], shift: [f64; 2], yaw: f64, half_width: f64) ->
 
 // 通过现有 MERS 材质解码器安装可解析的恒定金属和法线。
 // lava_flow 启用了辅助法线平面的特化，第二个纹素使用 Lambert 回退。
-fn material_fixture() -> Result<mers::Atlas> {
+fn material_fixture() -> Result<voxel_material::Atlas> {
     let name = b"minecraft:block/lava_flow";
     let mut packet = bytemuck::cast_slice(&[2u32, 1, 1, 0, 0, 1, 1, name.len() as u32]).to_vec();
     packet.extend(name);
@@ -116,8 +116,7 @@ const MIRROR: u32 = 2;
 #[ignore = "historical eight-band Air ABI; requires a matching pre-relocation reference"]
 fn environment_relocation_matches_frozen_integrator() -> Result<()> {
     // 旧快照的 Air 为96 B、八个大气节点。物理标定/ABI改变后不能把旧SPIR-V当等价参考。
-    if std::mem::size_of::<realtime_pt::Air>() != 96
-        || atmosphere::SPECTRAL_WAVELENGTHS_NM.len() != 8
+    if std::mem::size_of::<voxel_pt::Air>() != 96 || atmosphere::SPECTRAL_WAVELENGTHS_NM.len() != 8
     {
         return Err("historical frozen integrator requires the 96-byte/eight-band Air ABI".into());
     }
@@ -227,8 +226,9 @@ fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> Rep
 #[test]
 #[ignore = "requires Vulkan RT and DLSS RR"]
 fn hardware_rr_projection_accuracy() -> Result<()> {
-    deploy_projection_sdk()?;
+    laser_engine::streamline::deploy_test_runtime()?;
     check_output_orientation()?;
+    check_glass_occlusion()?;
     let extent = if std::env::var_os("PRIME_AUDIT_4K").is_some() {
         [3840, 2160]
     } else {
@@ -253,9 +253,26 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             [Target::MappedMirror; 2],
         ),
         (
+            "split-mapped-mirror",
+            vec![(2., false, MIRROR), (2., false, MIRROR), (-1., true, WALL)],
+            [Target::MappedMirror; 2],
+        ),
+        (
             "glass",
             vec![
                 (2., false, GLASS),
+                (3., true, GLASS),
+                (6., false, WALL),
+                (-1., true, WALL),
+            ],
+            [slab, reflected],
+        ),
+        (
+            "split-glass",
+            vec![
+                (2., false, GLASS),
+                (2., false, GLASS),
+                (3., true, GLASS),
                 (3., true, GLASS),
                 (6., false, WALL),
                 (-1., true, WALL),
@@ -328,6 +345,17 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
         let rotation = if reverse { std::f64::consts::PI } else { 0. };
         let previous = audit_camera(extent, [0.; 2], previous_yaw + rotation, base_width);
         let mut scene = fixture(&planes, previous, extent);
+        if name.starts_with("split-") {
+            // 每个光学界面各沿斜线拆开，跨线横移不改变介质、平面或接收点。
+            let end = if name == "split-glass" { 4 } else { 2 };
+            for (i, quad) in scene.regions[0].positions[..end].iter_mut().enumerate() {
+                for vertex in quad {
+                    if (vertex[0] > 0.) == (i % 2 == 0) {
+                        vertex[0] = vertex[1] * 0.5;
+                    }
+                }
+            }
+        }
         if name == "touching-glass" {
             let region = &mut scene.regions[0];
             for flags in &mut region.attributes[2..4] {
@@ -370,9 +398,18 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             0,
             0,
             255,
-            u32::from_le_bytes([if name == "mapped-mirror" { 160 } else { 128 }, 128, 0, 85]),
+            u32::from_le_bytes([
+                if name.ends_with("mapped-mirror") {
+                    160
+                } else {
+                    128
+                },
+                128,
+                0,
+                85,
+            ]),
         ]);
-        realtime_pt::initialize_tables(&mut gpu)?;
+        voxel_pt::initialize_tables(&mut gpu)?;
         p.alias_offset = 0;
         p.materials = gpu.replace_shader_resources(bytemuck::cast_slice(&words))?;
         let mut errors = [Vec::new(), Vec::new()];
@@ -392,7 +429,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             p.previous_camera[0][3] = p.camera[0][3];
             p.frame = j as u32 + 1;
             p.history_frames = 1;
-            unsafe { reconstruction::prepare(&mut gpu, &mut p, Quality::Dlaa)? };
+            unsafe { p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, None)? };
             gpu.submit(bytemuck::bytes_of(&p))?;
             let packed = gpu.read_reconstruction_motion()?;
             assert_eq!(packed.len(), (w * h * 16) as usize);
@@ -445,6 +482,60 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
     Ok(())
 }
 
+// 当前镜头从 x=1 正视玻璃后的墙。上一帧从 x=-1 观察时，中心像素对应的光线
+// 在 z=1 穿过 x=-0.65 附近的遮挡条；从 x=0 观察则不会。
+fn check_glass_occlusion() -> Result<()> {
+    let size = [512, 288];
+    let camera = audit_camera(size, [1., 0.], 0., 0.62);
+    let atlas = material_fixture()?;
+    let mut scene = fixture(
+        &[
+            (2., false, GLASS),
+            (3., true, GLASS),
+            (6., false, WALL),
+            (1., false, WALL),
+        ],
+        camera,
+        size,
+    );
+    for vertex in &mut scene.regions[0].positions[3] {
+        vertex[0] = if vertex[0] < 0. { -0.8 } else { -0.5 };
+    }
+    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare(
+        Renderer::RealtimePt,
+        scene,
+        size,
+        true,
+        RayFeatures::default(),
+        Some(&atlas),
+        [0; 2],
+        true,
+        true,
+        None,
+    )?
+    else {
+        unreachable!()
+    };
+    let [w, h] = size;
+    let index = ((h / 2 * w + w / 2) * 8) as usize;
+    for (i, x) in [0., -1.].into_iter().enumerate() {
+        p.previous_camera = audit_camera(size, [x, 0.], 0., 0.62);
+        p.frame = i as u32 + 1;
+        p.history_frames = 1;
+        unsafe { p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, Some([0.; 2]))? };
+        gpu.submit(bytemuck::bytes_of(&p))?;
+        let mv = gpu.read_reconstruction_motion()?;
+        let dx = f32::from_le_bytes(mv[index..index + 4].try_into()?);
+        if x == 0. {
+            assert!((70.0..76.0).contains(&dx), "visible dx={dx}");
+        } else {
+            assert_eq!(dx, 32760., "occluded dx={dx}");
+        }
+    }
+    gpu.close()?;
+    Ok(())
+}
+
 fn check_output_orientation() -> Result<()> {
     let size = [768, 432];
     let camera = audit_camera(size, [0.; 2], 0., 0.62);
@@ -482,34 +573,6 @@ fn check_output_orientation() -> Result<()> {
     pt.close()
 }
 
-fn deploy_projection_sdk() -> Result<()> {
-    // Cargo 的独立测试可执行文件有时位于 build/<crate>/<hash>/out。
-    // Streamline 按模块位置加载签名 DLL；复用构建脚本已部署到 profile 的副本。
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().unwrap();
-    let profile = dir
-        .ancestors()
-        .skip(1)
-        .find(|p| p.join("sl.interposer.dll").is_file())
-        .unwrap_or(dir);
-    if profile != dir {
-        // SDK 更新后旧测试目录仍可能含 DLL；每次使用当前构建部署的版本。
-        for name in [
-            "sl.common.dll",
-            "sl.dlss_d.dll",
-            "nvngx_dlssd.dll",
-            "sl.interposer.dll",
-        ] {
-            let source = profile.join(name);
-            let target = dir.join(name);
-            if std::fs::read(&source)? != std::fs::read(&target).unwrap_or_default() {
-                std::fs::copy(source, target)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 #[test]
 #[ignore = "requires Vulkan RT and DLSS RR; fixed GPU profiling workload"]
 fn hardware_rr_optical_workload_moving() -> Result<()> {
@@ -522,7 +585,7 @@ fn hardware_rr_optical_workload_static() -> Result<()> {
     optical_workload(false)
 }
 
-fn profile_terrain(name: &str, extent: [u32; 2]) -> Result<(ReplayScene, mers::Atlas)> {
+fn profile_terrain(name: &str, extent: [u32; 2]) -> Result<(ReplayScene, voxel_material::Atlas)> {
     use glam::DVec3;
     use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section_path};
     let (world, eye, target) = if name == "cavern" {
@@ -599,7 +662,7 @@ fn profile_terrain(name: &str, extent: [u32; 2]) -> Result<(ReplayScene, mers::A
 }
 
 fn optical_workload(moving: bool) -> Result<()> {
-    deploy_projection_sdk()?;
+    laser_engine::streamline::deploy_test_runtime()?;
     let extent = [1920, 1080];
     let (scene, atlas) = if let Ok(name) = std::env::var("PRIME_PROFILE_SCENE") {
         profile_terrain(&name, extent)?
@@ -696,7 +759,7 @@ fn optical_workload(moving: bool) -> Result<()> {
         }
         p.frame = frame;
         p.history_frames = frame;
-        unsafe { reconstruction::prepare(&mut gpu, &mut p, Quality::Dlaa)? };
+        unsafe { p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, None)? };
         gpu.submit(bytemuck::bytes_of(&p))?;
         gpu.wait_for_frame()?;
         let times = gpu.read_stage_timing()?;
@@ -730,7 +793,7 @@ fn optical_workload(moving: bool) -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan RT; explicit ablation shader directory"]
 fn hardware_noinst_ablation() -> Result<()> {
-    deploy_projection_sdk()?;
+    laser_engine::streamline::deploy_test_runtime()?;
     let dir =
         std::path::PathBuf::from(std::env::var_os("PRIME_AB_DIR").ok_or("missing PRIME_AB_DIR")?);
     let validate = std::env::var_os("PRIME_AB_VALIDATE").is_some();
@@ -815,7 +878,7 @@ fn hardware_noinst_ablation() -> Result<()> {
         p.previous_camera = p.camera;
         if rr {
             unsafe {
-                reconstruction::prepare_fixed(&mut gpu, &mut p, Quality::Dlaa)?;
+                p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, Some([0.; 2]))?;
             }
         }
         gpu.submit(bytemuck::bytes_of(&p))?;

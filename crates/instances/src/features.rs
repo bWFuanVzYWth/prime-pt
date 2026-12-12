@@ -187,7 +187,9 @@ pub(super) fn build(renderer: &mut LiveRenderer, mut bytes: &[u8]) -> Result<Opt
     for mesh in &meshes {
         attributes.extend(mesh.corners.iter().flat_map(|v| v.uv));
     }
-    let mut attributes = mode.quad_attributes(&positions, attributes, &gains)?;
+    let mut attributes = mode
+        .layout()
+        .quad_attributes(&positions, attributes, &gains)?;
     attributes[0] |= FEATURE_HEADER;
     let image_base = u32::try_from(attributes.len() + 5 * meshes.len())?;
     for mesh in &meshes {

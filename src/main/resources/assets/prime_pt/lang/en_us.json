@@ -37,6 +37,8 @@
   "primept.settings.solar_longitude.tooltip": "Northern Hemisphere seasons start at 0° for spring, 90° for summer, 180° for autumn and 270° for winter.\n/pt solar_longitude 0..359",
   "primept.settings.view_fog": "Aerial Perspective",
   "primept.settings.view_fog.tooltip": "Trace sunlight and atmospheric scattering along the view ray.\n/pt view_fog on|off",
+  "primept.settings.exposure": "Exposure Compensation",
+  "primept.settings.exposure.tooltip": "Adjust brightness after auto exposure. Each +1 EV doubles exposure.\n/pt exposure -4..4",
   "primept.settings.hue": "Hue Compensation",
   "primept.settings.hue.tooltip": "Restore hue after tone mapping. 0% disables compensation.\n/pt hue 0..100",
   "primept.settings.saturation": "Saturation",
@@ -63,7 +65,7 @@
   "primept.command.help.sampling": "Sampling › mis, roulette, fresnel, primary_2spp, specular_chain",
   "primept.command.help.performance": "Performance › omm, ser, build_budget",
   "primept.command.help.lighting": "Lighting › latitude, solar_longitude, view_fog",
-  "primept.command.help.display": "Display › hue, saturation, bloom",
+  "primept.command.help.display": "Display › exposure, hue, saturation, bloom",
   "primept.command.value": "Current setting › %s",
   "primept.command.invalid": "Invalid PT command. Use /pt for help. %s"
 }

@@ -17,7 +17,7 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
             .args([
                 "tests/packet_sensor_probe.slang",
                 "-I",
-                "../realtime_pt/shaders",
+                voxel_pt::SHADER_DIR,
                 "-I",
                 laser_engine::openpbr::SHADER_DIR,
                 "-I",
@@ -61,7 +61,7 @@ fn all_packet_strategies_preserve_sensor_integrals() -> Result<()> {
                 32,
                 RayOutput::Hdr(None),
             )?;
-            realtime_pt::initialize_tables(&mut dispatch)?;
+            voxel_pt::initialize_tables(&mut dispatch)?;
             for mode in 2..=8 {
                 let mut args = bytemuck::cast_slice(&[mode, 0_u32, 0, 0]).to_vec();
                 args.extend(bytemuck::cast_slice(

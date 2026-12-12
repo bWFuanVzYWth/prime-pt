@@ -5,7 +5,7 @@ use encoding::{
     encode, encode_ior, lab_f0, lab_ior, lab_ior_byte, lab_mers, srgb_decode, srgb_encode,
     standard_f0, unit,
 };
-pub use mers::{DEFAULT_AUX, Level, Material, Plane, blend_mers};
+pub use voxel_material::{DEFAULT_AUX, Level, Material, Plane, blend_mers};
 
 /// 借用单张紧密排列的 RGBA8 源图，行序与 Minecraft 贴图相同。
 #[derive(Clone, Copy)]

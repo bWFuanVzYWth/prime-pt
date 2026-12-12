@@ -4,16 +4,16 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-vcm = ["dep:vcm", "realtime_pt/vcm"]
-upload-bench = []
+vcm = ["dep:vcm", "voxel_pt/vcm"]
+upload-bench = ["voxel_surface/upload-bench"]
 
 [dependencies]
+voxel_surface = { workspace = true, features = ["geometry"] }
+voxel_material.workspace = true
 vcm = { path = "../../../laser-engine/crates/vcm", features = ["vulkan"], optional = true }
-rayon = "1.11"
 mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
-mc_rt_surface = { path = "../mc_rt_surface" }
-realtime_pt = { path = "../realtime_pt" }
+voxel_pt.workspace = true
 vanilla_rt = { path = "../vanilla_rt" }
 laser_engine = { workspace = true, features = ["vulkan", "capture", "streamline", "circular-bloom"] }
 atmosphere = { path = "../../../laser-engine/crates/atmosphere" }
