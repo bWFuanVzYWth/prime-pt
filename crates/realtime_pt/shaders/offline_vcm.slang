@@ -418,13 +418,25 @@ func vcm_camera(PhotonWave wave, vcm::RadiusField merge_radius, out float2 accep
                        ? vcm_reflective_eta2(prepared.point, step.direction, full_eta)
                        : 0.;
         float sun_weight = 1.;
-        if (!caustics && sun_fraction > 0. && connectible && !step.delta &&
+        if (!caustics && sun_fraction > 0. && (step.delta || connectible) &&
             medium.extinction == 0. && photon_in_sun(step.direction)) {
-            let ratio = lighting::sun_pdf() / step.pdf;
-            let first_area = photon_sun_first_pdf(hit.endpoint, step.direction, guide);
-            sun_weight = rcp(1. + vcm_square(ratio) +
-                             vcm_square(sun_fraction * ratio * first_area) *
-                                 prefix.connection_sum(eta2, step.reverse));
+            if (step.delta) {
+                // 镜面末跳不能直接采光或合并，但更早的 VC/VM 仍能生成同一路径。
+                // 与 Prefix.advance 的离散分支一致，太阳投影已经包含出射余弦。
+                let prior = prefix.connection_ratio();
+                if (prior > 0. && step.reverse > 0.) {
+                    let area = photon_sun_first_pdf(hit.endpoint, step.direction, guide);
+                    let ratio =
+                        sun_fraction * lighting::sun_pdf() * area * (step.reverse / step.pdf);
+                    sun_weight = rcp(1. + vcm_square(ratio) * prior);
+                }
+            } else {
+                let ratio = lighting::sun_pdf() / step.pdf;
+                let first_area = photon_sun_first_pdf(hit.endpoint, step.direction, guide);
+                sun_weight = rcp(1. + vcm_square(ratio) +
+                                 vcm_square(sun_fraction * ratio * first_area) *
+                                     prefix.connection_sum(eta2, step.reverse));
+            }
         }
         previous = hit.endpoint.position;
         ray = photon_spawn(hit.endpoint, step.direction);

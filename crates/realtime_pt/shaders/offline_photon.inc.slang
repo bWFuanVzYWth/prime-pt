@@ -17,19 +17,25 @@ func probe_base() -> uint {
     return photon_material_base() + 32u * params.iteration.cache.z;
 }
 
-// 光路编号确定探测组与灯树查询点。相机选中配对光路时恢复同一条件，
-// 发射、直接连接与命中光源的 MIS 都按此条件计算，合并使用光子自身的前缀。
+// 发射仍从 16 点组采样。扩大求密度的范围，减少只落在本组圆盘外的高权重光子。
+static const uint SUN_PDF_PROBES = 256u;
+
+// 光路编号确定太阳提议和灯树查询点。相机配对时恢复相同条件，
+// 发射、直接连接与命中光源共用该密度，合并使用光子自身的前缀。
 struct EmissionGuide {
-    uint group_address;
+    uint index, count;
     float4 target;
 };
 
 func emission_guide(uint path) -> EmissionGuide {
     if (params.probe_count == 0u)
-        return {0u, float4(params.camera.origin.xyz, 0.)};
+        return {0u, 0u, float4(params.camera.origin.xyz, 0.)};
     let index = path % params.probe_count;
     let point = asfloat(photons.Load4(probe_base() + 16u * index));
-    return {probe_base() + 16u * (index & ~(vcm::PROBE_GROUP - 1u)),
+    // 每次遍历探测数组都重新分块。探测点或本轮光路先用尽时，尾块只计实际分配的光路。
+    let offset = index % SUN_PDF_PROBES;
+    let remaining = min(params.probe_count - index, params.iteration.cache.x - path);
+    return {index, min(SUN_PDF_PROBES, offset + remaining),
             point.w > 0. ? point : float4(params.camera.origin.xyz, 0.)};
 }
 
@@ -149,8 +155,16 @@ func photon_sun_launch_pdf(SunPlane plane, float2 uv, EmissionGuide guide) -> fl
     let fallback = photon_sun_base_pdf(plane, uv);
     if (params.probe_count == 0u)
         return fallback;
-    let mix = vcm::SunGuide(guide.group_address, plane.origin, plane.u, plane.v);
-    return mix.pdf(photons, uv, fallback);
+    let first = guide.index - guide.index % SUN_PDF_PROBES;
+    float sum = 0.;
+    [loop] for (uint i = 0u; i < guide.count; i += vcm::PROBE_GROUP) {
+        let address = probe_base() + 16u * (first + i);
+        let mix = vcm::SunGuide(address, plane.origin, plane.u, plane.v);
+        // 最后一组可能只分到部分光路，但每条仍会从完整的 16 个圆盘中采样。
+        let paths = min(vcm::PROBE_GROUP, guide.count - i);
+        sum += float(paths) * mix.pdf(photons, uv, fallback);
+    }
+    return sum / float(guide.count);
 }
 
 func photon_sun_first_pdf(pt::SurfacePoint point, float3 toward_sun, EmissionGuide guide) -> float {
@@ -328,7 +342,8 @@ func photon_launch(uint2 pixel, uint2 frame, uint seed, offline_pt::PathSampler 
             var uv = clamp(plane.camera_uv + PHOTON_SUN_CAUCHY_SCALE * tan(angle), -plane.extent,
                            plane.extent);
             if (params.probe_count > 0u) {
-                let mix = vcm::SunGuide(guide.group_address, plane.origin, plane.u, plane.v);
+                let first = guide.index - guide.index % vcm::PROBE_GROUP;
+                let mix = vcm::SunGuide(probe_base() + 16u * first, plane.origin, plane.u, plane.v);
                 uv = mix.sample(photons, choice.sample_1d(0u, 0u), random, uv);
             }
             ray = {plane.origin + uv.x * plane.u + uv.y * plane.v, 0., -direction,
