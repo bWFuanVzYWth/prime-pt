@@ -117,6 +117,8 @@ python scripts/profile_world.py --world "run/saves/New World" --output output/be
 
 导出器在独立游戏目录加载模型，使用 Realtime PT、软件 alpha（OMM 关闭）和客户端的树叶、生物群系混合设置。缺失列只向邻域采样提供空气与默认生物群系。输出保留包含非空气方块的全部批次，包括没有可见面的实心 section。每个新文件回读后逐槽核对。导出成功后 `sections.tsv` 列出本次有效批次的 X、Y、Z 和十六进制非空槽掩码，槽号为 `x + 4*z + 16*y`。同目录的 `catalog.bin` 是构建这些网格的模型目录。
 
+导出后可运行 `cargo run --locked --release -p terrain --example mesh_audit -- "output/virtual-sections/采葛LLYSH终"` 检查实际打包的网格。工具接收一个或多个导出目录。参见[检查口径、五个存档的结果和待修项](crates/terrain/MESH_AUDIT.md)。
+
 ## 从导出地形离屏渲染
 
 `app` 直接读取导出的网格，使用游戏的 Realtime PT 管线、方块颜色图集和 MERS 预设。运行时需要支持 Vulkan 光线追踪的显卡。导出完成后场景目录中会出现 `scene.bin`，其中记录静态图集和每个区块的指纹。旧导出可重跑上节命令补齐。相机只绘制静态地形，动画纹理固定到首帧。

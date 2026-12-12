@@ -208,7 +208,11 @@ impl VirtualSection {
                 b.as_deref()
             }
         });
-        let geometry = Self::assemble(meshes, bands, catalog.worker_pool());
+        let raw = meshes.clone().map(|m| m.positions.len()).sum();
+        let mut geometry = Self::assemble(meshes, bands, catalog.worker_pool());
+        if catalog.use_pbr {
+            separate_sheets(&mut geometry, raw);
+        }
         (geometry, next)
     }
 
@@ -283,9 +287,68 @@ impl VirtualSection {
     }
 }
 
+// Part::new 只能看见同一个烘焙部件。这里还可以发现不同部件、不同方块之间的
+// 反向贴片。只处理唯一、完全重合的平面裸片，保留两套 UV、乘色与原始三角形。
+fn separate_sheets((positions, words, indices, _): &mut PackedGeometry, raw: usize) {
+    const SINGLE: u32 = 1 << 25;
+    const TRANSLUCENT: u32 = 1 << 28;
+    let mut candidates = Vec::new();
+    for (i, q) in positions[..raw].iter().enumerate() {
+        if words[1 + i] & (SINGLE | TRANSLUCENT) != 0 {
+            continue;
+        }
+        let mut key = q.map(|p| p.map(|x| if x == 0. { 0 } else { x.to_bits() }));
+        key.sort_unstable();
+        candidates.push((key, i));
+    }
+    candidates.sort_unstable();
+    for pair in candidates.chunk_by(|a, b| a.0 == b.0) {
+        let [(_, i), (_, j)] = pair else { continue };
+        let (a, b) = (positions[*i], positions[*j]);
+        if !(0..4).any(|k| (0..4).all(|n| a[n] == b[(k + 4 - n) % 4]))
+            || !super::thin::material_thin(std::iter::once(a))
+        {
+            continue;
+        }
+        for i in [*i, *j] {
+            let flags = &mut words[1 + i];
+            // 光源表也读取该位，直采和实际命中都只能使用朝向来光的那张面。
+            *flags |= SINGLE;
+            if let Some(map) = indices.get_mut(2 * i..2 * i + 2) {
+                // 双面 OMM 的已覆盖区域会绕过 any-hit；仅这对面退回软件覆盖和裁背。
+                if map.iter().any(|&m| m != mc_opacity::OPAQUE) {
+                    *flags |= 1 << 24;
+                }
+                map.fill(mc_opacity::UNKNOWN);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_sheets_keep_uv_and_require_backface_test() {
+        let front = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let mut back = front;
+        back.reverse();
+        let mut g = (
+            vec![front, back],
+            vec![2, 0, 0, 11, 12],
+            vec![mc_opacity::OPAQUE, mc_opacity::OPAQUE, 7, 7],
+            vec![],
+        );
+        separate_sheets(&mut g, 2);
+        assert_eq!(g.1, [2, 2 << 24, 3 << 24, 11, 12]);
+        assert_eq!(g.2, [mc_opacity::UNKNOWN; 4]);
+        for other in [front, back.map(|[x, y, _]| [x, y, 0.00001])] {
+            let mut g = (vec![front, other], vec![2, 0, 0], vec![], vec![]);
+            separate_sheets(&mut g, 2);
+            assert_eq!(g.1, [2, 0, 0]);
+        }
+    }
 
     #[test]
     fn refresh_compares_only_captured_slots_and_preserves_packed_uv_bits() {

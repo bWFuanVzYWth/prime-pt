@@ -80,6 +80,47 @@ struct ModelQuad {
     points: [[f32; 5]; 4],
 }
 impl ModelQuad {
+    // 玻璃板顶/底的 cullface 常为 6（不剔除），不能用它判断实际接触面。
+    // 只接受位于格子边界、法线向外的面，内缩面和倾斜模型保持原样。
+    fn pane_boundary(&self) -> Option<(usize, usize)> {
+        if self.flags & 16 == 0 {
+            return None;
+        }
+        let face = ((self.flags >> 5).checked_sub(1)?) as usize;
+        let axis = [1, 1, 2, 2, 0, 0][face];
+        if self.face != 6 && self.face != face as u32
+            || !self.points.iter().all(|p| p[axis] == (face & 1) as f32)
+        {
+            return None;
+        }
+        // 资源包可以覆写着色方向。几何朝向以两个三角形的真实绕序为准。
+        let [a, b, c, d] = self.points;
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let sign = if face & 1 != 0 { 1. } else { -1. };
+        [(b, c), (c, d)]
+            .iter()
+            .all(|(p, q)| {
+                sign * ((p[u] - a[u]) * (q[v] - a[v]) - (p[v] - a[v]) * (q[u] - a[u])) > 0.
+            })
+            .then_some((face, axis))
+    }
+
+    fn opposite_patch(&self, other: &Self, face: usize, axis: usize) -> bool {
+        if other.pane_boundary() != Some((face ^ 1, axis)) {
+            return false;
+        }
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        (0..4).any(|k| {
+            (0..4).all(|i| {
+                let a = self.points[i];
+                let b = other.points[(k + 4 - i) % 4];
+                a[u] == b[u] && a[v] == b[v]
+            })
+        })
+    }
+
     fn is_overlay(&self, block: &state::Block) -> bool {
         block.wire && self.tint == u32::MAX
             || block.grass_overlay
@@ -458,6 +499,10 @@ impl Terrain {
                 );
             }
             block.rules = self.rules.prepare(&block.model, &self.parts);
+            block.glass_pane &= self.use_pbr
+                && block.fixed_parts.is_some()
+                && block.horizontal == 0.
+                && block.vertical == 0.;
             // 只对六个外壁均为完整格子的玻璃建立接触面。资源包的内嵌面和玻璃板
             // 可能只覆盖邻面的一部分，不能直接裁掉整个背面。
             block.glass &= self.use_pbr
@@ -621,7 +666,7 @@ impl Terrain {
                 } else {
                     0xffffff
                 };
-                fluid::emit(&cells, local, rgb, block.emission, &mut mesh)?;
+                fluid::emit(&cells, local, rgb, block.emission, self.use_pbr, &mut mesh)?;
             }
             if matches!(block.model, model::Model::Empty) {
                 continue;
@@ -689,14 +734,62 @@ impl Terrain {
                     if mask & (1 << q.face) == 0 {
                         continue;
                     }
+                    let mut contact = contacts & (1 << q.face) != 0;
+                    if block.glass_pane
+                        && let Some((face, axis)) = q.pane_boundary()
+                    {
+                        let other = self
+                            .states
+                            .get(state(neighbors[face]))
+                            .ok_or("missing pane neighbor")?;
+                        // 实心邻面直接接收光线，避免薄板端盖和墙在完全相同的 t 竞争。
+                        if other.fluid.cover[face ^ 1] == 1.
+                            && !other.glass
+                            && !other.glass_pane
+                            && block.emission == 0
+                            && q.emission == 0
+                        {
+                            continue;
+                        }
+                        if other.glass_pane
+                            && let Some(back) = other
+                                .fixed_parts
+                                .iter()
+                                .flatten()
+                                .filter_map(|&id| self.parts.get(id as usize))
+                                .flat_map(|p| &p.quads)
+                                .find(|b| q.opposite_patch(b, face, axis))
+                        {
+                            // 每个臂单独匹配；上下两层的连接方向可能不同。
+                            if back.sprite == q.sprite
+                                && q.tint == u32::MAX
+                                && back.tint == u32::MAX
+                                && other.emission == 0
+                                && block.emission == 0
+                                && back.emission == 0
+                                && q.emission == 0
+                            {
+                                continue;
+                            }
+                            contact = true;
+                        }
+                    }
                     let color = block.tint.color(q.tint, at, &biomes)?;
-                    let flags = if contacts & (1 << q.face) != 0 {
+                    let flags = if contact {
                         // 标为单面透射，避免共面出射面随机胜出而错误地进入空气。
                         (q.flags & !1) | 16 | 2
                     } else if block.leaves && !cutout_leaves {
                         q.flags & !1
+                    } else if block.force_cutout {
+                        // 红石线的原版半透明层是一张贴花。PT 若同时看见两位，会把
+                        // 穿过镂空贴片解释成进入封闭介质，后续玻璃的 IOR 也随之出错。
+                        if self.use_pbr {
+                            (q.flags & !16) | 1
+                        } else {
+                            q.flags | 1
+                        }
                     } else {
-                        q.flags | u32::from(block.force_cutout)
+                        q.flags
                     };
                     let flags = if self.use_pbr && block.thin {
                         (flags & 31) | (7 << 5)

@@ -3,6 +3,7 @@
 use super::{Mesh, Result};
 #[derive(Default, Copy, Clone)]
 pub(super) struct State {
+    pub(super) air: bool,
     pub(super) kind: u32,
     pub(super) amount: u32,
     pub(super) solid: bool,
@@ -96,6 +97,7 @@ pub(super) fn emit(
     origin: [f32; 3],
     rgb: u32,
     emission: u8,
+    physical: bool,
     out: &mut Mesh,
 ) -> Result<()> {
     let state = &cells[13];
@@ -142,7 +144,16 @@ pub(super) fn emit(
         corner(samples[4], samples[1], samples[5], samples[2]),
     ];
     enabled[1] &= !occluded(neighbors[1], 1, heights.into_iter().fold(1., f32::min));
-    let bottom = if enabled[0] { INSET } else { 0. };
+    // 原版分别内缩顶、底和四壁以避开贴花式深度冲突。介质与空气之间没有
+    // 竞争面，必须让各方向共享棱线，否则掠射光线可以绕过折射和出射。
+    let inset = |dir: usize| {
+        if physical && kind == 1 && neighbors[dir].air {
+            0.
+        } else {
+            INSET
+        }
+    };
+    let bottom = if enabled[0] { inset(0) } else { 0. };
 
     let mut emit = |direction: usize, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], which: usize| {
         let material = ((direction as u32 + 1) << 5) | if state.kind == 1 { 16 } else { 0 };
@@ -179,7 +190,7 @@ pub(super) fn emit(
         }
     };
     if enabled[1] {
-        let top_inset = INSET;
+        let top_inset = inset(1);
         for h in &mut heights {
             *h -= top_inset;
         }
@@ -236,7 +247,7 @@ pub(super) fn emit(
         let overlay = state.sprites[2] != [0.; 4] && neighbors[direction].overlay;
         let sprite = if overlay { 2 } else { 1 };
         let [dx, _, dz] = directions[direction];
-        let side_inset = INSET;
+        let side_inset = inset(direction);
         let dx = dx as f32 * side_inset;
         let dz = dz as f32 * side_inset;
         emit(
@@ -257,4 +268,42 @@ pub(super) fn emit(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_in_air_has_shared_edges_only_in_physical_mode() {
+        let mut cells = [State {
+            air: true,
+            ..State::default()
+        }; 27];
+        cells[13] = State {
+            kind: 1,
+            amount: 8,
+            sprites: [[0., 0., 1., 1.]; 3],
+            ..State::default()
+        };
+        for physical in [true, false] {
+            let mut mesh = Mesh::default();
+            emit(&cells, [0.; 3], 0xffffff, 0, physical, &mut mesh).unwrap();
+            let mut batch = crate::VirtualSection::default();
+            batch.replace(0, mesh);
+            let mut terrain = crate::Terrain::default();
+            terrain.rules.atlas_size = [16, 16];
+            let (quads, ..) =
+                batch.pack_over(None, &terrain, &mut crate::RectanglePacker::default());
+            assert_eq!(quads.len(), 6);
+            let edges: Vec<_> = quads
+                .iter()
+                .flat_map(|q| (0..4).map(move |k| (q[k], q[(k + 1) % 4])))
+                .collect();
+            assert_eq!(
+                edges.iter().all(|&(a, b)| edges.contains(&(b, a))),
+                physical
+            );
+        }
+    }
 }

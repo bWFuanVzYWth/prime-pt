@@ -163,8 +163,15 @@ final class SectionExport {
         for (int dz = -1; dz <= 1; dz++)
             for (int dx = -1; dx <= 1; dx++) {
                 Path p = regions.resolve("r." + (rx + dx) + "." + (rz + dz) + ".mca");
-                if (Files.exists(p))
-                    files[4 + dx + 3 * dz] = Files.readAllBytes(p);
+                if (Files.exists(p)) {
+                    byte[] data = Files.readAllBytes(p);
+                    // 旧存档可能有尚未分配任何列的零字节区域。非空的残缺头不能当空气。
+                    if (data.length == 0)
+                        continue;
+                    if (data.length < 8192)
+                        throw new IOException("truncated region header: " + p);
+                    files[4 + dx + 3 * dz] = data;
+                }
             }
         // 加载一圈真实邻居。没有分配的列仅向邻接采样提供空气与默认生物群系。
         LevelChunk[] columns = new LevelChunk[34 * 34];
@@ -217,8 +224,13 @@ final class SectionExport {
         int location = header.getInt(4 * ((x & 31) + 32 * (z & 31)));
         if (location == 0)
             return null;
-        int off = (location >>> 8) * 4096;
+        long offset = (long)(location >>> 8) * 4096;
+        if (offset < 8192 || offset + 5 > file.length)
+            throw new IOException("invalid chunk offset at " + x + "," + z);
+        int off = (int)offset;
         int length = header.getInt(off) - 1, type = Byte.toUnsignedInt(file[off + 4]);
+        if (length < 0 || offset + 5 + length > file.length)
+            throw new IOException("invalid chunk length at " + x + "," + z);
         InputStream compressed =
             (type & 128) != 0 ? Files.newInputStream(regions.resolve("c." + x + "." + z + ".mcc"))
                               : new ByteArrayInputStream(file, off + 5, length);

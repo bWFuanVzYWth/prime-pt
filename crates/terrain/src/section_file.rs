@@ -6,7 +6,9 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-const FORMAT: &[u8; 8] = b"PTVS\x02\0\0\0";
+const FORMAT: &[u8; 8] = b"PTVS\x03\0\0\0";
+// v2 载荷相同，但旧快照没有玻璃板邻域和水面接缝修正。允许按原指纹回放。
+const PREVIOUS: &[u8; 8] = b"PTVS\x02\0\0\0";
 const LEGACY: &[u8; 8] = b"PTVS\x01\0\0\0";
 const MAX_BYTES: usize = 512 << 20;
 
@@ -104,7 +106,8 @@ impl VirtualSection {
         let mut header = [0; 80];
         file.read_exact(&mut header)?;
         let legacy = &header[..8] == LEGACY;
-        if (!legacy && &header[..8] != FORMAT) || &header[8..40] != key {
+        if (!legacy && &header[..8] != PREVIOUS && &header[..8] != FORMAT) || &header[8..40] != key
+        {
             return Err(io::Error::other("stale virtual section"));
         }
         let size = u64::from_le_bytes(header[72..].try_into().unwrap());
@@ -130,6 +133,9 @@ impl VirtualSection {
         }
         for slot in &mut batch.sections {
             if let super::virtual_section::Section::Geometry(mesh) = slot {
+                if &header[..8] != FORMAT {
+                    mesh.restore_cutout();
+                }
                 mesh.index_cells();
             }
         }
@@ -147,6 +153,14 @@ impl VirtualSection {
 mod tests {
     use super::*;
     use crate::Mesh;
+
+    #[test]
+    fn previous_cutout_never_enters_a_medium() {
+        let mut mesh = Mesh::default();
+        mesh.colors.extend([0x53ffffff, 0x50ffffff, 0x41ffffff]);
+        mesh.restore_cutout();
+        assert_eq!(mesh.colors, [0x43ffffff, 0x50ffffff, 0x41ffffff]);
+    }
 
     #[test]
     fn export_preserves_unavailable_empty_and_geometry_bitwise() {
@@ -173,7 +187,11 @@ mod tests {
         assert!(original == VirtualSection::load(&path, &key).unwrap());
         assert!(VirtualSection::load(&path, &[8; 32]).is_err());
         let valid = fs::read(&path).unwrap();
-        for offset in [4, 79, valid.len() - 1] {
+        let mut previous = valid.clone();
+        previous[..8].copy_from_slice(PREVIOUS);
+        fs::write(&path, previous).unwrap();
+        assert!(original == VirtualSection::load(&path, &key).unwrap());
+        for offset in [0, 5, 79, valid.len() - 1] {
             let mut corrupt = valid.clone();
             corrupt[offset] ^= 1;
             fs::write(&path, corrupt).unwrap();

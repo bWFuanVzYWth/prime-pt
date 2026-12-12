@@ -38,6 +38,7 @@ impl States {
 pub(super) struct Block {
     pub emission: u8,
     pub glass: bool,
+    pub glass_pane: bool,
     pub grass_overlay: bool,
     pub wire: bool,
     pub force_cutout: bool,
@@ -90,6 +91,7 @@ impl Block {
             }
         }
         let fluid = fluid::State {
+            air: matches!(name, "air" | "cave_air" | "void_air"),
             kind,
             amount,
             solid,
@@ -133,6 +135,7 @@ impl Block {
         Ok(Self {
             emission,
             glass: name == "glass" || name.ends_with("_glass"),
+            glass_pane: name == "glass_pane" || name.ends_with("_glass_pane"),
             thin: leaves
                 || matches!(
                     name,

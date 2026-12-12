@@ -618,6 +618,19 @@ pub(super) fn combine_layers(cells: &mut Vec<Cell>, start: usize) {
 pub(super) const BAND_COUNT: usize = 24;
 
 impl Mesh {
+    // 旧导出中仅强制镂空的模型可能同时携带两种互斥的覆盖标志。
+    pub(super) fn restore_cutout(&mut self) {
+        for flags in self
+            .colors
+            .iter_mut()
+            .chain(self.cells.iter_mut().map(|c| &mut c.rgb_flags))
+        {
+            if *flags & (1 << 24) != 0 {
+                *flags &= !(1 << 28);
+            }
+        }
+    }
+
     pub(super) fn index_cells(&mut self) {
         if self.cells.is_sorted_by_key(Cell::band) {
             return;
@@ -924,6 +937,71 @@ mod tests {
 
     #[test]
     #[ignore = "requires an exported vanilla terrain catalog"]
+    fn vanilla_pane_contacts_and_wire_coverage() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../output/virtual-sections/采葛LLYSH终/catalog.bin");
+        let mut terrain = crate::Terrain::default();
+        terrain.enable_pbr();
+        terrain
+            .apply(
+                &std::fs::read(path).unwrap(),
+                &mut crate::VirtualSection::default(),
+                0,
+            )
+            .unwrap();
+        let build = |lower: u32, upper: u32| {
+            let mut grid = vec![0u32; 18 * 18 * 18];
+            grid[343] = lower;
+            grid[343 + 324] = upper;
+            let snapshot = crate::Snapshot {
+                cutout_leaves: true,
+                absolute: [0; 3],
+                grid: bytemuck::cast_slice(&grid),
+                biomes: crate::tint::BiomeLayers::read(&mut crate::Reader(&[0; 8])).unwrap(),
+            };
+            let mesh = terrain
+                .section::<true>(snapshot, 0, terrain.raw_catalog.as_ref().map(|c| &c.faces))
+                .unwrap();
+            let mut batch = crate::VirtualSection::default();
+            batch.replace(0, mesh);
+            batch.pack_over(None, &terrain, &mut crate::RectanglePacker::default())
+        };
+        let mut panes = terrain.states.values().enumerate().filter_map(|(id, b)| {
+            if !b.glass_pane || b.fluid.kind != 0 {
+                return None;
+            }
+            let cap = b
+                .fixed_parts
+                .as_ref()?
+                .iter()
+                .flat_map(|&i| &terrain.parts[i as usize].quads)
+                .find(|q| q.pane_boundary() == Some((1, 1)))?;
+            Some((id as u32, cap.sprite))
+        });
+        let (first, sprite) = panes.next().unwrap();
+        let (other, _) = panes.find(|(_, s)| *s != sprite).unwrap();
+        for upper in [first, other] {
+            let (quads, words, ..) = build(first, upper);
+            let caps: Vec<_> = quads
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.iter().all(|p| p[1] == 1.))
+                .map(|(i, _)| (words[i + 1] >> 24) & 19)
+                .collect();
+            if upper == first {
+                assert!(caps.is_empty());
+            } else {
+                assert!(caps.len() >= 2 && caps.iter().all(|&f| f == 18), "{caps:?}");
+            }
+        }
+        let wire = terrain.states.values().position(|b| b.wire).unwrap();
+        let (quads, words, ..) = build(wire as u32, 0);
+        assert!(!quads.is_empty());
+        assert!(words[1..=quads.len()].iter().all(|f| (f >> 24) & 17 == 1));
+    }
+
+    #[test]
+    #[ignore = "requires an exported vanilla terrain catalog"]
     fn glass_contacts_across_virtual_sections() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../output/virtual-sections/采葛LLYSH终/catalog.bin");
@@ -989,6 +1067,22 @@ mod tests {
             tile: Face::read(&points),
             rule: 0,
         }
+    }
+
+    #[test]
+    fn pane_caps_require_matching_footprints_and_opposite_winding() {
+        let mut front = quad(1., 0, 1);
+        let mut back = quad(0., 1, 2);
+        front.flags = 16 | (4 << 5);
+        back.flags = 16 | (3 << 5);
+        assert_eq!(front.pane_boundary(), Some((3, 2)));
+        assert!(!front.opposite_patch(&back, 3, 2));
+        back.points.reverse();
+        assert!(front.opposite_patch(&back, 3, 2));
+        back.points[0][0] += 0.0625;
+        assert!(!front.opposite_patch(&back, 3, 2));
+        front.points[0][2] -= 0.00001;
+        assert!(front.pane_boundary().is_none());
     }
 
     #[test]
