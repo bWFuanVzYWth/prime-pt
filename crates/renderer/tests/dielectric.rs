@@ -1,4 +1,6 @@
-use prime_renderer::{OffscreenPt, ReplayRegion, ReplayScene, Result, SequenceOptions};
+use prime_renderer::{
+    OffscreenPt, ReplayRegion, ReplayScene, Result, SamplingStrategies, SequenceOptions,
+};
 use std::num::NonZeroU32;
 
 fn plane(y: f32, x: f32, half: f32, up: bool) -> [[f32; 3]; 4] {
@@ -23,6 +25,23 @@ fn render(
     sky: bool,
     sprite: Option<&str>,
 ) -> Result<f32> {
+    // 透射率以均匀背景 0.12 为参考，视线避开有限太阳圆盘。
+    let sun = if sky { [0., 0.6, -0.8] } else { [0., -1., 0.] };
+    render_sun(
+        positions, flags, emission, texel, camera, sun, sprite, false,
+    )
+}
+
+fn render_sun(
+    positions: Vec<[[f32; 3]; 4]>,
+    flags: &[u32],
+    emission: Vec<f32>,
+    texel: [u8; 4],
+    camera: [[f32; 4]; 4],
+    sun: [f32; 3],
+    sprite: Option<&str>,
+    chain: bool,
+) -> Result<f32> {
     let mut packet = Vec::new();
     for word in [1u32, 1, u32::from(sprite.is_some())] {
         packet.extend(word.to_le_bytes());
@@ -42,8 +61,7 @@ fn render(
     attributes.extend(vec![0.5f32.to_bits(); 8 * flags.len()]);
     let scene = ReplayScene {
         world_y: None,
-        // 透射率以均匀背景 0.12 为参考，视线避开有限太阳圆盘。
-        sun: if sky { [0., 0.6, -0.8] } else { [0., -1., 0.] },
+        sun,
         camera,
         extent: [48, 32],
         atlas_size: [1, 1],
@@ -55,7 +73,16 @@ fn render(
             offset: [0.; 3],
         }],
     };
-    let mut pt = OffscreenPt::new(scene, &atlas, true)?;
+    let mut pt = if chain {
+        OffscreenPt::with_sampling(
+            scene,
+            &atlas,
+            true,
+            SamplingStrategies::default().with_specular_chain(),
+        )?
+    } else {
+        OffscreenPt::new(scene, &atlas, true)?
+    };
     pt.render_frames(
         SequenceOptions {
             roulette_start: 64,
@@ -78,6 +105,49 @@ fn render(
         .map(|p| f32::from_ne_bytes(p[..4].try_into().unwrap()))
         .sum::<f32>()
         / (48. * 32.))
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn solar_chain_preserves_direct_and_specular_paths() -> Result<()> {
+    // 正午太阳在两个坐标面上，四个镜像盘完全重合。漏加重叠密度会亮到约四倍。
+    let sun = [0., 1., 0.];
+    let glass = (1 << 28) | 0xffffff;
+    let render = |floor: bool, slab: bool, chain: bool| {
+        let mut positions = Vec::new();
+        let mut flags = Vec::new();
+        if floor {
+            positions.push(plane(-1., 0., 30., true));
+            flags.push(0x808080);
+        }
+        if slab {
+            positions.extend(closed_slab(1., 2., 25.));
+            flags.extend([glass; 6]);
+        }
+        render_sun(
+            positions,
+            &flags,
+            vec![],
+            [255; 4],
+            camera(if floor { 180. } else { 0. }, false),
+            sun,
+            None,
+            chain,
+        )
+    };
+    let direct = render(true, false, false)?;
+    let same = render(true, false, true)?;
+    let transmitted = render(true, true, true)?;
+    let camera_pt = render(false, true, false)?;
+    let camera_chain = render(false, true, true)?;
+    println!(
+        "direct={direct}, enabled={same}, slab={transmitted}, camera={camera_pt}/{camera_chain}"
+    );
+    assert!(direct > 0. && (same / direct - 1.).abs() < 0.001);
+    assert!(camera_pt > 100. && (camera_chain / camera_pt - 1.).abs() < 0.001);
+    // 两个界面各反射 4%，含少量板内反射、天光和地面互反射。
+    assert!((0.87..1.01).contains(&(transmitted / direct)));
+    Ok(())
 }
 
 fn camera(angle: f32, underwater: bool) -> [[f32; 4]; 4] {

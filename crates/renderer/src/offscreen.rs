@@ -121,6 +121,26 @@ impl OffscreenPt {
         Self::create(capture, atlas, validate, false, None, None)
     }
 
+    /// 使用与游戏相同的采样特化和环境 miss。离屏单路径管线不接受首面双 pass。
+    pub fn with_sampling(
+        capture: ReplayScene,
+        atlas: &mers::Atlas,
+        validate: bool,
+        sampling: super::SamplingStrategies,
+    ) -> Result<Self> {
+        if sampling.primary_split() {
+            return Err("primary split requires the realtime two-pass pipeline".into());
+        }
+        Self::create(
+            capture,
+            atlas,
+            validate,
+            false,
+            Some(replay::ReplayShaders::Sampling(sampling)),
+            None,
+        )
+    }
+
     /// 创建静态 VCM 实验会话。探测条数设为零时使用原始相机中心提议。
     /// 探测与视距雾共用前置 pass，此模式只计算表面传输和环境光。
     #[cfg(feature = "vcm")]

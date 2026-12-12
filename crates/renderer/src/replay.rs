@@ -177,6 +177,7 @@ pub(super) fn prepare(
 /// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
 #[derive(Clone, Copy)]
 pub(super) enum ReplayShaders<'a> {
+    Sampling(super::SamplingStrategies),
     Pt {
         raygen: &'a [u8],
         miss: Option<&'a [u8]>,
@@ -223,7 +224,13 @@ pub(super) fn prepare_with_programs(
         .copied()
         .map(super::DecodeKey::constants)
         .collect();
-    let view_fog = mode == Renderer::RealtimePt && custom.is_none() && capture.world_y.is_some();
+    let sampling = match custom {
+        Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
+        _ => None,
+    };
+    let view_fog = mode == Renderer::RealtimePt
+        && (custom.is_none() || sampling.is_some())
+        && capture.world_y.is_some();
     let mut dispatch = match custom {
         #[cfg(feature = "vcm")]
         Some(ReplayShaders::Vcm(setup)) => {
@@ -270,6 +277,9 @@ pub(super) fn prepare_with_programs(
                     enabled.opacity_micromap, enabled.shader_reorder
                 );
                 let (mut program, any_hit) = mode.program(enabled);
+                if let Some(values) = &sampling {
+                    program.specialization = values;
+                }
                 if accumulate {
                     program.closest_hit = realtime_pt::ACCUMULATED_HIT;
                     program.raygen = realtime_pt::accumulated_raygen(
@@ -297,6 +307,7 @@ pub(super) fn prepare_with_programs(
                 (
                     program
                         .with_hit_constants(&constants)
+                        .with_miss_constants(sampling.as_ref().map_or(&[], |values| &values[..1]))
                         .with_guide_stages(rr.then(|| {
                             overrides.map_or_else(
                                 || realtime_pt::optical_guides(enabled.opacity_micromap),

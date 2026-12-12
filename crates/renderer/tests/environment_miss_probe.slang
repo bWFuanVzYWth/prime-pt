@@ -52,7 +52,8 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
     let mode = pixel.x % 8u;
     let sample = wavelength_sample(path_sampler(params.frame + pixel.x / 8u));
     let nm = spectral::wavelengths(sample.u, sample.hero);
-    let pdf = pixel.y == 0 ? 0. : lighting::sun_pdf() * (0.1 + float(pixel.y));
+    // 最后一行模拟已由镜面链负责的太阳盘，必须仍能读到完整背景天空。
+    let pdf = pixel.y == 3 ? -1. : pixel.y == 0 ? 0. : lighting::sun_pdf() * (0.1 + float(pixel.y));
     let direction = mode == 0                ? normalize(float3(1., 0.3, 0.))
                     : mode == 1              ? params.sun
                     : mode == 2              ? normalize(float3(1., -0.3, 0.))
@@ -75,7 +76,8 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
 #undef F
         expected = params.air.background_spectrum(hit.color, params.sun, returned_nm);
         let chord = hit.color - params.sun;
-        if (hit.color.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk)
+        if (pixel.y != 3 && hit.color.y > params.air.horizon &&
+            dot(chord, chord) <= 2. * params.air.disk)
             expected =
                 expected + params.air.sun_spectrum(returned_nm) *
                                (pdf > 0. ? pt::power_heuristic(pdf, lighting::sun_pdf()) : 1.);

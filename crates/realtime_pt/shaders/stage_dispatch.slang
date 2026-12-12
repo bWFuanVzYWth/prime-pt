@@ -104,7 +104,25 @@ func stage_surface<let primary_lane : int = -1>(MaterialHit hit, sampling::Cycle
                            rng.sample_1d((bounce << 3) | BSDF_COMPONENT));
     vertex.keep_sampling = uint(bounce + 1 < MAX_BOUNCES);
 #if AB_INLINE & 24
-    execute_vertex<primary_lane>(vertex);
+    // 至少还要容纳一次介质命中和一次 miss。开关同时控制采样与主路径分工，
+    // 不能以本次辅助样本是否命中来决定是否扣除主路径的太阳盘。
+    pt::AxisSpecularChain disk = {params.sun, params.air.disk};
+    let use_chain = SPECULAR_CHAIN != 0 && !delta_metal && params.air.sun_enabled > 0. &&
+                    disk.height > 0. && bounce + 2 < MAX_BOUNCES;
+    pt::ChainSample chain = {};
+    if (use_chain)
+        chain =
+            sample_chain(disk, hit.endpoint, view, path.medium_ior, hit.thin <= 0., rng, bounce);
+    SpectralPacket factor;
+    execute_vertex<primary_lane>(vertex, chain, factor);
+    if (SPECULAR_CHAIN != 0) {
+        if (vertex.continuing != 0)
+            path.chain.scatter(use_chain && vertex.next_pdf > 0. &&
+                               disk.covers(vertex.outgoing, path.medium_ior));
+        if (any(factor > 0.))
+            radiance = radiance + trace_solar_chain(disk, hit.endpoint, chain.direction,
+                                                    path.throughput * factor, path, rng, bounce);
+    }
 #else
     CallShader(hit.ior == 0. ? STAGE_LAMBERT : STAGE_OPAQUE, vertex);
 #endif

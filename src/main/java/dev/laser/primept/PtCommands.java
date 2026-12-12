@@ -39,6 +39,7 @@ public final class PtCommands {
         toggle(root, "roulette", render.linearRoulette, "linear", "sqrt");
         toggle(root, "fresnel", render.linearFresnel, "linear", "sqrt");
         toggle(root, "primary_2spp", render.primarySplit, "on", "off");
+        toggle(root, "specular_chain", render.specularChain, "on", "off");
         toggle(root, "omm", ClientSession.OMM, "auto", "off");
         root.then(choices("ser", ClientSession.SER, List.of(true, false),
                           enabled -> enabled ? "auto" : "off")

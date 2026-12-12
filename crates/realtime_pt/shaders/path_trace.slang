@@ -37,6 +37,8 @@ RWTexture2D<float4> film;
 
 [[vk::constant_id(3)]] const uint HIT_MATERIAL = mers::ALL;
 [[vk::constant_id(1)]] const uint ROULETTE_LINEAR = 0;
+// ID 按阶段独立。closest-hit 的 3 是材质掩码，raygen 的 3 是镜面链开关。
+[[vk::constant_id(3)]] const uint SPECULAR_CHAIN = 0;
 
 func can_decode(uint capability) -> bool {
     return (HIT_MATERIAL & capability) != 0;
@@ -116,6 +118,7 @@ func visible_emitter(SpectralShadow light, WavelengthSample sample, float3 rgb) 
 
 #include "callable_stages.slang"
 #include "path_stages.slang"
+#include "solar_chain.slang"
 #include "stage_dispatch.slang"
 
 void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,

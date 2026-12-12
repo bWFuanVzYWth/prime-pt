@@ -4,7 +4,9 @@ MaterialHit hit = {PathStatus.Scatter};
 for (uint overlay = 0;; ++overlay) {
     hit.status = PathStatus.Scatter;
     hit.emission_mis = uint(path.bsdf_pdf > 0.);
-    set_environment_query(hit, path.wavelength_sample, path.bsdf_pdf);
+    // 非空介质链之后 bsdf_pdf 已归零，负值仅通知 miss 保留天空、跳过太阳盘。
+    let sky_only = SPECULAR_CHAIN != 0 && path.chain.replaces_disk();
+    set_environment_query(hit, path.wavelength_sample, sky_only ? -1. : path.bsdf_pdf);
     trace_material(ray, hit);
     if (hit.status != PathStatus.Overlay || overlay == 31)
         break;
@@ -26,6 +28,8 @@ if (hit.status == PathStatus.Overlay)
     PATH_END;
 radiance = radiance + stage_arrival(hit, path);
 if (hit.status == PathStatus.Dielectric) {
+    if (SPECULAR_CHAIN != 0)
+        path.chain.dielectric();
     stage_dielectric PATH_LANE(hit, sampler, bounce, path, ray);
 } else {
     if (!stage_surface PATH_LANE(hit, sampler, bounce, path, ray, radiance))

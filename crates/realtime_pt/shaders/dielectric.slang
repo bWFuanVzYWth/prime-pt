@@ -43,12 +43,11 @@ public func interior(SurfaceSample hit, uint entry) -> float4 {
     return medium(t, 1.5);
 }
 public func scatter(float3 direction, float3 normal, float eta, float u, out float3 outgoing,
-                    out float3 weight) -> bool {
+                    out float3 weight, bool sqrt_proposal = FRESNEL_LINEAR == 0) -> bool {
     let basis = openpbr::kernel::frame_from_normal(normal);
     let wi = openpbr::kernel::to_local(basis, -direction);
-    let sample =
-        openpbr::kernel::refractive_delta_sample(wi, u, openpbr::closure::dielectric_fresnel(eta),
-                                                 openpbr::kernel::LOBE_ALL, FRESNEL_LINEAR == 0);
+    let sample = openpbr::kernel::refractive_delta_sample(
+        wi, u, openpbr::closure::dielectric_fresnel(eta), openpbr::kernel::LOBE_ALL, sqrt_proposal);
     weight = sample.pdf > 0. ? sample.response.value / sample.pdf : float3(0.);
     outgoing = normalize(openpbr::kernel::to_world(basis, sample.wo));
     return sample.wo.z < 0.;

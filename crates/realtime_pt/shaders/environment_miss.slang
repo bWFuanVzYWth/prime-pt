@@ -33,8 +33,9 @@ func evaluate_environment(inout MaterialHit hit) {
     let nm = spectral::wavelengths(input.x, uint(input.y));
     let direction = WorldRayDirection();
     let chord = direction - params.sun;
-    let solar =
-        !path || (direction.y > params.air.horizon && dot(chord, chord) <= 2. * params.air.disk);
+    // 普通 PT 的负 PDF 标记只排除圆盘，天空与所有阴影查询保持原有语义。
+    let solar = !path || (input.z >= 0. && direction.y > params.air.horizon &&
+                          dot(chord, chord) <= 2. * params.air.disk);
 #if OFFLINE_PHOTONS
     let weight = path ? input.z : 1.;
 #else

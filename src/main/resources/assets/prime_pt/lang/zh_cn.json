@@ -22,6 +22,8 @@
   "primept.settings.linear_fresnel": "菲涅尔采样",
   "primept.settings.linear_fresnel.tooltip": "选择透明界面上采样反射方向时使用的概率曲线。\n/pt fresnel sqrt|linear",
   "primept.settings.primary_2spp": "首表面 2 spp",
+  "primept.settings.specular_chain": "太阳镜面链采样",
+  "primept.settings.specular_chain.tooltip": "额外采样经玻璃反射和折射的阳光，减少玻璃附近的高亮噪点。实时和离线 PT 均生效，会增加追踪开销。\n/pt specular_chain on|off",
   "primept.settings.primary_2spp.tooltip": "实时模式下在两个独立通道中追踪两条路径，首表面分层采样，后续反弹使用普通采样。\n/pt primary_2spp on|off",
   "primept.settings.omm": "不透明度微网格",
   "primept.settings.omm.tooltip": "在支持的设备上使用硬件不透明度微网格。\n/pt omm auto|off",
@@ -58,7 +60,7 @@
 
   "primept.command.help": "Prime PT 命令。输入 /pt 后接设置名，按 Tab 补全。省略参数值可查询当前设置。",
   "primept.command.help.rendering": "渲染 › enabled、mode、denoiser、quality、vanilla_rt",
-  "primept.command.help.sampling": "采样 › mis、roulette、fresnel、primary_2spp",
+  "primept.command.help.sampling": "采样 › mis、roulette、fresnel、primary_2spp、specular_chain",
   "primept.command.help.performance": "性能 › omm、ser、build_budget",
   "primept.command.help.lighting": "光照 › latitude、solar_longitude、view_fog",
   "primept.command.help.display": "显示 › hue、saturation、bloom",

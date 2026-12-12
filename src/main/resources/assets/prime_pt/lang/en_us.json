@@ -22,6 +22,8 @@
   "primept.settings.linear_fresnel": "Fresnel Sampling",
   "primept.settings.linear_fresnel.tooltip": "Choose the curve for sampling reflection at transparent interfaces.\n/pt fresnel sqrt|linear",
   "primept.settings.primary_2spp": "First Surface 2 spp",
+  "primept.settings.specular_chain": "Solar Specular Chains",
+  "primept.settings.specular_chain.tooltip": "Sample sunlight reflected and refracted by glass to reduce bright speckles. Adds tracing cost in both realtime and offline PT.\n/pt specular_chain on|off",
   "primept.settings.primary_2spp.tooltip": "Trace two realtime paths in separate passes with stratified first-surface sampling. Both paths use regular sampling after that.\n/pt primary_2spp on|off",
   "primept.settings.omm": "Opacity Micromaps",
   "primept.settings.omm.tooltip": "Use hardware opacity micromaps when supported.\n/pt omm auto|off",
@@ -58,7 +60,7 @@
 
   "primept.command.help": "Prime PT commands. Type /pt followed by a setting. Press Tab for values or omit the value to show the current setting.",
   "primept.command.help.rendering": "Rendering › enabled, mode, denoiser, quality, vanilla_rt",
-  "primept.command.help.sampling": "Sampling › mis, roulette, fresnel, primary_2spp",
+  "primept.command.help.sampling": "Sampling › mis, roulette, fresnel, primary_2spp, specular_chain",
   "primept.command.help.performance": "Performance › omm, ser, build_budget",
   "primept.command.help.lighting": "Lighting › latitude, solar_longitude, view_fog",
   "primept.command.help.display": "Display › hue, saturation, bloom",

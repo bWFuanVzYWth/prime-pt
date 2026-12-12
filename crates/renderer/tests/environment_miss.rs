@@ -70,6 +70,49 @@ fn compile(
 }
 
 #[test]
+#[ignore = "requires Vulkan RT: dielectric chain direction and solid angle density"]
+fn specular_chain_matches_snell_and_solid_angle_jacobian() -> Result<()> {
+    let code = compile(
+        "tests/specular_chain_probe.slang",
+        "specular-chain",
+        4,
+        1,
+        false,
+    )?;
+    let mut gpu = RayDispatch::new_instanced(
+        None,
+        winit::dpi::PhysicalSize::new(8, 6),
+        true,
+        TriangleScene {
+            triangles: &[],
+            storage: &[0; 16],
+        },
+        &[],
+        RayProgram {
+            raygen: &code,
+            ..realtime_pt::program(false, false)
+        },
+        None,
+        size_of::<realtime_pt::Params>(),
+        RayOutput::Hdr(None),
+    )?;
+    realtime_pt::initialize_tables(&mut gpu)?;
+    gpu.set_shared_atlas(1, 1, &[255; 4])?;
+    let params: realtime_pt::Params = bytemuck::Zeroable::zeroed();
+    gpu.submit(bytemuck::bytes_of(&params))?;
+    let image = gpu.read_hdr()?;
+    gpu.close()?;
+    for (index, pixel) in image.as_chunks::<16>().0.iter().enumerate() {
+        let errors: [f32; 4] = bytemuck::pod_read_unaligned(pixel);
+        assert!(
+            errors.iter().all(|e| e.abs() < 1e-5),
+            "pixel={index}, errors={errors:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires Vulkan RT: actual environment miss, solar MIS and blocked shadow"]
 fn environment_miss_preserves_sky_sun_and_visibility() -> Result<()> {
     for (channels, strategy) in (3..=9).map(|n| (n, 1)).chain([(3, 2), (6, 2), (9, 2)]) {

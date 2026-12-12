@@ -26,7 +26,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
                       render.vanillaRt);
         list.addHeader(Component.translatable("primept.section.sampling"));
         list.addSmall(render.balanceMis, render.linearRoulette, render.linearFresnel,
-                      render.primarySplit);
+                      render.primarySplit, render.specularChain);
         list.addHeader(Component.translatable("primept.section.performance"));
         list.addSmall(ClientSession.OMM, ClientSession.SER, ClientSession.BUILD_BUDGET);
         list.addHeader(Component.translatable("primept.section.lighting"));

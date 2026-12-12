@@ -23,6 +23,7 @@ public final class RenderSettings {
 
     public final OptionInstance<Boolean> enabled, offline, dlss, vanillaRt;
     public final OptionInstance<Boolean> balanceMis, linearRoulette, linearFresnel, primarySplit;
+    public final OptionInstance<Boolean> specularChain;
 
     /** 读取独立选项，首次启动时从旧渲染器选项迁移。 */
     public RenderSettings() {
@@ -38,12 +39,14 @@ public final class RenderSettings {
         linearFresnel =
             option("linear_fresnel", "primept.value.linear", "primept.value.sqrt", saved);
         primarySplit = option("primary_2spp", "options.on", "options.off", saved);
+        specularChain = option("specular_chain", "options.on", "options.off", saved);
     }
 
-    /** FFM 的前三位是采样特化，第四位只在实时模式启用首面双 pass。 */
+    /** 前三位和第五位为采样特化，第四位只在实时模式启用首面双 pass。 */
     int sampling(boolean realtime) {
         return (balanceMis.get() ? 1 : 0) | (linearRoulette.get() ? 2 : 0) |
-            (linearFresnel.get() ? 4 : 0) | (realtime && primarySplit.get() ? 8 : 0);
+            (linearFresnel.get() ? 4 : 0) | (realtime && primarySplit.get() ? 8 : 0) |
+            (specularChain.get() ? 16 : 0);
     }
 
     private OptionInstance<Boolean> option(String key, String yes, String no, Properties saved) {
@@ -100,6 +103,7 @@ public final class RenderSettings {
         saved.setProperty("linear_roulette", linearRoulette.get().toString());
         saved.setProperty("linear_fresnel", linearFresnel.get().toString());
         saved.setProperty("primary_2spp", primarySplit.get().toString());
+        saved.setProperty("specular_chain", specularChain.get().toString());
         try (var output = Files.newBufferedWriter(CONFIG)) {
             saved.store(output, "Prime PT");
         } catch (IOException error) {

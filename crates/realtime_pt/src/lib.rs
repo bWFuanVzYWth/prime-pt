@@ -11,14 +11,25 @@ mc_rt_surface::ray_programs!();
 pub struct SamplingStrategies(u32);
 
 impl SamplingStrategies {
-    /// 低三位选择平衡 MIS、线性轮盘赌和线性菲涅尔提案，第四位启用实时首面双 pass。
+    /// 低三位选择平衡 MIS、线性轮盘赌和线性菲涅尔提案，第四位启用实时首面双 pass，
+    /// 第五位启用太阳镜面链，离线和实时共享。
     pub fn from_bits(bits: u32) -> Option<Self> {
-        (bits & !15 == 0).then_some(Self(bits))
+        (bits & !31 == 0).then_some(Self(bits))
     }
 
-    /// raygen 的 SpecId 0..=2。miss 只使用同一个 MIS 值（SpecId 0）。
-    pub fn constants(self) -> [u32; 3] {
-        [self.0 & 1, (self.0 >> 1) & 1, (self.0 >> 2) & 1]
+    /// 启用太阳镜面链，其余策略保持不变。
+    pub fn with_specular_chain(self) -> Self {
+        Self(self.0 | 16)
+    }
+
+    /// raygen 的 SpecId 0..=3。miss 只使用同一个 MIS 值（SpecId 0）。
+    pub fn constants(self) -> [u32; 4] {
+        [
+            self.0 & 1,
+            (self.0 >> 1) & 1,
+            (self.0 >> 2) & 1,
+            (self.0 >> 4) & 1,
+        ]
     }
 
     /// 仅在宿主选择实时 PT 双样本时为真。
@@ -237,6 +248,22 @@ pub fn optical_guides(omm: bool) -> [&'static [u8]; 3] {
 
 #[cfg(test)]
 mod tests {
+    use super::SamplingStrategies;
+
+    #[test]
+    fn specular_chain_is_independent_of_primary_split() {
+        for bits in 0..32 {
+            let sampling = SamplingStrategies::from_bits(bits).unwrap();
+            assert_eq!(sampling.primary_split(), bits & 8 != 0);
+            assert_eq!(
+                sampling.constants(),
+                [0, 1, 2, 4].map(|shift| (bits >> shift) & 1)
+            );
+            assert_eq!(sampling.with_specular_chain().constants()[3], 1);
+        }
+        assert!(SamplingStrategies::from_bits(32).is_none());
+    }
+
     /// 引擎设备契约未启用 16/64 位标量算术；跨阶段打包不得暗中增加这些能力。
     #[test]
     fn view_fog_does_not_require_extra_scalar_capabilities() {

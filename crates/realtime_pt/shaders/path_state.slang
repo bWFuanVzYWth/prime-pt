@@ -32,7 +32,7 @@ struct WavelengthSample {
     uint hero;
 };
 
-// 3N+11 个标量（N=4时92 B）：消光保留16 B系数，按需展开，不跨查询保存光谱包结果。
+// 3N+12 个标量（N=4时96 B）：消光保留16 B系数，按需展开，不跨查询保存光谱包结果。
 // pdf_weights之和为1；closest-hit不接收这些数据。
 struct PathState {
     SpectralPacket wavelengths, throughput, pdf_weights;
@@ -41,6 +41,7 @@ struct PathState {
     float3 previous_point;
     float medium_ior;
     float bsdf_pdf;
+    pt::ChainCoverage chain;
 };
 
 // 13 个标量 / 52 B：几何误差界、可见法线及本跳入射方向。局部坐标架按阶段重建。

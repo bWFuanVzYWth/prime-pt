@@ -88,7 +88,7 @@ struct Args {
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["rr","reproject","spectral_raygen"])]
+    #[arg(long, conflicts_with_all=["rr","reproject","spectral_raygen","specular_chain"])]
     vcm: bool,
     /// Light paths per iteration
     #[cfg(feature = "vcm")]
@@ -106,6 +106,9 @@ struct Args {
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
     vcm_caustics: bool,
+    /// Sample solar illumination through smooth dielectric chains.
+    #[arg(long, conflicts_with_all = ["spectral_raygen", "rr"])]
+    specular_chain: bool,
     /// Offline raygen override; pair --spectral-miss when changing the wavelength configuration.
     #[arg(long, conflicts_with_all=["rr", "reproject"])]
     spectral_raygen: Option<PathBuf>,
@@ -290,6 +293,13 @@ fn main() -> Result<()> {
         } else {
             OffscreenPt::with_raygen(scene, &atlas, args.validate, &code)?
         }
+    } else if args.specular_chain {
+        OffscreenPt::with_sampling(
+            scene,
+            &atlas,
+            args.validate,
+            prime_renderer::SamplingStrategies::default().with_specular_chain(),
+        )?
     } else if args.rr {
         unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
     } else {
