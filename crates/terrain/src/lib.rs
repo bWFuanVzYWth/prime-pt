@@ -458,6 +458,21 @@ impl Terrain {
                 );
             }
             block.rules = self.rules.prepare(&block.model, &self.parts);
+            // 只对六个外壁均为完整格子的玻璃建立接触面。资源包的内嵌面和玻璃板
+            // 可能只覆盖邻面的一部分，不能直接裁掉整个背面。
+            block.glass &= self.use_pbr
+                && block.fixed_parts.as_deref().is_some_and(|ids| {
+                    let [id] = ids else {
+                        return false;
+                    };
+                    self.parts.get(*id as usize).is_some_and(|p| {
+                        p.faces == 63
+                            && p.quads.len() == 6
+                            && p.quads.iter().all(|q| {
+                                q.tile.is_some_and(|t| t.on_boundary(q.face)) && q.flags & 17 != 0
+                            })
+                    })
+                });
             block.face_cells = rectangle::FaceCells::compile(block, &self.parts);
         }
         let mut faces = r.sub()?;
@@ -620,6 +635,7 @@ impl Terrain {
                 cell + 1,
             ];
             let mut mask = 1 << 6;
+            let mut contacts = 0;
             for (face, n) in neighbors.into_iter().enumerate() {
                 let other = state(n);
                 let entry = &mut pairs[(id.wrapping_mul(31).wrapping_add(other) & 255) as usize];
@@ -635,6 +651,13 @@ impl Terrain {
                     );
                 }
                 mask |= entry.2 & (1 << face);
+                // 邻域包含 section 外一圈。进入哪一侧，就只用那一侧的介质参数。
+                if block.glass
+                    && mask & (1 << face) != 0
+                    && self.states.get(other).is_some_and(|b| b.glass)
+                {
+                    contacts |= 1 << face;
+                }
             }
             if USE_TEMPLATES && let Some(template) = &block.face_cells {
                 template.emit(local, mask, &mut mesh.cells);
@@ -667,7 +690,10 @@ impl Terrain {
                         continue;
                     }
                     let color = block.tint.color(q.tint, at, &biomes)?;
-                    let flags = if block.leaves && !cutout_leaves {
+                    let flags = if contacts & (1 << q.face) != 0 {
+                        // 标为单面透射，避免共面出射面随机胜出而错误地进入空气。
+                        (q.flags & !1) | 16 | 2
+                    } else if block.leaves && !cutout_leaves {
                         q.flags & !1
                     } else {
                         q.flags | u32::from(block.force_cutout)

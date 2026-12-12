@@ -260,8 +260,12 @@ void decode_hit(out MaterialHit hit, BuiltInTriangleIntersectionAttributes attr,
             IgnoreHit();
         return;
     }
-    if ((face.flags & TRANSLUCENT) != 0)
+    // 相邻介质的共面界面只接受进入侧；普通玻璃外壁仍须双面命中才能出射。
+    if ((face.flags & TRANSLUCENT) != 0) {
+        if ((face.flags & SINGLE_SIDED) != 0 && HitKind() != HIT_KIND_TRIANGLE_FRONT_FACE)
+            IgnoreHit();
         return;
+    }
     let candidate = classify_candidate(face.flags, CUTOUT);
     if (candidate == Candidate.Accept)
         return;

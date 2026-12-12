@@ -793,7 +793,11 @@ impl SectionMaterials<'_> {
                             maps.fill(mc_opacity::UNKNOWN);
                         }
                     } else {
-                        *flags = (*flags & !(CUTOUT | SINGLE_SIDED)) | TRANSLUCENT;
+                        // 只有显式单面透明界面可裁背。仅由纹素识别出的介质仍需双面出射。
+                        if *flags & TRANSLUCENT == 0 {
+                            *flags &= !SINGLE_SIDED;
+                        }
+                        *flags = (*flags & !CUTOUT) | TRANSLUCENT;
                         if let Some(maps) = maps {
                             maps.fill(mc_opacity::OPAQUE);
                         }
@@ -945,6 +949,16 @@ mod tests {
         let mixed = uniform_coverage(&[CUTOUT, TRANSLUCENT]);
         assert_eq!((mixed << 8) & front, front);
     }
+    #[test]
+    fn glass_contact_preserves_any_hit_for_backface_culling() {
+        use mc_opacity::{OPAQUE, UNKNOWN};
+        let flags = [TRANSLUCENT, TRANSLUCENT | SINGLE_SIDED];
+        assert!(!Renderer::RealtimePt.opaque_quads(&flags));
+        let mut indices = vec![OPAQUE; 4];
+        static_opacity_indices(Renderer::RealtimePt, &flags, false, &mut indices);
+        assert_eq!(indices, [OPAQUE, OPAQUE, UNKNOWN, UNKNOWN]);
+    }
+
     #[test]
     fn static_opacity_preserves_maps_and_only_invokes_any_hit_for_unknown_alpha() {
         use mc_opacity::{OPAQUE, TRANSPARENT, UNKNOWN};

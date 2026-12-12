@@ -142,18 +142,11 @@ func guide_previous(GuideTarget target, float3 guess, float initial_ior, bool fo
         uint2 chain = uint2(2166136261u, 374761393u);
         bool updated = false;
         for (uint count = 0; count < MAX_BOUNCES; ++count) {
-            var hit : MaterialHit = {};
-            trace_material(ray, hit);
-            if (hit.status == PathStatus.Miss)
-                return false;
-            let identity = uint2(hit.instance, hit.quad);
-            if (!guide_intersect(d, ray.Direction, hit.endpoint.position, hit.endpoint.normal))
-                return false;
-            let boundary = hit.status == PathStatus.Dielectric || guide_mirror(hit) ||
-                           (count == 0 && force_reflection);
-            if (!boundary) {
-                if (count != target.count || any(identity != target.identity) ||
-                    any(chain != target.chain))
+            // 折射后初猜可能落在接收面的相邻方块。迭代时延拓已知目标平面，
+            // 收敛后才追踪末段并验证可见性，不能把初猜的遮挡当成最终遮挡。
+            if (count == target.count) {
+                if (any(chain != target.chain) ||
+                    !guide_intersect(d, ray.Direction, target.position, target.normal))
                     return false;
                 let det = dot(cross(d.pu, d.pv), target.normal);
                 if (abs(det) < 1e-9)
@@ -169,6 +162,12 @@ func guide_previous(GuideTarget target, float3 guess, float initial_ior, bool fo
                              (rr_project(params.previous_camera, next) -
                               rr_project(params.previous_camera, launch));
                 if (max(abs(pixels.x), abs(pixels.y)) <= 0.01) {
+                    var check : MaterialHit = {};
+                    trace_material(ray, check);
+                    if (check.status == PathStatus.Miss || check.status == PathStatus.Dielectric ||
+                        guide_mirror(check) ||
+                        any(uint2(check.instance, check.quad) != target.identity))
+                        return false;
                     result = next;
                     return true;
                 }
@@ -176,7 +175,16 @@ func guide_previous(GuideTarget target, float3 guess, float initial_ior, bool fo
                 updated = true;
                 break;
             }
-            if (count + 1 == MAX_BOUNCES)
+            var hit : MaterialHit = {};
+            trace_material(ray, hit);
+            if (hit.status == PathStatus.Miss)
+                return false;
+            let identity = uint2(hit.instance, hit.quad);
+            if (!guide_intersect(d, ray.Direction, hit.endpoint.position, hit.endpoint.normal))
+                return false;
+            let boundary = hit.status == PathStatus.Dielectric || guide_mirror(hit) ||
+                           (count == 0 && force_reflection);
+            if (!boundary || count + 1 == MAX_BOUNCES)
                 return false;
             let b = guide_boundary(hit, count == 0 && force_reflection);
             float eta;

@@ -6,7 +6,8 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-const FORMAT: &[u8; 8] = b"PTVS\x01\0\0\0";
+const FORMAT: &[u8; 8] = b"PTVS\x02\0\0\0";
+const LEGACY: &[u8; 8] = b"PTVS\x01\0\0\0";
 const MAX_BYTES: usize = 512 << 20;
 
 /// 离线导出的目标目录和源资源指纹。
@@ -102,7 +103,8 @@ impl VirtualSection {
         let mut file = fs::File::open(path)?;
         let mut header = [0; 80];
         file.read_exact(&mut header)?;
-        if &header[..8] != FORMAT || &header[8..40] != key {
+        let legacy = &header[..8] == LEGACY;
+        if (!legacy && &header[..8] != FORMAT) || &header[8..40] != key {
             return Err(io::Error::other("stale virtual section"));
         }
         let size = u64::from_le_bytes(header[72..].try_into().unwrap());
@@ -133,6 +135,9 @@ impl VirtualSection {
         }
         if !input.is_empty() {
             return Err(io::Error::other("trailing virtual section bytes"));
+        }
+        if legacy {
+            super::rectangle::restore_contacts(&mut batch);
         }
         Ok(batch)
     }

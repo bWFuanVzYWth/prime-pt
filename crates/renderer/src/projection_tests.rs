@@ -263,6 +263,21 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             [slab, reflected],
         ),
         (
+            // 两层等 IOR 玻璃在 z=2.5 处各有一面。无论 BVH 遍历顺序如何，
+            // 位移都应等同于一整块玻璃，且不影响前表面反射。
+            "touching-glass",
+            vec![
+                (2., false, GLASS),
+                (2.5, true, GLASS),
+                (2.5, false, GLASS),
+                (3., true, GLASS),
+                (6., false, WALL),
+                (6., false, WALL),
+                (-1., true, WALL),
+            ],
+            [slab, reflected],
+        ),
+        (
             "mirror-glass",
             vec![
                 (2., false, MIRROR),
@@ -312,7 +327,20 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
         let reverse = name == "reverse-glass-sky";
         let rotation = if reverse { std::f64::consts::PI } else { 0. };
         let previous = audit_camera(extent, [0.; 2], previous_yaw + rotation, base_width);
-        let scene = fixture(&planes, previous, extent);
+        let mut scene = fixture(&planes, previous, extent);
+        if name == "touching-glass" {
+            let region = &mut scene.regions[0];
+            for flags in &mut region.attributes[2..4] {
+                *flags |= 1 << 25;
+            }
+            // 把接收墙分成相邻两个 quad。折射反求的初猜可以跨过分界线。
+            for vertex in &mut region.positions[4][2..] {
+                vertex[0] = 0.;
+            }
+            for vertex in &mut region.positions[5][..2] {
+                vertex[0] = 0.;
+            }
+        }
         let (mut gpu, Uniforms::Path(mut p)) = replay::prepare(
             Renderer::RealtimePt,
             scene,

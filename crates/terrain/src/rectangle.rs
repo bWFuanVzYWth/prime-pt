@@ -22,6 +22,11 @@ pub(super) struct Face {
     pub(super) uv: [u32; 9],
 }
 impl Face {
+    // Minecraft 的面序是 -Y,+Y,-Z,+Z,-X,+X；矩形按 X,Y,Z 正向在前。
+    pub(super) fn on_boundary(self, face: u32) -> bool {
+        face < 6 && self.dir == [3, 2, 5, 4, 1, 0][face as usize] && self.depth == (face & 1) as f32
+    }
+
     pub(super) fn read(points: &[[f32; 5]; 4]) -> Option<Self> {
         for dir in 0..6 {
             let [n, u, v] = axes(dir);
@@ -429,6 +434,40 @@ impl Cell {
     pub(super) fn with_emission(mut self, level: u8) -> Self {
         self.emission = level;
         self
+    }
+}
+
+// 旧导出没有邻域状态。只在同一发布单位内恢复唯一成对的反向透明格子。
+// 必须在矩形合并前处理，长方形有可能仅局部与另一种玻璃接触。
+pub(super) fn restore_contacts(batch: &mut super::VirtualSection) {
+    let mut faces = Vec::new();
+    for section in &mut batch.sections {
+        let super::virtual_section::Section::Geometry(mesh) = section else {
+            continue;
+        };
+        for cell in &mut mesh.cells {
+            if cell.rgb_flags & (1 << 28) == 0 || cell.rule & FLUID != 0 {
+                continue;
+            }
+            let mut xy = cell.xy;
+            if cell.dir & 1 != 0 {
+                xy.swap(0, 1);
+            }
+            faces.push((
+                (cell.dir / 2, cell.plane, xy),
+                cell.dir,
+                &mut cell.rgb_flags,
+            ));
+        }
+    }
+    faces.sort_unstable_by_key(|f| f.0);
+    for pair in faces.chunk_by_mut(|a, b| a.0 == b.0) {
+        if let [a, b] = pair
+            && a.1 != b.1
+        {
+            *a.2 |= 1 << 25;
+            *b.2 |= 1 << 25;
+        }
     }
 }
 /// 只有每个模型分支在六个剔除方向生成完全相同的格子时，才能共用此模板。
@@ -847,6 +886,91 @@ fn emit_rectangle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_glass_contacts_split_before_merging() {
+        let tile = |dir, x, y| Cell {
+            emission: 0,
+            rule: 0,
+            detail: None,
+            sprite: [0; 2],
+            rgb_flags: 1 << 28,
+            dir,
+            plane: 16f32.to_bits(),
+            seed_layer: 16 - i32::from(dir & 1 == 0),
+            seed_delta: [0; 3],
+            xy: [x, y],
+        };
+        let mut batch = crate::VirtualSection::default();
+        let mut mesh = Mesh::default();
+        mesh.cells.extend([tile(0, 7, 8), tile(0, 7, 9)]);
+        batch.replace(0, mesh);
+        let mut mesh = Mesh::default();
+        mesh.cells.push(tile(1, 8, 7));
+        batch.replace(1, mesh);
+        restore_contacts(&mut batch);
+        let singles = |i: usize| {
+            let crate::virtual_section::Section::Geometry(mesh) = &batch.sections[i] else {
+                unreachable!()
+            };
+            mesh.cells
+                .iter()
+                .map(|c| c.rgb_flags & (1 << 25) != 0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(singles(0), [true, false]);
+        assert_eq!(singles(1), [true]);
+    }
+
+    #[test]
+    #[ignore = "requires an exported vanilla terrain catalog"]
+    fn glass_contacts_across_virtual_sections() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../output/virtual-sections/采葛LLYSH终/catalog.bin");
+        let mut terrain = crate::Terrain::default();
+        terrain.enable_pbr();
+        terrain
+            .apply(
+                &std::fs::read(path).unwrap(),
+                &mut crate::VirtualSection::default(),
+                0,
+            )
+            .unwrap();
+        let glass: Vec<_> = terrain
+            .states
+            .values()
+            .enumerate()
+            .filter_map(|(id, b)| b.glass.then_some(id as u32))
+            .collect();
+        assert!(glass.len() >= 16, "glass states: {glass:?}");
+        let (a, b) = (glass[2], glass[3]);
+        for (x, other, slot, left, right) in [(16, 17, 3, a, b), (1, 0, 0, b, a)] {
+            let mut grid = vec![0u32; 18 * 18 * 18];
+            grid[342 + x] = left;
+            grid[342 + other] = right;
+            let snapshot = crate::Snapshot {
+                cutout_leaves: true,
+                absolute: [if slot == 3 { 48 } else { 64 }, 0, 0],
+                grid: bytemuck::cast_slice(&grid),
+                biomes: crate::tint::BiomeLayers::read(&mut crate::Reader(&[0; 8])).unwrap(),
+            };
+            let mesh = terrain
+                .section::<true>(
+                    snapshot,
+                    slot,
+                    terrain.raw_catalog.as_ref().map(|c| &c.faces),
+                )
+                .unwrap();
+            assert_eq!(mesh.cells.len(), 6);
+            let single: Vec<_> = mesh
+                .cells
+                .iter()
+                .filter(|c| c.rgb_flags & (1 << 25) != 0)
+                .collect();
+            assert_eq!(single.len(), 1);
+            assert_eq!(single[0].dir, u8::from(slot == 0));
+        }
+    }
 
     fn quad(depth: f32, rotation: usize, sprite: u32) -> ModelQuad {
         let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];

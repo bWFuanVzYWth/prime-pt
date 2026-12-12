@@ -37,6 +37,7 @@ impl States {
 
 pub(super) struct Block {
     pub emission: u8,
+    pub glass: bool,
     pub grass_overlay: bool,
     pub wire: bool,
     pub force_cutout: bool,
@@ -131,6 +132,7 @@ impl Block {
         });
         Ok(Self {
             emission,
+            glass: name == "glass" || name.ends_with("_glass"),
             thin: leaves
                 || matches!(
                     name,
