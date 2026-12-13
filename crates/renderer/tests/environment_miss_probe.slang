@@ -61,7 +61,10 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
     let sample = wavelength_sample(path_sampler(params.frame + pixel.x / 8u));
     let nm = spectral::wavelengths(sample.u);
     // 最后一行模拟已由镜面链负责的太阳盘，必须仍能读到完整背景天空。
-    let pdf = pixel.y == 3 ? -1. : pixel.y == 0 ? 0. : lighting::sun_pdf() * (0.1 + float(pixel.y));
+    let ratio = 0.1 + float(pixel.y);
+    let pdf = pixel.y == 3 ? -1. : pixel.y == 0 ? 0. : lighting::sun_pdf() * ratio;
+    // 直接用已知密度比核对幂启发式，避免与生产着色器使用同一份 MIS 实现。
+    let expected_mis = pdf > 0. ? ratio * ratio / (1. + ratio * ratio) : 1.;
     let direction = mode == 0                ? normalize(float3(1., 0.3, 0.))
                     : mode == 1              ? params.sun
                     : mode == 2              ? normalize(float3(1., -0.3, 0.))
@@ -86,9 +89,7 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
         let chord = hit.color - params.sun;
         if (pixel.y != 3 && hit.color.y > params.air.horizon &&
             dot(chord, chord) <= 2. * params.air.disk)
-            expected =
-                expected + params.air.sun_spectrum(returned_nm) *
-                               (pdf > 0. ? pt::power_heuristic(pdf, lighting::sun_pdf()) : 1.);
+            expected = expected + params.air.sun_spectrum(returned_nm) * expected_mis;
     } else {
         SpectralShadow shadow = {float3(0.), direction, SpectralPacket(0.25), 100.};
         let rgb = pixel.x < 64 ? float3(0.) : float3(1.25, 0.05, 10.);
