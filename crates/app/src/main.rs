@@ -84,7 +84,7 @@ struct Args {
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain"])]
+    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain","bounces"])]
     vcm: bool,
     /// Light paths per iteration
     #[cfg(feature = "vcm")]
@@ -116,7 +116,10 @@ struct Args {
     /// Untimed steady-load warmup before each batch; does not contribute to exported images.
     #[arg(long, default_value_t = 0, requires = "batch")]
     batch_warmup: u32,
-    #[arg(long,default_value_t=SequenceOptions::default().roulette_start,value_parser=clap::value_parser!(u32).range(1..=64))]
+    /// Maximum rays per PT path including the camera ray (default 64, or 16 with DLSS RR)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+    bounces: Option<u32>,
+    #[arg(long,default_value_t=SequenceOptions::default().roulette_start,value_parser=clap::value_parser!(u32).range(1..=256))]
     roulette_start: u32,
     /// Start primary rays in water for a submerged camera
     #[arg(long)]
@@ -290,6 +293,7 @@ fn main() -> Result<()> {
         yaw_degrees: args.yaw,
         sample_group: args.sample_group,
         seed: args.seed,
+        max_path_rays: args.bounces,
         roulette_start: args.roulette_start,
     };
     if !args.batch_spp.is_empty() || !args.batch_ms.is_empty() {

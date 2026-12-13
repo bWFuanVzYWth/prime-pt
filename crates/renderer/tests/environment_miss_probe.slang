@@ -8,6 +8,14 @@
 [shader("miss")] void miss_main(inout MaterialHit hit) {
     let key = hit.endpoint.position;
     let actual_nm = spectral::wavelengths(key.x);
+    // 探针场景没有灯面目录。用独立的已知选点校验阴影 payload，再走生产光源谱重建。
+    if (hit.status == PathStatus.EmitterShadow) {
+        let point = emitter_point(hit);
+        let valid = point.primitive == 17 && all(point.bary == float2(0.25, 0.5));
+        hit.color = !valid || point.instance > 1 ? float3(10., 5., 1.)
+                    : point.instance == 0        ? float3(0.)
+                                                 : float3(1.25, 0.05, 10.);
+    }
     if (hit.status == PathStatus.Scatter || hit.status == PathStatus.SolarShadow ||
         hit.status == PathStatus.EmitterShadow)
         evaluate_environment(hit);
@@ -84,11 +92,12 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
     } else {
         SpectralShadow shadow = {float3(0.), direction, SpectralPacket(0.25), 100.};
         let rgb = pixel.x < 64 ? float3(0.) : float3(1.25, 0.05, 10.);
-        actual = mode >= 6 ? visible_emitter(shadow, sample, rgb)
+        lighting::EmitterPoint point = {uint(pixel.x >= 64), 17, float2(0.25, 0.5)};
+        actual = mode >= 6 ? visible_emitter(shadow, sample, point)
                            : visible_light(shadow, sample, mode != 5);
         var probe : MaterialHit = {mode >= 6 ? PathStatus.EmitterShadow : PathStatus.SolarShadow};
         set_environment_query(probe, sample);
-        probe.color = rgb;
+        set_emitter_point(probe, point);
         TraceRay(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
                  0xff, 0, 1, 0, RayDesc(shadow.origin, 0., direction, shadow.limit), probe);
         let returned_nm = returned_wavelengths(probe);

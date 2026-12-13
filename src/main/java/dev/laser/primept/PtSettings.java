@@ -63,6 +63,7 @@ public final class PtSettings {
     final Control<Boolean> pathTracing, offlineSnapshot, dlssRr, rayTracedVisibility;
     final Control<DlssMode> dlssMode;
     final Control<Boolean> primarySplit, specularChain;
+    final Control<Integer> realtimeBounces, offlineBounces;
     final Control<Boolean> omm, ser, meshPaused, viewFog, bloom;
     final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
         saturationAdjustment;
@@ -99,6 +100,8 @@ public final class PtSettings {
 
         primarySplit = toggle("primary_split", false, this::selectionChanged);
         specularChain = toggle("specular_chain", true, this::selectionChanged);
+        realtimeBounces = number("realtime_bounces", 1, 256, 16, 1, Object::toString);
+        offlineBounces = number("offline_bounces", 1, 256, 64, 1, Object::toString);
 
         omm = binary("omm", true, "auto", "off", ClientSession::reset);
         ser = binary("ser", true, "auto", "off", ClientSession::reset);
@@ -118,7 +121,8 @@ public final class PtSettings {
         sections = List.of(
             new Section("rendering", List.of(List.of(pathTracing, rayTracedVisibility),
                                              List.of(offlineSnapshot, dlssRr), List.of(dlssMode))),
-            new Section("sampling", List.of(List.of(primarySplit, specularChain))),
+            new Section("sampling", List.of(List.of(primarySplit, specularChain),
+                                            List.of(realtimeBounces), List.of(offlineBounces))),
             new Section("performance",
                         List.of(List.of(omm, ser), List.of(meshBudget), List.of(meshPaused))),
             new Section("lighting", List.of(List.of(latitude, solarLongitude), List.of(viewFog))),

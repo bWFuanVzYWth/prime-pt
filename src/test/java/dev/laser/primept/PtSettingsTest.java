@@ -59,6 +59,28 @@ class PtSettingsTest {
     }
 
     @Test
+    void bounceLimitsAreIndependentAndBounded() throws IOException {
+        var defaults = load("");
+        assertEquals(16, defaults.realtimeBounces.get());
+        assertEquals(64, defaults.offlineBounces.get());
+        var limits = load("realtime_bounces=1\noffline_bounces=256\n");
+        assertEquals(1, limits.realtimeBounces.get());
+        assertEquals(256, limits.offlineBounces.get());
+        var invalid = load("realtime_bounces=0\noffline_bounces=257\n");
+        assertEquals(16, invalid.realtimeBounces.get());
+        assertEquals(64, invalid.offlineBounces.get());
+        var dispatcher = PtCommands.create(limits);
+        for (var key : List.of("realtime_bounces", "offline_bounces")) {
+            for (int n : new int[] {0, 1, 16, 64, 256, 257}) {
+                var result = dispatcher.parse("pt " + key + " " + n, null);
+                assertEquals(n < 1 || n > 256, result.getReader().canRead());
+            }
+        }
+        assertEquals(16, limits.realtimeBounces.fallback());
+        assertEquals(64, limits.offlineBounces.fallback());
+    }
+
+    @Test
     void samplingBitsMatchVoxelPt() throws IOException {
         assertEquals(2, load("").sampling(true));
         for (int bits = 0; bits < 4; ++bits) {
@@ -105,7 +127,7 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(18, count);
+            assertEquals(20, count);
             assertEquals(count + 3, root.getChildren().size());
         }
         for (var args : List.of("primary_split on", "specular_chain off", "dlss_rr auto",

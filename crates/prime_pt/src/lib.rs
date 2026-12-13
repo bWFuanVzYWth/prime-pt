@@ -202,7 +202,7 @@ impl App {
     ) -> Result<FrameStatus> {
         if camera.snapshot_requested() {
             if let Some((captured, ticks)) = &mut self.snapshot {
-                captured.update_snapshot_display(camera);
+                captured.update_snapshot_settings(camera);
                 return unsafe {
                     self.world.renderer.draw(
                         captured,

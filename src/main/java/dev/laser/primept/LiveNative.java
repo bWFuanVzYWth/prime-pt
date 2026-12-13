@@ -83,7 +83,7 @@ final class LiveNative implements AutoCloseable {
                                             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
-            camera = buffer(232);
+            camera = buffer(240);
             origin = buffer(24);
             app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
                                                   device.vkDevice().getPhysicalDevice().address(),

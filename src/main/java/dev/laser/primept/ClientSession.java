@@ -161,13 +161,10 @@ public final class ClientSession {
             String rr = liveMode == Mode.REALTIME_RR ? settings.dlssMode.get().token()
                         : liveMode == Mode.REALTIME_PT && settings.rrUnavailable ? "unavailable"
                                                                                  : "off";
-            String samples =
-                session.physical
-                    ? " spp=" + (liveMode != Mode.OFFLINE &&
-                                         (session.sampling & PtSettings.PRIMARY_SPLIT) != 0
-                                     ? 2
-                                     : 1)
-                    : "";
+            boolean offline = liveMode == Mode.OFFLINE;
+            int spp = !offline && (session.sampling & PtSettings.PRIMARY_SPLIT) != 0 ? 2 : 1;
+            int bounces = offline ? settings.offlineBounces.get() : settings.realtimeBounces.get();
+            String samples = session.physical ? " spp=" + spp + " bounces=" + bounces : "";
             return display + " " + liveMode + " trace=" + session.traceSize() + " dlss_rr=" + rr +
                 samples + " omm=" + session.omm + " ser=" + session.ser + mesh;
         });
@@ -388,6 +385,7 @@ public final class ClientSession {
             camera.putInt(settings.solarLongitude.get());
             camera.putInt(settings.viewFog.get() ? 1 : 0);
             camera.putInt(liveMode == Mode.OFFLINE ? 1 : 0).putFloat(settings.exposureEv());
+            camera.putInt(settings.realtimeBounces.get()).putInt(settings.offlineBounces.get());
             var liveAtlases = new VulkanGpuTextureView[] {
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),

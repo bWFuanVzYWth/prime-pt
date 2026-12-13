@@ -17,7 +17,7 @@ func interface_error(uint2 pixel, uint lane) -> float {
     path.throughput = SpectralPacket(1.);
     RayDesc ray = {};
     ray.Direction = tir ? float3(0.8, 0., -0.6) : -hit.endpoint.normal;
-    stage_dielectric<true>(hit, sampling::CyclesPure(pixel, 0u, 0u, 64u), 0u, path, ray);
+    stage_dielectric(true, hit, sampling::CyclesPure(pixel, 0u, 0u, 64u), 0u, path, ray);
     let eta = hit.ior / initial;
     let k = (eta - 1.) / (eta + 1.);
     let F = gap ? 2. * 0.04 / 1.04 : tir ? 1. : k * k;
@@ -46,16 +46,18 @@ func layer_error(uint2 pixel, uint lane) -> float {
     var base = layer;
     base.metalness = 0.;
     base.dielectric_energy = 0.;
-    let sample = openpbr::hwss::sample_direction<true>(wi, u, layer, lane == 1);
-    let spec = openpbr::hwss::sample_direction<true>(wi, u, metal, true);
-    let diffuse = openpbr::hwss::sample_direction<true>(wi, u, base, false);
+    let reflection = openpbr::hwss::DirectionProposal.PrimaryReflection;
+    let interior = openpbr::hwss::DirectionProposal.PrimaryInterior;
+    let sample = openpbr::hwss::sample_direction(wi, u, layer, lane == 1 ? interior : reflection);
+    let spec = openpbr::hwss::sample_direction(wi, u, metal, interior);
+    let diffuse = openpbr::hwss::sample_direction(wi, u, base, reflection);
     if (!sample.valid || !spec.valid || !diffuse.valid ||
         length(spec.direction - diffuse.direction) < 1e-3)
         return 1.;
     let wo = sample.direction;
-    let pdf = openpbr::hwss::evaluate<true>(wi, wo, layer).pdf;
-    let a = openpbr::hwss::evaluate<true>(wi, wo, metal).pdf;
-    let b = openpbr::hwss::evaluate<true>(wi, wo, base).pdf;
+    let pdf = openpbr::hwss::evaluate(wi, wo, layer, true).pdf;
+    let a = openpbr::hwss::evaluate(wi, wo, metal, true).pdf;
+    let b = openpbr::hwss::evaluate(wi, wo, base, true).pdf;
     let expected = 0.5 * packet_lane(a + b, 0);
     if (!(expected > 0.))
         return 1.;

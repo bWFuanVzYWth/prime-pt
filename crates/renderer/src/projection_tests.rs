@@ -674,12 +674,14 @@ fn optical_workload(moving: bool) -> Result<()> {
             .collect()
         })
         .transpose()?;
-    let overrides = frozen.as_ref().map(|v| {
-        (
-            v[0].as_slice(),
-            [v[1].as_slice(), v[2].as_slice(), v[3].as_slice()],
-        )
-    });
+    let chain = std::env::var_os("PRIME_PROFILE_SPECULAR_CHAIN").is_some();
+    let sampling = SamplingStrategies::default().with_specular_chain();
+    let shaders = match &frozen {
+        Some(_) if chain => return Err("cannot specialize a frozen profiling shader".into()),
+        Some(v) => Some(replay::ReplayShaders::Profile(&v[0], [&v[1], &v[2], &v[3]])),
+        None if chain => Some(replay::ReplayShaders::Sampling(&sampling)),
+        None => None,
+    };
     let (mut gpu, Uniforms::Path(mut p)) = replay::prepare(
         Renderer::RealtimePt,
         scene,
@@ -689,11 +691,15 @@ fn optical_workload(moving: bool) -> Result<()> {
         Some(&atlas),
         [0; 2],
         true,
-        overrides.map(|(raygen, guides)| replay::ReplayShaders::Profile(raygen, guides)),
+        shaders,
     )?
     else {
         unreachable!()
     };
+    if let Ok(limit) = std::env::var("PRIME_PROFILE_BOUNCES") {
+        p.max_path_rays = limit.parse()?;
+        assert!((1..=256).contains(&p.max_path_rays));
+    }
     let frames = std::env::var("PRIME_GUIDE_FRAMES")
         .ok()
         .map(|v| v.parse::<u32>())
@@ -732,7 +738,8 @@ fn optical_workload(moving: bool) -> Result<()> {
         }
     }
     eprintln!(
-        "optical_workload moving={moving} frames={frames} elapsed_ms={:.3}",
+        "optical_workload moving={moving} frames={frames} chain={chain} bounces={} elapsed_ms={:.3}",
+        p.max_path_rays,
         start.elapsed().as_secs_f64() * 1000.
     );
     if let Some(file) = std::env::var_os("PRIME_PROFILE_TIMINGS") {

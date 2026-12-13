@@ -27,20 +27,42 @@ fn render(
 ) -> Result<f32> {
     // 透射率以均匀背景 0.12 为参考，视线避开有限太阳圆盘。
     let sun = if sky { [0., 0.6, -0.8] } else { [0., -1., 0.] };
-    render_sun(
-        positions, flags, emission, texel, camera, sun, sprite, false,
+    render_regions(
+        vec![region(positions, flags, emission, 0.)],
+        texel,
+        camera,
+        sun,
+        sprite,
+        false,
+        None,
     )
 }
 
-fn render_sun(
+fn region(
     positions: Vec<[[f32; 3]; 4]>,
     flags: &[u32],
     emission: Vec<f32>,
+    y: f32,
+) -> ReplayRegion {
+    let mut attributes = vec![flags.len() as u32];
+    attributes.extend_from_slice(flags);
+    attributes.extend(vec![0.5f32.to_bits(); 8 * flags.len()]);
+    ReplayRegion {
+        positions,
+        attributes,
+        emission,
+        offset: [0., y, 0.],
+    }
+}
+
+fn render_regions(
+    regions: Vec<ReplayRegion>,
     texel: [u8; 4],
     camera: [[f32; 4]; 4],
     sun: [f32; 3],
     sprite: Option<&str>,
     chain: bool,
+    max_path_rays: Option<u32>,
 ) -> Result<f32> {
     let mut packet = Vec::new();
     for word in [1u32, 1, u32::from(sprite.is_some())] {
@@ -56,9 +78,6 @@ fn render_sun(
         packet.extend(word.to_le_bytes());
     }
     let atlas = mers::material_resources(&packet)?;
-    let mut attributes = vec![flags.len() as u32];
-    attributes.extend_from_slice(flags);
-    attributes.extend(vec![0.5f32.to_bits(); 8 * flags.len()]);
     let scene = ReplayScene {
         world_y: None,
         sun,
@@ -66,12 +85,7 @@ fn render_sun(
         extent: [48, 32],
         atlas_size: [1, 1],
         atlas: texel.to_vec(),
-        regions: vec![ReplayRegion {
-            positions,
-            attributes,
-            emission,
-            offset: [0.; 3],
-        }],
+        regions,
     };
     let mut pt = if chain {
         OffscreenPt::with_sampling(
@@ -85,7 +99,8 @@ fn render_sun(
     };
     pt.render_frames(
         SequenceOptions {
-            roulette_start: 64,
+            max_path_rays,
+            roulette_start: 256,
             ..Default::default()
         },
         NonZeroU32::new(64).unwrap(),
@@ -113,7 +128,7 @@ fn specular_chain_preserves_direct_and_specular_paths() -> Result<()> {
     // 正午太阳在两个坐标面上，四个镜像盘完全重合。漏加重叠密度会亮到约四倍。
     let sun = [0., 1., 0.];
     let glass = (1 << 28) | 0xffffff;
-    let render = |floor: bool, slab: bool, chain: bool| {
+    let render = |floor: bool, slab: bool, chain: bool, limit| {
         let mut positions = Vec::new();
         let mut flags = Vec::new();
         if floor {
@@ -124,22 +139,21 @@ fn specular_chain_preserves_direct_and_specular_paths() -> Result<()> {
             positions.extend(closed_slab(1., 2., 25.));
             flags.extend([glass; 6]);
         }
-        render_sun(
-            positions,
-            &flags,
-            vec![],
+        render_regions(
+            vec![region(positions, &flags, vec![], 0.)],
             [255; 4],
             camera(if floor { 180. } else { 0. }, false),
             sun,
             None,
             chain,
+            limit,
         )
     };
-    let direct = render(true, false, false)?;
-    let same = render(true, false, true)?;
-    let transmitted = render(true, true, true)?;
-    let camera_pt = render(false, true, false)?;
-    let camera_chain = render(false, true, true)?;
+    let direct = render(true, false, false, None)?;
+    let same = render(true, false, true, None)?;
+    let transmitted = render(true, true, true, None)?;
+    let camera_pt = render(false, true, false, None)?;
+    let camera_chain = render(false, true, true, None)?;
     println!(
         "direct={direct}, enabled={same}, slab={transmitted}, camera={camera_pt}/{camera_chain}"
     );
@@ -147,6 +161,12 @@ fn specular_chain_preserves_direct_and_specular_paths() -> Result<()> {
     assert!(camera_pt > 100. && (camera_chain / camera_pt - 1.).abs() < 0.001);
     // 两个界面各反射 4%，含少量板内反射、天光和地面互反射。
     assert!((0.87..1.01).contains(&(transmitted / direct)));
+    // 首交保留无遮挡直射。穿板则需要相机到地面、入射面、出射面和环境共四段。
+    let first = render(true, false, true, Some(1))?;
+    let short = render(true, true, true, Some(3))?;
+    let full = render(true, true, true, Some(4))?;
+    assert!(first > 0.5 * direct);
+    assert!(short < 0.1 * transmitted && full > 0.75 * transmitted);
     Ok(())
 }
 
@@ -175,6 +195,44 @@ fn closed_slab(bottom: f32, top: f32, half: f32) -> Vec<[[f32; 3]; 4]> {
         faces.push([base[j], base[i], lid[i], lid[j]]);
     }
     faces
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn path_limit_counts_camera_and_each_transmission() -> Result<()> {
+    // 灯前每个同材质正面只增加一条射线。关闭提前轮盘，验证第 256 条仍可抵达光源。
+    let lamp = |interfaces: u32, limit| {
+        let mut faces = Vec::new();
+        for i in 0..interfaces {
+            let inset = i as f32 * 0.01;
+            faces.extend(closed_slab(1. + inset, 9. - inset, 8. - inset));
+        }
+        let mut flags = vec![(1 << 28) | 0xffffff; faces.len()];
+        let mut emission = vec![0.; faces.len()];
+        faces.push(plane(5., 0., 1., false));
+        flags.push(0xffffff);
+        emission.push(1.);
+        render_regions(
+            vec![region(faces, &flags, emission, 0.)],
+            [255; 4],
+            camera(0., false),
+            [0., -1., 0.],
+            None,
+            true,
+            limit,
+        )
+    };
+    assert!(lamp(0, Some(1))? > 0.9);
+    for n in [1, 255] {
+        let short = lamp(n, Some(n))?;
+        let reached = lamp(n, Some(n + 1))?;
+        eprintln!("interfaces={n} short={short} reached={reached}");
+        assert_eq!(short, 0.);
+        assert!(reached > 0.4);
+    }
+    assert_eq!(lamp(64, None)?, 0.);
+    assert!(lamp(63, None)? > 0.4);
+    Ok(())
 }
 
 #[test]
@@ -304,5 +362,87 @@ fn water_surface_totally_reflects_above_critical_angle() -> Result<()> {
     let grazing = trace(60.)?;
     eprintln!("submerged: normal {normal:.5}, above critical {grazing:.5}");
     assert!(normal > 0.1 && grazing < 1e-5);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn touching_glass_has_an_incoherent_air_gap() -> Result<()> {
+    let glass = (1 << 28) | 0xffffff;
+    let contact = glass | (1 << 25);
+    // 无吸收，四层玻璃/空气交界，法向每次 F=0.04。计入所有往返的
+    // 透射率为 1/(1+4F/(1-F))，两面次序不应影响信号。
+    for reverse in [true, false] {
+        let t = render(
+            vec![
+                plane(1., 0., 30., false),
+                plane(2., 0., 30., reverse),
+                plane(2., 0., 30., !reverse),
+                plane(3., 0., 30., true),
+            ],
+            &[glass, contact, contact, glass],
+            vec![],
+            [255; 4],
+            camera(0., false),
+            true,
+            None,
+        )? / 0.12;
+        eprintln!("normal gap transmission {t:.6}");
+        assert!((t - 6. / 7.).abs() < 0.01);
+    }
+    // 光线垂直进入玻璃，以 60° 入射内部斜接缝。只有全反射才能命中右侧灯条。
+    let tilted = plane(2., 0., 0.45, false).map(|[x, y, z]| [x, y + x * 3f32.sqrt(), z]);
+    let mut back = tilted;
+    back.reverse();
+    let light = render(
+        vec![
+            plane(1., 0., 30., false),
+            tilted,
+            back,
+            plane(2.25, 3f32.sqrt() / 4., 0.05, false),
+        ],
+        &[glass, contact, contact, 0xffffff],
+        vec![0., 0., 0., 1.],
+        [255; 4],
+        camera(0., false),
+        false,
+        None,
+    )?;
+    eprintln!("gap TIR radiance {light:.6}");
+    assert!((light - 0.96 / 2.25).abs() < 0.015);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn reflected_glass_contact_crosses_instance_coordinates_once() -> Result<()> {
+    let glass = (1 << 28) | 0xffffff;
+    let contact = glass | (1 << 25);
+    // 上下两个 64 格区块从同一相机位置独立取整平移，接缝两侧的局部 Y 分别为 0 和 64。
+    let eye = 64.95741_f64;
+    let y = (64. - eye) as f32;
+    let mut view = camera(60., false);
+    view[0][1] = y - 0.5;
+    let x = 3f32.sqrt() * 0.5;
+    let face = |height, up| plane(height, x, 0.35, up).map(|[a, b, c]| [a, b, c / 60.]);
+    // 正入射第一片玻璃，再以 60° 撞上水平接缝。多反射一次就会错过下方的灯条。
+    let entry = plane(y - 0.3, 0.4 * x, 0.1, false)
+        .map(|[a, b, c]| [a, b - (a - 0.4 * x) * 3f32.sqrt(), c]);
+    let lamp = plane(y - 0.2, 1.4 * x, 0.05, true);
+    let value = render_regions(
+        vec![
+            region(vec![entry, lamp], &[glass, 0xffffff], vec![0., 1.], 0.),
+            region(vec![face(0., false)], &[contact], vec![], y),
+            region(vec![face(64., true)], &[contact], vec![], -eye as f32),
+        ],
+        [255; 4],
+        view,
+        [0., -1., 0.],
+        None,
+        false,
+        None,
+    )?;
+    eprintln!("cross-instance gap TIR radiance {value:.6}");
+    assert!((value - 0.96 / 2.25).abs() < 0.015);
     Ok(())
 }

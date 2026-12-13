@@ -15,6 +15,8 @@ use std::{
 pub struct SequenceOptions {
     pub sample_group: u32,
     pub seed: u32,
+    /// PT 每条主路径的射线数上限（含相机）。缺省时离线累积用 64，RR 使用实时默认值。
+    pub max_path_rays: Option<u32>,
     pub roulette_start: u32,
     pub strafe_blocks: f32,
     pub yaw_degrees: f32,
@@ -25,6 +27,7 @@ impl Default for SequenceOptions {
         Self {
             sample_group: 256,
             seed: 0,
+            max_path_rays: None,
             roulette_start: 2,
             strafe_blocks: 0.,
             yaw_degrees: 0.,
@@ -320,7 +323,12 @@ impl OffscreenPt {
     }
 
     fn sequence(&mut self, options: SequenceOptions, length: Length) -> Result<RenderStats> {
-        if !(1..=64).contains(&options.roulette_start)
+        let limit =
+            options
+                .max_path_rays
+                .unwrap_or(if self.rr { self.base.max_path_rays } else { 64 });
+        if !(1..=256).contains(&limit)
+            || !(1..=256).contains(&options.roulette_start)
             || (options.sample_group != 0 && !options.sample_group.is_power_of_two())
             || !options.strafe_blocks.is_finite()
             || !options.yaw_degrees.is_finite()
@@ -334,6 +342,7 @@ impl OffscreenPt {
         // 旧序列用零表示逐帧独立。组长一在每帧更换 Sobol 扰乱种子。
         p.sample_group = options.sample_group.max(1);
         p.seed = options.seed;
+        p.max_path_rays = limit;
         p.roulette_start = options.roulette_start;
         p.camera = options.camera(self.base.camera, 0.);
         p.previous_camera = p.camera;
