@@ -33,7 +33,7 @@ class PtSettingsTest {
             specular_chain=off
             exposure_ev=-1.25
             saturation_adjustment=-35
-            mesh_budget=0
+            mesh_budget=1
             """);
         assertFalse(s.pathTracing.get());
         assertTrue(s.rayTracedVisibility.get());
@@ -43,9 +43,19 @@ class PtSettingsTest {
         assertEquals(-1.25f, s.exposureEv());
         assertEquals("-1.25", PtSettings.numberToken(s.exposureSteps.get(), 20));
         assertEquals(-35, s.saturationAdjustment.get());
-        assertEquals(0, s.meshBudget.get());
+        assertEquals(1, s.meshRequestLimit());
         assertEquals(8, s.sampling(true));
         assertEquals(0, s.sampling(false));
+    }
+
+    @Test
+    void ignoresPersistedPauseAndRejectsInvalidBudgets() throws IOException {
+        var s = load("mesh_budget=0\nmesh_paused=on\n");
+        assertFalse(s.meshPaused.get());
+        assertEquals(8, s.meshRequestLimit());
+        var dispatcher = PtCommands.create(s);
+        for (String args : List.of("mesh_budget 0", "mesh_budget 65", "mesh_paused 0"))
+            assertTrue(dispatcher.parse("pt " + args, null).getReader().canRead(), args);
     }
 
     @Test
@@ -74,6 +84,7 @@ class PtSettingsTest {
                      StandardCharsets.UTF_8)) {
                 translations = JsonParser.parseReader(input).getAsJsonObject();
             }
+            assertTrue(translations.has("primept.command.status"));
             int count = 0;
             for (var section : s.sections) {
                 assertTrue(translations.has("primept.section." + section.name()));
@@ -97,11 +108,12 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(20, count);
-            assertEquals(count + 2, root.getChildren().size());
+            assertEquals(21, count);
+            assertEquals(count + 3, root.getChildren().size());
         }
         for (var args : List.of("primary_split on", "specular_chain off", "dlss_rr auto",
-                                "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 64")) {
+                                "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 1",
+                                "mesh_budget 64", "mesh_paused on", "mesh_paused off", "status")) {
             var result = dispatcher.parse("pt " + args, null);
             assertFalse(result.getReader().canRead(), args);
             assertNotNull(result.getContext().getCommand(), args);

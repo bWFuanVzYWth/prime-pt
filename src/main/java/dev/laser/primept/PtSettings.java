@@ -63,7 +63,7 @@ public final class PtSettings {
     final Control<Boolean> pathTracing, offlineSnapshot, dlssRr, rayTracedVisibility;
     final Control<DlssMode> dlssMode;
     final Control<Boolean> misBalance, rouletteLinear, fresnelLinear, primarySplit, specularChain;
-    final Control<Boolean> omm, ser, viewFog, bloom;
+    final Control<Boolean> omm, ser, meshPaused, viewFog, bloom;
     final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
         saturationAdjustment;
     final List<Section> sections;
@@ -71,9 +71,9 @@ public final class PtSettings {
     boolean rrUnavailable;
 
     private static final int STEPS_PER_EV = 20;
-    private static final String SNAPSHOT_MODE = "mode";
+    private static final String SNAPSHOT_MODE = "mode", MESH_PAUSED = "mesh_paused";
 
-    /** 加载 Prime PT 偏好。快照模式和设备拒绝 RR 的状态不跨世界保存。 */
+    /** 加载 Prime PT 偏好。快照模式、建网暂停和设备拒绝 RR 的状态不跨世界保存。 */
     public PtSettings() {
         this(FabricLoader.getInstance().getConfigDir().resolve("prime-pt.properties"));
     }
@@ -83,7 +83,6 @@ public final class PtSettings {
         if (Files.isRegularFile(file)) {
             try (var input = Files.newBufferedReader(file)) {
                 saved.load(input);
-                saved.remove(SNAPSHOT_MODE);
             } catch (IOException | IllegalArgumentException error) {
                 saved.clear();
                 LOG.warn("Cannot read Prime PT settings", error);
@@ -106,7 +105,8 @@ public final class PtSettings {
 
         omm = binary("omm", true, "auto", "off", ClientSession::reset);
         ser = binary("ser", true, "auto", "off", ClientSession::reset);
-        meshBudget = number("mesh_budget", 0, 64, 8, 1, Object::toString);
+        meshPaused = toggle(MESH_PAUSED, false, null);
+        meshBudget = number("mesh_budget", 1, 64, 8, 1, Object::toString);
         latitude = number("latitude", -90, 90, 30, 1, v -> v + "°");
         solarLongitude = number("solar_longitude", 0, 359, 0, 1, v -> v + "°");
         viewFog = toggle("view_fog", true, null);
@@ -124,7 +124,8 @@ public final class PtSettings {
             new Section("sampling",
                         List.of(List.of(misBalance, rouletteLinear), List.of(fresnelLinear),
                                 List.of(primarySplit), List.of(specularChain))),
-            new Section("performance", List.of(List.of(omm, ser), List.of(meshBudget))),
+            new Section("performance",
+                        List.of(List.of(omm, ser), List.of(meshBudget), List.of(meshPaused))),
             new Section("lighting", List.of(List.of(latitude, solarLongitude), List.of(viewFog))),
             new Section("display",
                         List.of(List.of(exposureSteps), List.of(hueRecovery, saturationAdjustment),
@@ -171,6 +172,16 @@ public final class PtSettings {
             (specularChain.get() ? SPECULAR_CHAIN : 0);
     }
 
+    /** 仅 PT 快照排除交互提示。关闭 PT 后离线偏好不影响光追可见性。 */
+    public boolean offline() {
+        return pathTracing.get() && offlineSnapshot.get();
+    }
+
+    // 暂停只阻止新请求，已提交的任务仍由正常帧接收。
+    int meshRequestLimit() {
+        return meshPaused.get() ? 0 : meshBudget.get();
+    }
+
     float exposureEv() {
         return (float)exposureSteps.get() / STEPS_PER_EV;
     }
@@ -202,8 +213,10 @@ public final class PtSettings {
 
     private <T> Control<T> choice(String key, T fallback, List<T> values, Function<T, String> token,
                                   Codec<T> codec, Runnable changed) {
-        boolean persistent = !key.equals(SNAPSHOT_MODE);
-        String stored = persistent ? saved.getProperty(key) : null;
+        boolean persistent = !key.equals(SNAPSHOT_MODE) && !key.equals(MESH_PAUSED);
+        if (!persistent)
+            saved.remove(key);
+        String stored = saved.getProperty(key);
         T initial = fallback;
         if (stored != null) {
             var match = values.stream().filter(v -> token.apply(v).equals(stored)).findFirst();
@@ -240,6 +253,7 @@ public final class PtSettings {
                     throw new NumberFormatException();
                 initial = Math.round(value * scale);
             } catch (NumberFormatException error) {
+                saved.remove(key);
                 LOG.warn("Invalid {} value: {}", key, stored);
             }
         }

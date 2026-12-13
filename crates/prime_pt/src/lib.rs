@@ -300,6 +300,12 @@ impl App {
         Ok(status)
     }
 
+    /// 当前管线主射线的输入尺寸，跟随重建档位和离线管线切换。初始化前返回错误。
+    pub fn trace_extent(&mut self) -> Result<[u32; 2]> {
+        let extent = self.world.renderer.dispatch()?.trace_extent()?;
+        Ok([extent.width, extent.height])
+    }
+
     /// 同步导出最近提交的 PT 帧。调用期间宿主独占设备队列，失败不重置采样与曝光。
     pub fn save_exr(&mut self, path: &std::path::Path) -> Result<()> {
         self.world.renderer.save_exr(path)

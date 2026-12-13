@@ -35,3 +35,5 @@ accessible field net/minecraft/client/renderer/entity/EntityRenderDispatcher pla
 accessible field net/minecraft/client/renderer/entity/EntityRenderDispatcher mannequinRenderers Ljava/util/Map;
 accessible field net/minecraft/client/renderer/entity/AgeableMobRenderer adultModel Lnet/minecraft/client/model/EntityModel;
 accessible field net/minecraft/client/renderer/entity/AgeableMobRenderer babyModel Lnet/minecraft/client/model/EntityModel;
+accessible method net/minecraft/client/renderer/GameRenderer shouldRenderBlockOutline ()Z
+accessible field net/minecraft/client/renderer/entity/ExperienceOrbRenderer RENDER_TYPE Lnet/minecraft/client/renderer/rendertype/RenderType;

@@ -7,9 +7,11 @@ import java.util.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.player.PlayerModelType;
 import net.minecraft.world.phys.Vec3;
 
 /** 对应 26.3 LivingEntityRenderer.submit 的基础模型。模型代内每个部件和皮肤只传一次。 */
@@ -19,7 +21,7 @@ final class LivingModels {
     private final PoseStack poses = new PoseStack();
     private final net.minecraft.client.model.animal.sheep.SheepFurModel adultWool, babyWool;
     final int nextPart, nextSkin;
-    private final int adultWoolSkin, babyWoolSkin;
+    private final int adultWoolSkin, babyWoolSkin, wideSkin, slimSkin;
 
     LivingModels(TerrainPacket resources) throws java.io.IOException {
         resources.integer(0);
@@ -65,6 +67,10 @@ final class LivingModels {
             }
         }
         nextSkin = skinSlots.size();
+        wideSkin = skins.getOrDefault(
+            Identifier.withDefaultNamespace("textures/entity/player/wide/steve.png"), -1);
+        slimSkin = skins.getOrDefault(
+            Identifier.withDefaultNamespace("textures/entity/player/slim/alex.png"), wideSkin);
         adultWoolSkin = skins.getOrDefault(
             Identifier.withDefaultNamespace("textures/entity/sheep/sheep_wool.png"), -1);
         babyWoolSkin = skins.getOrDefault(
@@ -114,7 +120,11 @@ final class LivingModels {
                  DynamicCapture frame, ItemModels items) {
         if (state.isInvisible)
             return;
-        int texture = skins.getOrDefault(renderer.getTextureLocation(state), -1);
+        // 下载的皮肤不在资源包目录内。保留原版模型宽度、姿态与物品，避免整个人物消失。
+        int fallback = state instanceof AvatarRenderState avatar
+                           ? (avatar.skin.model() == PlayerModelType.SLIM ? slimSkin : wideSkin)
+                           : -1;
+        int texture = skins.getOrDefault(renderer.getTextureLocation(state), fallback);
         if (texture < 0)
             return;
         var offset = renderer.getRenderOffset(state);

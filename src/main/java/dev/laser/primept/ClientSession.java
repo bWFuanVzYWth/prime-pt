@@ -41,16 +41,12 @@ public final class ClientSession {
              context == net.minecraft.world.item.ItemDisplayContext.FIRST_PERSON_RIGHT_HAND) &&
             dynamic.capturedFirstPerson(quads);
     }
-    /** 采集本帧可见的移动方块和面向相机的粒子。 */
-    public static synchronized void extract(
-        net.minecraft.client.Camera camera, float ticks,
-        net.minecraft.client.renderer.state.level.ParticlesRenderState particles,
-        net.minecraft.client.renderer.state.level.CameraRenderState cameraState,
-        net.minecraft.client.renderer.state.level.PlayerRenderState playerState) {
+    /** 在宿主提取阶段借用已重置的场景，提交本帧动态物体和交互提示。 */
+    public static synchronized void extract(net.minecraft.client.Camera camera, float ticks,
+                                            LevelRenderState state) {
         if (dynamic != null && !snapshotActive) {
             try {
-                dynamic.extract(camera, ticks, particles, cameraState, playerState,
-                                liveMode != Mode.OFFLINE);
+                dynamic.extract(camera, ticks, state, liveMode != Mode.OFFLINE);
             } catch (Throwable error) {
                 fail(error);
             }
@@ -115,9 +111,10 @@ public final class ClientSession {
             LOG.info("Prepared {} scene (opacity micromaps {}, shader execution reordering {})",
                      liveMode, gpu.omm ? "on" : "off", gpu.ser ? "on" : "off");
             if (liveMode == Mode.REALTIME_PT || liveMode == Mode.REALTIME_RR)
-                LOG.info("primary_split={} specular_chain={} mesh_budget={}",
+                LOG.info("primary_split={} specular_chain={} mesh_budget={} mesh_paused={}",
                          settings.primarySplit.get() ? "on" : "off",
-                         settings.specularChain.get() ? "on" : "off", settings.meshBudget.get());
+                         settings.specularChain.get() ? "on" : "off", settings.meshBudget.get(),
+                         settings.meshPaused.get() ? "on" : "off");
             return true;
         } catch (Throwable error) {
             fail(error);
@@ -138,6 +135,42 @@ public final class ClientSession {
     // 复用渲染会话原有的串行入口，F2 读回期间不能换代、卸载 DLL 或向 App 转发区块事件。
     private static synchronized<T> T withSession(Function<LiveNative, T> action) {
         return action.apply(gpu);
+    }
+
+    // 按需读取实际会话；偏好与当前启用的管线可能不同。
+    static String status(PtSettings settings) {
+        return withSession(session -> {
+            var mc = Minecraft.getInstance();
+            var backend =
+                ((dev.laser.primept.mixin.DeviceAccess)RenderSystem.getDevice()).primept$backend();
+            var target = mc.gameRenderer.mainRenderTarget();
+            String display = backend.getClass().getSimpleName() + " output=" + target.width + "x" +
+                             target.height;
+            String mesh = " mesh_budget=" + settings.meshBudget.get() +
+                          " mesh_paused=" + settings.meshPaused.get();
+            if (session == null) {
+                String reason = failed                               ? "session_failed"
+                                : selectedMode(settings) == Mode.OFF ? "disabled"
+                                : !(backend instanceof
+                                    com.mojang.renderpearl.backend.vulkan.VulkanDevice device)
+                                    ? "requires_vulkan"
+                                : !HostTracing.enabled(device) ? "rt_unavailable"
+                                                               : "pending";
+                return display + " VANILLA reason=" + reason + mesh;
+            }
+            String rr = liveMode == Mode.REALTIME_RR ? settings.dlssMode.get().token()
+                        : liveMode == Mode.REALTIME_PT && settings.rrUnavailable ? "unavailable"
+                                                                                 : "off";
+            String samples =
+                session.physical
+                    ? " spp=" + (liveMode != Mode.OFFLINE &&
+                                         (session.sampling & PtSettings.PRIMARY_SPLIT) != 0
+                                     ? 2
+                                     : 1)
+                    : "";
+            return display + " " + liveMode + " trace=" + session.traceSize() + " dlss_rr=" + rr +
+                samples + " omm=" + session.omm + " ser=" + session.ser + mesh;
+        });
     }
 
     private static boolean compatible(LiveNative session, Mode mode, PtSettings settings) {
@@ -226,7 +259,8 @@ public final class ClientSession {
         reset();
         var settings = PtSettings.of(Minecraft.getInstance().options);
         settings.rrUnavailable = false;
-        settings.offlineSnapshot.widget().set(false);
+        settings.meshPaused.reset();
+        settings.offlineSnapshot.reset();
     }
 
     public static boolean hideSnapshotHands() {
@@ -310,7 +344,7 @@ public final class ClientSession {
             var player = mc.player.blockPosition();
             var settings = PtSettings.of(mc.options);
             int terrainSettings =
-                snapshotActive ? 0 : batch.update(mc, gpu, player, settings.meshBudget.get());
+                snapshotActive ? 0 : batch.update(mc, gpu, player, settings.meshRequestLimit());
 
             var color = (VulkanGpuTexture)target.getColorTexture();
             var depth = (VulkanGpuTexture)target.getDepthTexture();

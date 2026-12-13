@@ -33,6 +33,10 @@ public final class PtCommands {
     static CommandDispatcher<ClientSuggestionProvider> create(PtSettings settings) {
         var root = literal("pt").executes(context -> help(settings));
         root.then(literal("help").executes(context -> help(settings)));
+        root.then(literal("status").executes(context -> {
+            message("primept.command.status", ClientSession.status(settings));
+            return 1;
+        }));
         root.then(literal("reset").executes(context -> {
             settings.resetAll();
             message("primept.command.reset");

@@ -150,6 +150,17 @@ pub unsafe extern "C" fn prime_models(app: *mut App, packet: *const u8, bytes: u
     status(unsafe { (*app).models(std::slice::from_raw_parts(packet, bytes as usize)) })
 }
 
+/// 按需查询光追输入分辨率。高 32 位宽、低 32 位高，未就绪时返回 0。
+/// # Safety
+/// 宿主在查询期间独占有效的 app。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_trace_extent(app: *mut App) -> u64 {
+    match unsafe { (*app).trace_extent() } {
+        Ok([w, h]) => (u64::from(w) << 32) | u64::from(h),
+        Err(_) => 0,
+    }
+}
+
 /// 保存当前帧的线性 RGB。路径为宿主准备的 UTF-8 文件名，调用返回后可释放。
 /// # Safety
 /// 渲染线程独占 app，path 在调用期间指向以零结尾的有效字节串。

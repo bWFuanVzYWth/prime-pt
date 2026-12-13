@@ -22,6 +22,16 @@ abstract class LevelExtractorMixin {
         throw new AssertionError();
     }
 
+    @Shadow
+    private void extractBlockOutline(Camera camera, LevelRenderState state) {
+        throw new AssertionError();
+    }
+
+    @Shadow
+    private void extractBlockDestroyAnimation(Camera camera, LevelRenderState state) {
+        throw new AssertionError();
+    }
+
     @Inject(method = "extract", at = @At("HEAD"), cancellable = true)
     private void primept$extract(DeltaTracker delta, Camera camera, float ticks, CallbackInfo ci) {
         var raster = (WorldRaster)levelRenderer;
@@ -32,10 +42,15 @@ abstract class LevelExtractorMixin {
             levelRenderState.gameTime = level.getGameTime();
             levelRenderState.worldPartialTicks = ticks;
             extractPlayerState(camera, delta, ticks, levelRenderState.playerRenderState);
-            if (mode == WorldRaster.Mode.PRIME)
-                ClientSession.extract(camera, ticks, levelRenderState.particlesRenderState,
-                                      levelRenderState.cameraRenderState,
-                                      levelRenderState.playerRenderState);
+            if (mode == WorldRaster.Mode.PRIME) {
+                var mc = Minecraft.getInstance();
+                if (!PtSettings.of(mc.options).offline()) {
+                    if (mc.gameRenderer.shouldRenderBlockOutline())
+                        extractBlockOutline(camera, levelRenderState);
+                    extractBlockDestroyAnimation(camera, levelRenderState);
+                }
+                ClientSession.extract(camera, ticks, levelRenderState);
+            }
             level.getChunkSource().flipUpdateTrackingSets();
             ci.cancel();
         }

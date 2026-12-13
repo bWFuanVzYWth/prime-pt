@@ -6,6 +6,8 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -13,16 +15,19 @@ import java.util.WeakHashMap;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.StagedVertexBuffer;
+import net.minecraft.client.renderer.entity.ExperienceOrbRenderer;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderType;
-import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
 
-/** 将原版提交的展示物、文字和光柱网格交给光追场景。 */
+/** 将原版的动态实体、展示物和方块交互提示交给光追场景。 */
 public final class WorldFeatures {
     public interface Renderer {
-        void primept$collectFeatures(Camera camera, CameraRenderState state, float ticks);
+        /** 消费本帧实体状态并补齐方块实体，提交的网格在本次调用内复制。 */
+        void primept$collectFeatures(Camera camera, LevelRenderState state, float ticks);
     }
 
     public interface TextureSource {
@@ -39,9 +44,10 @@ public final class WorldFeatures {
         void primept$drain();
     }
 
-    private static final int CUTOUT = 1, BLEND = 2, EMISSIVE = 4, NO_SHADOW = 8, BEAM = 16;
+    private static final int CUTOUT = 1, BLEND = 2, EMISSIVE = 4, NO_SHADOW = 8, BEAM = 16,
+                             REPEAT = 32;
     private static WorldFeatures active;
-    private record Material(int texture, int flags, int topology) {}
+    private record Material(int texture, int flags, int topology, boolean cracks) {}
     private record Pixels(long revision, int width, int height, int[] rgba) {}
     private final IdentityHashMap<StagedVertexBuffer.Draw, Material> draws =
         new IdentityHashMap<>();
@@ -52,6 +58,7 @@ public final class WorldFeatures {
     private final List<GpuTexture> textures = new ArrayList<>();
     private final TerrainPacket meshes = new TerrainPacket();
     private int count;
+    private double pixelScale;
     private boolean luminousText;
     private boolean reported;
 
@@ -77,13 +84,17 @@ public final class WorldFeatures {
             active.luminousText = luminous;
     }
 
-    void capture(Minecraft mc, Camera camera, CameraRenderState state, float ticks,
+    void capture(Minecraft mc, Camera camera, LevelRenderState state, float ticks,
                  TerrainPacket out) {
         draws.clear();
         slots.clear();
         textures.clear();
         meshes.clear();
         count = 0;
+        // 视线垂直方向上每像素对应的半宽，按端点距离缩放。
+        int height = mc.gameRenderer.mainRenderTarget().height;
+        pixelScale =
+            1.0 / Math.max(1.0, height * Math.abs(state.cameraRenderState.projectionMatrix.m11()));
         active = this;
         try {
             ((Renderer)mc.levelRenderer).primept$collectFeatures(camera, state, ticks);
@@ -91,6 +102,8 @@ public final class WorldFeatures {
             active = null;
             luminousText = false;
         }
+        if (state.blockOutlineRenderState != null)
+            outline(state);
         if (count == 0)
             return;
         out.integer(textures.size());
@@ -108,6 +121,78 @@ public final class WorldFeatures {
                       textures.size());
             reported = true;
         }
+    }
+
+    // 选框与世界共用深度测试。沿视线稍微前移，以免被目标自身遮住。
+    private void outline(LevelRenderState state) {
+        var outline = state.blockOutlineRenderState;
+        var camera = state.cameraRenderState;
+        var origin = Vec3.atLowerCornerOf(outline.pos()).subtract(camera.pos);
+        outline.shape().forAllEdges((x0, y0, z0, x1, y1, z1) -> {
+            var start = origin.add(x0, y0, z0);
+            var end = origin.add(x1, y1, z1);
+            ribbon(start, end, outline.highContrast() ? 6 : 2.5, 0xff000000, NO_SHADOW, 0.998);
+            if (outline.highContrast())
+                ribbon(start, end, 2.5, 0xffe1ff57, NO_SHADOW | EMISSIVE, 0.997);
+        });
+    }
+
+    // 26.3 的 BufferBuilder 把 LINES 的两个端点写成 A,A,B,B。原版鱼线走这条路径。
+    private void lines(MeshData mesh) {
+        var state = mesh.drawState();
+        var format = state.format();
+        var width = format.getElement("LineWidth");
+        var color = format.getElement("Color");
+        if (width == null || color == null)
+            return;
+        var data = mesh.vertexBuffer().duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int stride = format.getVertexSize();
+        for (int i = 0; i + 3 < state.vertexCount(); i += 4) {
+            int at = data.position() + i * stride;
+            int pos = at + format.getElement("Position").offset();
+            ribbon(point(data, pos), point(data, pos + 2 * stride),
+                   data.getFloat(at + width.offset()), data.getInt(at + color.offset()), NO_SHADOW,
+                   1);
+        }
+    }
+
+    private static Vec3 point(ByteBuffer data, int offset) {
+        return new Vec3(data.getFloat(offset), data.getFloat(offset + 4),
+                        data.getFloat(offset + 8));
+    }
+
+    private void ribbon(Vec3 start, Vec3 end, double pixels, int color, int flags, double bias) {
+        var cross = start.cross(end);
+        if (cross.lengthSqr() < 1e-12 || pixels <= 0)
+            return;
+        var width = cross.normalize().scale(pixelScale * pixels);
+        var a = width.scale(start.length());
+        var b = width.scale(end.length());
+        header(-1, flags, 4, 4, 16, 0, 12, -1);
+        corner(start.add(a), color, bias);
+        corner(end.add(b), color, bias);
+        corner(end.subtract(b), color, bias);
+        corner(start.subtract(a), color, bias);
+    }
+
+    private void corner(Vec3 p, int color, double bias) {
+        meshes.scalar((float)(p.x * bias));
+        meshes.scalar((float)(p.y * bias));
+        meshes.scalar((float)(p.z * bias));
+        meshes.integer(color);
+    }
+
+    private void header(int texture, int flags, int topology, int vertices, int stride,
+                        int position, int color, int uv) {
+        meshes.integer(texture);
+        meshes.integer(flags);
+        meshes.integer(topology);
+        meshes.integer(vertices);
+        meshes.integer(stride);
+        meshes.integer(position);
+        meshes.integer(color);
+        meshes.integer(uv);
+        count++;
     }
 
     private Pixels pixels(GpuTexture texture) {
@@ -149,7 +234,7 @@ public final class WorldFeatures {
                     if (!fence.awaitCompletion(Long.MAX_VALUE))
                         throw new IllegalStateException("Cannot read feature texture");
                     try (var mapped = staging.map(true, false)) {
-                        var data = mapped.data().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                        var data = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                         for (int i = 0; i < length; ++i)
                             colors[i] = stride == 1 ? 0x00ffffff | ((data.get() & 255) << 24)
                                                     : data.getInt();
@@ -189,9 +274,10 @@ public final class WorldFeatures {
             return;
         String pipeline = type.pipeline().getLocation().getPath();
         if (pipeline.contains("glint") || pipeline.contains("shadow") ||
-            pipeline.contains("outline") || pipeline.contains("crumbling"))
+            pipeline.contains("outline"))
             return;
         int topology = switch (type.primitiveTopology().name()) {
+            case "LINES" -> 2;
             case "QUADS" -> 4;
             case "TRIANGLES" -> 3;
             case "TRIANGLE_STRIP" -> 5;
@@ -210,6 +296,13 @@ public final class WorldFeatures {
             flags = BLEND | EMISSIVE | NO_SHADOW | BEAM;
         if (pipeline.contains("emissive") || pipeline.contains("eyes"))
             flags |= EMISSIVE;
+        // 经验球朝向相机，保持自身可见，避免把这张面片当作可投影的区域光。
+        if (type == ExperienceOrbRenderer.RENDER_TYPE)
+            flags |= EMISSIVE | NO_SHADOW;
+        boolean cracks = pipeline.contains("crumbling");
+        if (cracks)
+            // 原版按面投影到 [-1, 0] 或 [0, 1]，插值后再重复取样。
+            flags = CUTOUT | NO_SHADOW | REPEAT;
         int texture = -1;
         for (var binding : prepared.textures()) {
             if (binding.name().equals("Sampler0")) {
@@ -218,7 +311,7 @@ public final class WorldFeatures {
             }
         }
         if (texture != Integer.MIN_VALUE)
-            active.draws.put(draw, new Material(texture, flags, topology));
+            active.draws.put(draw, new Material(texture, flags, topology, cracks));
     }
 
     public static void mesh(StagedVertexBuffer.Draw draw, MeshData data) {
@@ -234,21 +327,29 @@ public final class WorldFeatures {
         var uv = format.getElement("UV0");
         if (position == null)
             return;
+        if (material.topology == 2) {
+            active.lines(data);
+            return;
+        }
         int flags = material.flags;
         if (active.luminousText && (flags & NO_SHADOW) != 0)
             flags |= EMISSIVE;
-        var out = active.meshes;
-        out.integer(material.texture);
-        out.integer(flags);
-        out.integer(material.topology);
-        out.integer(state.vertexCount());
-        out.integer(format.getVertexSize());
-        out.integer(position.offset());
-        out.integer(color == null ? -1 : color.offset());
-        out.integer(uv == null ? -1 : uv.offset());
+        active.header(material.texture, flags, material.topology, state.vertexCount(),
+                      format.getVertexSize(), position.offset(),
+                      color == null ? -1 : color.offset(), uv == null ? -1 : uv.offset());
         var vertices = data.vertexBuffer().duplicate();
         vertices.limit(vertices.position() + state.vertexCount() * format.getVertexSize());
-        out.append(vertices);
-        active.count++;
+        int start = active.meshes.size();
+        active.meshes.append(vertices);
+        if (material.cracks) {
+            // 原版用栅格深度偏移，光追只移动自己的副本，保持裂纹 UV 与原模型投影一致。
+            var copy = active.meshes.bytes().order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = start; i < copy.limit(); i += format.getVertexSize()) {
+                for (int axis = 0; axis < 12; axis += 4) {
+                    int at = i + position.offset() + axis;
+                    copy.putFloat(at, copy.getFloat(at) * 0.9995f);
+                }
+            }
+        }
     }
 }

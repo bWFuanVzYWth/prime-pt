@@ -32,8 +32,10 @@
   "primept.settings.omm.tooltip": "Use Opacity Micromaps (OMM) when supported to speed up visibility tests for cutout textures such as leaves. When off, shaders test opacity.",
   "primept.settings.ser": "Shader Reordering",
   "primept.settings.ser.tooltip": "Use Shader Execution Reordering (SER) when supported to group similar shading work.",
+  "primept.settings.mesh_paused": "Pause Mesh Requests",
+  "primept.settings.mesh_paused.tooltip": "For diagnostics. Pending work finishes, but new terrain may be missing. Resumes on world change.",
   "primept.settings.mesh_budget": "Mesh Requests per Frame",
-  "primept.settings.mesh_budget.tooltip": "Limit new mesh requests per frame. Each request covers one virtual section of 4 × 4 × 4 Minecraft sections. Zero pauses new requests and lets pending work finish.",
+  "primept.settings.mesh_budget.tooltip": "Limit new mesh requests per frame. Each request covers one virtual section of 4 × 4 × 4 Minecraft sections.",
   "primept.settings.latitude": "Observer Latitude",
   "primept.settings.latitude.tooltip": "Set the latitude used for the sun path. Positive values are north of the equator and negative values are south.",
   "primept.settings.solar_longitude": "Solar Longitude",
@@ -62,12 +64,13 @@
   "primept.value.performance": "Performance",
   "primept.value.ultra_performance": "Ultra Performance",
 
-  "primept.command.help": "Prime PT commands. Type /pt followed by a setting. Press Tab for values or omit the value to show the current setting. Use /pt reset to restore defaults.",
+  "primept.command.help": "Prime PT commands. Type /pt followed by a setting. Press Tab for values or omit the value to show the current setting. Use /pt status to inspect the active renderer. Use /pt reset to restore defaults.",
   "primept.command.help.rendering": "Rendering › %s",
   "primept.command.help.sampling": "Sampling › %s",
   "primept.command.help.performance": "Performance › %s",
   "primept.command.help.lighting": "Lighting › %s",
   "primept.command.help.display": "Display › %s",
+  "primept.command.status": "Renderer › %s",
   "primept.command.value": "Current setting › %s",
   "primept.command.invalid": "Invalid PT command. Use /pt for help. %s"
 }

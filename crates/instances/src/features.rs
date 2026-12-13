@@ -7,6 +7,8 @@ const FEATURE_HEADER: u32 = 1 << 30;
 const EMISSIVE: u32 = 4;
 const NO_SHADOW: u32 = 8;
 const BEAM: u32 = 16;
+const REPEAT: u32 = 32;
+const FEATURE_FLAGS: u32 = 3 | EMISSIVE | NO_SHADOW | BEAM | REPEAT;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -182,7 +184,7 @@ pub(super) fn build(renderer: &mut LiveRenderer, mut bytes: &[u8]) -> Result<Opt
     attributes.extend(
         meshes
             .iter()
-            .map(|m| ((m.flags & 1) << 24) | ((m.flags & 2) << 27) | (m.flags & 31)),
+            .map(|m| ((m.flags & 1) << 24) | ((m.flags & 2) << 27) | (m.flags & FEATURE_FLAGS)),
     );
     for mesh in &meshes {
         attributes.extend(mesh.corners.iter().flat_map(|v| v.uv));

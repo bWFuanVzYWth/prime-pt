@@ -32,8 +32,10 @@
   "primept.settings.omm.tooltip": "设备支持时，用不透明度微贴图（OMM）加速树叶等镂空纹理的可见性判断。关闭后由着色器判断透明度。",
   "primept.settings.ser": "着色器执行重排",
   "primept.settings.ser.tooltip": "设备支持时，使用着色器执行重排（SER）将相似的着色任务分组执行。",
+  "primept.settings.mesh_paused": "暂停新建网请求",
+  "primept.settings.mesh_paused.tooltip": "仅用于诊断。已提交的任务会完成，暂停期间新地形可能不可见。切换世界后自动恢复。",
   "primept.settings.mesh_budget": "每帧建网请求上限",
-  "primept.settings.mesh_budget.tooltip": "每帧最多请求构建多少个虚拟区段的网格。每个虚拟区段覆盖 4 × 4 × 4 个原版区段。设为 0 暂停新请求，已提交的任务仍会完成。",
+  "primept.settings.mesh_budget.tooltip": "每帧最多请求构建多少个虚拟区段的网格。每个虚拟区段覆盖 4 × 4 × 4 个原版区段。",
   "primept.settings.latitude": "观测纬度",
   "primept.settings.latitude.tooltip": "设置太阳轨迹所用的观测纬度。正值为北纬，负值为南纬。",
   "primept.settings.solar_longitude": "太阳黄经",
@@ -62,12 +64,13 @@
   "primept.value.performance": "性能",
   "primept.value.ultra_performance": "超级性能",
 
-  "primept.command.help": "Prime PT 命令。输入 /pt 后接设置名，按 Tab 补全。省略参数值可查询当前设置。/pt reset 恢复默认设置。",
+  "primept.command.help": "Prime PT 命令。输入 /pt 后接设置名，按 Tab 补全。省略参数值可查询当前设置。/pt status 查看实际渲染状态。/pt reset 恢复默认设置。",
   "primept.command.help.rendering": "渲染 › %s",
   "primept.command.help.sampling": "采样 › %s",
   "primept.command.help.performance": "性能 › %s",
   "primept.command.help.lighting": "光照 › %s",
   "primept.command.help.display": "显示 › %s",
+  "primept.command.status": "渲染状态 › %s",
   "primept.command.value": "当前设置 › %s",
   "primept.command.invalid": "PT 命令无效。输入 /pt 查看帮助。%s"
 }

@@ -20,7 +20,7 @@ final class LiveNative implements AutoCloseable {
     final ByteBuffer origin;
 
     private final MethodHandle models, scene, frame, reset, terrainEvent, plan, opacity, presets;
-    private final MethodHandle saveExr;
+    private final MethodHandle saveExr, traceExtent;
     final boolean physical;
     final boolean rr;
     final boolean omm;
@@ -77,6 +77,8 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT,
                                       JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                                       JAVA_INT));
+            traceExtent = linker.downcallHandle(library.findOrThrow("prime_trace_extent"),
+                                                FunctionDescriptor.of(JAVA_LONG, ADDRESS));
             saveExr = linker.downcallHandle(library.findOrThrow("prime_save_exr"),
                                             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
@@ -162,6 +164,15 @@ final class LiveNative implements AutoCloseable {
         if (status < 0 && !(rr && status == RR_UNAVAILABLE))
             throw new IllegalStateException("Prime frame dispatch failed: " + status);
         return status;
+    }
+
+    String traceSize() {
+        try {
+            long size = (long)traceExtent.invokeExact(app);
+            return size == 0 ? "pending" : (size >>> 32) + "x" + (size & 0xffffffffL);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Cannot query trace extent", error);
+        }
     }
 
     void saveExr(Path path) throws Throwable {

@@ -8,16 +8,14 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer.CrumblingOverlay;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
-import net.minecraft.world.entity.decoration.ItemFrame;
-import net.minecraft.world.entity.decoration.painting.Painting;
-import net.minecraft.world.level.block.entity.BeaconBlockEntity;
-import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.*;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 
 @Mixin(LevelRenderer.class)
 abstract class WorldFeatureRendererMixin implements WorldFeatures.Renderer {
@@ -33,21 +31,19 @@ abstract class WorldFeatureRendererMixin implements WorldFeatures.Renderer {
         throw new AssertionError();
     }
 
+    @Shadow
+    private void submitBlockDestroyAnimation(PoseStack stack, SubmitNodeCollector collector,
+                                             LevelRenderState state) {
+        throw new AssertionError();
+    }
+
     @Override
-    public void primept$collectFeatures(Camera camera, CameraRenderState state, float ticks) {
+    public void primept$collectFeatures(Camera camera, LevelRenderState features, float ticks) {
         var mc = Minecraft.getInstance();
         var renderer = (LevelRenderer)(Object)this;
         var level = mc.level;
         var eye = camera.position();
-        var features = new LevelRenderState();
-        features.cameraRenderState = state;
-        var entities = renderer.entityRenderDispatcher();
-        entities.prepare(camera, mc.crosshairPickEntity);
-        for (var entity : level.entitiesForRendering()) {
-            if ((entity instanceof Painting || entity instanceof ItemFrame) &&
-                entity.shouldRender(eye.x, eye.y, eye.z))
-                features.entityRenderStates.add(entities.extractEntity(entity, ticks));
-        }
+        var pose = new PoseStack();
         var blocks = renderer.blockEntityRenderDispatcher();
         blocks.prepare(eye);
         var globals = level.getGloballyRenderedBlockEntities();
@@ -59,10 +55,10 @@ abstract class WorldFeatureRendererMixin implements WorldFeatures.Renderer {
                 if (chunk == null)
                     continue;
                 for (var block : chunk.getBlockEntities().values()) {
-                    if (block.isRemoved() || globals.contains(block) ||
-                        !(block instanceof SignBlockEntity || block instanceof BeaconBlockEntity))
+                    if (block.isRemoved() || !primept$hasModel(block) || globals.contains(block))
                         continue;
-                    var captured = blocks.tryExtractRenderState(block, ticks, null, false);
+                    var overlay = primept$cracks(block, features);
+                    var captured = blocks.tryExtractRenderState(block, ticks, overlay, false);
                     if (captured != null)
                         features.blockEntityRenderStates.add(captured);
                 }
@@ -75,12 +71,36 @@ abstract class WorldFeatureRendererMixin implements WorldFeatures.Renderer {
                     features.blockEntityRenderStates.add(captured);
             }
         }
-        if (features.entityRenderStates.isEmpty() && features.blockEntityRenderStates.isEmpty())
+        if (features.entityRenderStates.isEmpty() && features.blockEntityRenderStates.isEmpty() &&
+            features.blockBreakingRenderStates.isEmpty())
             return;
         var nodes = new SubmitNodeStorage();
-        var pose = new PoseStack();
         submitEntities(pose, features, nodes);
         submitBlockEntities(pose, features, nodes);
+        submitBlockDestroyAnimation(pose, nodes, features);
         featureRenderDispatcher.prepareFrame(nodes).close();
+    }
+
+    @Unique
+    private static boolean primept$hasModel(BlockEntity block) {
+        return block instanceof SignBlockEntity || block instanceof BeaconBlockEntity ||
+            block instanceof ChestBlockEntity || block instanceof EnderChestBlockEntity ||
+            block instanceof ShulkerBoxBlockEntity || block instanceof SkullBlockEntity ||
+            block instanceof BannerBlockEntity || block instanceof DecoratedPotBlockEntity ||
+            block instanceof CopperGolemStatueBlockEntity || block instanceof ConduitBlockEntity;
+    }
+
+    @Unique
+    private static CrumblingOverlay primept$cracks(BlockEntity block, LevelRenderState features) {
+        var pos = block.getBlockPos();
+        for (var breaking : features.blockBreakingRenderStates) {
+            if (pos.equals(breaking.blockPos())) {
+                var eye = features.cameraRenderState.pos;
+                var pose = new PoseStack();
+                pose.translate(pos.getX() - eye.x, pos.getY() - eye.y, pos.getZ() - eye.z);
+                return new CrumblingOverlay(breaking.progress(), pose.last());
+            }
+        }
+        return null;
     }
 }

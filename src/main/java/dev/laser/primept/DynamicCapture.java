@@ -4,10 +4,26 @@ import java.nio.*;
 import net.minecraft.client.*;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.renderer.state.level.ParticlesRenderState;
+import net.minecraft.client.renderer.entity.ItemEntityRenderer;
+import net.minecraft.client.renderer.entity.ItemFrameRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.ItemEntityRenderState;
+import net.minecraft.client.renderer.entity.state.ItemFrameRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.decoration.painting.Painting;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 import net.minecraft.world.level.block.Block;
 
 /** 每次提取覆盖上一帧。原版只在 extract 同步调用栈内向此缓冲写粒子。 */
@@ -68,10 +84,8 @@ public final class DynamicCapture {
     boolean capturedFirstPerson(net.minecraft.client.resources.model.geometry.ItemQuads quads) {
         return items.capturedFirstPerson(quads);
     }
-    void extract(Camera camera, float ticks, ParticlesRenderState particles,
-                 net.minecraft.client.renderer.state.level.CameraRenderState cameraState,
-                 net.minecraft.client.renderer.state.level.PlayerRenderState playerState,
-                 boolean viewHands) {
+    void extract(Camera camera, float ticks, LevelRenderState level, boolean viewHands) {
+        var cameraState = level.cameraRenderState;
         blocks.clear();
         particlesStream.clear();
         bones.clear();
@@ -83,10 +97,11 @@ public final class DynamicCapture {
         packet.coordinate(eye.x);
         packet.coordinate(eye.y);
         packet.coordinate(eye.z);
+        var dispatcher = mc.getEntityRenderDispatcher();
+        dispatcher.prepare(camera, mc.crosshairPickEntity);
         for (var entity : mc.level.entitiesForRendering()) {
             if (entity == camera.entity() && !camera.isDetached())
                 continue;
-            var dispatcher = mc.getEntityRenderDispatcher();
             var entityRenderer = dispatcher.getRenderer(entity);
             lightPos.set(entity.blockPosition());
             boneLight = entityRenderer.getBlockLightLevel(entity, lightPos);
@@ -94,33 +109,43 @@ public final class DynamicCapture {
                                  ? falling.getBlockState().getLightEmission()
                                  : boneLight;
             if (blockLight > 0 || entity instanceof FallingBlockEntity ||
-                entity instanceof net.minecraft.world.entity.item.ItemEntity ||
-                entity instanceof net.minecraft.world.entity.decoration.ItemFrame ||
-                (entity instanceof net.minecraft.world.entity.LivingEntity equipped &&
+                entity instanceof Painting || entity instanceof ItemEntity ||
+                entity instanceof ItemFrame ||
+                (entity instanceof LivingEntity equipped &&
                  (!equipped.getMainHandItem().isEmpty() || !equipped.getOffhandItem().isEmpty()))) {
                 if (!entity.shouldRender(eye.x, eye.y, eye.z))
                     continue;
             } else if (!dispatcher.shouldRender(entity, frustum, eye.x, eye.y, eye.z, ticks)) {
                 continue;
             }
-            if(entityRenderer instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?,?,?> renderer){
-                var state = (net.minecraft.client.renderer.entity.state.LivingEntityRenderState)
-                                dispatcher.extractEntity(entity, ticks);
+            if(entityRenderer instanceof LivingEntityRenderer<?,?,?> renderer){
+                var state = (LivingEntityRenderState)dispatcher.extractEntity(entity, ticks);
                 living.capture(renderer, state, eye, this, items);
+                continue;
             }
-            if (entity instanceof net.minecraft.world.entity.item.ItemEntity drop &&
-                (Object)entityRenderer instanceof
-                    net.minecraft.client.renderer.entity.ItemEntityRenderer renderer) {
-                var state = (net.minecraft.client.renderer.entity.state.ItemEntityRenderState)
-                                dispatcher.extractEntity(entity, ticks);
+            if (entity instanceof ItemEntity drop && (Object)entityRenderer instanceof
+                                                         ItemEntityRenderer renderer) {
+                var state = (ItemEntityRenderState)dispatcher.extractEntity(entity, ticks);
+                // 特殊模型（例如盾牌）没有物品面片模板。只在本次没有提交实例时走原版模型。
+                int before = bones.size();
                 items.dropped(renderer, state, drop.getItem(), eye, cameraState, this);
+                if (bones.size() == before)
+                    level.entityRenderStates.add(state);
+                continue;
             }
-            if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame display &&
-                (Object)entityRenderer instanceof
-                    net.minecraft.client.renderer.entity.ItemFrameRenderer<?> renderer) {
-                var state = (net.minecraft.client.renderer.entity.state.ItemFrameRenderState)
-                                dispatcher.extractEntity(entity, ticks);
+            if (entity instanceof ItemFrame display && (Object)entityRenderer instanceof
+                                                           ItemFrameRenderer<?> renderer) {
+                var state = (ItemFrameRenderState)dispatcher.extractEntity(entity, ticks);
                 items.framed(renderer, state, display.getItem(), eye, cameraState, this, features);
+                level.entityRenderStates.add(state);
+                continue;
+            }
+            if (entity instanceof Painting || entity instanceof AbstractBoat ||
+                entity instanceof AbstractMinecart || entity instanceof ExperienceOrb ||
+                entity instanceof PrimedTnt || entity instanceof Projectile ||
+                entity instanceof Display) {
+                level.entityRenderStates.add(dispatcher.extractEntity(entity, ticks));
+                continue;
             }
             if (!(entity instanceof FallingBlockEntity block))
                 continue;
@@ -135,10 +160,11 @@ public final class DynamicCapture {
             blocks.scalar((float)(pos.z - eye.z - 0.5));
         }
         if (viewHands)
-            items.hands(playerState, cameraState, ticks, this);
+            items.hands(level.playerRenderState, cameraState, ticks, this);
         collecting.set(this);
         try {
-            mc.particleEngine.extract(particles, new Frustum(frustum).offset(-3), camera, ticks);
+            mc.particleEngine.extract(level.particlesRenderState, new Frustum(frustum).offset(-3),
+                                      camera, ticks);
         } finally {
             collecting.remove();
         }
@@ -148,7 +174,7 @@ public final class DynamicCapture {
         packet.append(blocks.bytes());
         packet.append(particlesStream.bytes());
         packet.append(bones.bytes());
-        features.capture(mc, camera, cameraState, ticks, packet);
+        features.capture(mc, camera, level, ticks, packet);
     }
     /** 仅在 Prime 的粒子提取范围内消费原版 billboard 提交。 */
     public static boolean billboard(SingleQuadParticle.Layer layer, float x, float y, float z,
