@@ -13,6 +13,7 @@ pub struct App {
     world: World,
     instances: instances::Instances,
     snapshot: Option<(CameraSnapshot, [u32; 2])>,
+    has_realtime_frame: bool,
 }
 
 impl App {
@@ -104,6 +105,7 @@ impl App {
             instances: Default::default(),
             world: World::new(renderer),
             snapshot: None,
+            has_realtime_frame: false,
         })
     }
 
@@ -176,6 +178,7 @@ impl App {
     /// 显式构建整代实例模板，撤回旧 TLAS 后一起替换目录和皮肤。
     pub fn models(&mut self, packet: &[u8]) -> Result<()> {
         self.snapshot = None;
+        self.has_realtime_frame = false;
         self.world.collect_for_models()?;
         self.instances
             .models(&mut self.world.renderer, &self.world.catalog, packet)
@@ -256,9 +259,15 @@ impl App {
         {
             self.world.timings.dynamic += dynamic.elapsed();
         }
-        self.world.dispatch_captures()?;
-        let camera =
-            camera.with_snapshot(camera.snapshot_requested() && self.world.snapshot_ready());
+        // 从实时切入时连空场景也按当前内容冻结。仅直接冷启离线时等首批可见覆盖，
+        // 否则还没完成首次建网就会永远停在加载画面。
+        let requested = camera.snapshot_requested();
+        let camera = camera
+            .with_snapshot(requested && (self.has_realtime_frame || self.world.has_coverage()));
+        // 首次从 RR 切入时还需要本代材质键。快照期间保留未派发的批次，恢复实时后再交给工作线程。
+        if !camera.snapshot_requested() {
+            self.world.dispatch_captures()?;
+        }
         let status = unsafe {
             self.world.renderer.draw(
                 &camera,
@@ -272,6 +281,7 @@ impl App {
             )?
         };
         if matches!(status, FrameStatus::Submitted) {
+            self.has_realtime_frame |= !requested;
             if camera.snapshot_requested() {
                 self.snapshot = Some((camera, atlas_ticks));
                 eprintln!(
@@ -288,6 +298,11 @@ impl App {
             }
         }
         Ok(status)
+    }
+
+    /// 同步导出最近提交的 PT 帧。调用期间宿主独占设备队列，失败不重置采样与曝光。
+    pub fn save_exr(&mut self, path: &std::path::Path) -> Result<()> {
+        self.world.renderer.save_exr(path)
     }
 
     /// 已提交快照的资源留在当前会话中，直至宿主切回实时或换代。

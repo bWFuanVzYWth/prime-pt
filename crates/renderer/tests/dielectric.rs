@@ -266,6 +266,28 @@ fn glass_interfaces_follow_fresnel_snell_and_beer_lambert() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
+fn underwater_camera_uses_measured_absorption() -> Result<()> {
+    // 纯白自发光面隔离水中传播，不经过水面。参考值由实测吸收表与 D65、CIE 1931 积分。
+    for (distance, expected) in [(1., 0.737), (5., 0.177), (10., -0.048)] {
+        let red = render(
+            vec![plane(distance, 0., 30., false)],
+            &[0xffffff],
+            vec![1.],
+            [255; 4],
+            camera(0., true),
+            false,
+            None,
+        )?;
+        assert!(
+            (red - expected).abs() < 0.006,
+            "water {distance} m: R={red}, expected {expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
 fn water_surface_totally_reflects_above_critical_angle() -> Result<()> {
     let trace = |angle| {
         render(

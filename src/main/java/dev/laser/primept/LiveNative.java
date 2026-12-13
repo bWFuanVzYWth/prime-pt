@@ -9,6 +9,7 @@ import java.nio.file.*;
 import net.fabricmc.loader.api.FabricLoader;
 
 final class LiveNative implements AutoCloseable {
+    static final int RR_UNAVAILABLE = -2;
     private static final String[] RR_LIBRARIES = {"sl.interposer.dll", "sl.common.dll",
                                                   "sl.dlss_d.dll", "nvngx_dlssd.dll"};
     private final Arena arena = Arena.ofShared();
@@ -18,7 +19,9 @@ final class LiveNative implements AutoCloseable {
     final ByteBuffer origin;
 
     private final MethodHandle models, scene, frame, reset, terrainEvent, plan, opacity, presets;
+    private final MethodHandle saveExr;
     final boolean physical;
+    final boolean rr;
     final boolean omm;
     final boolean ser;
     final int sampling;
@@ -26,6 +29,7 @@ final class LiveNative implements AutoCloseable {
     LiveNative(com.mojang.renderpearl.backend.vulkan.VulkanDevice device, boolean vanillaRt,
                boolean omm, boolean ser, boolean rr, int sampling) throws Throwable {
         this.omm = omm;
+        this.rr = rr;
         this.physical = !vanillaRt;
         this.ser = ser;
         this.sampling = sampling;
@@ -72,6 +76,8 @@ final class LiveNative implements AutoCloseable {
                                       JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT,
                                       JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                                       JAVA_INT));
+            saveExr = linker.downcallHandle(library.findOrThrow("prime_save_exr"),
+                                            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
             reset = linker.downcallHandle(library.findOrThrow("prime_reset"),
                                           FunctionDescriptor.ofVoid(ADDRESS));
             camera = buffer(232);
@@ -152,9 +158,17 @@ final class LiveNative implements AutoCloseable {
             app, MemorySegment.ofBuffer(camera), target, depth, atlas, particles, items, ticks,
             MemorySegment.ofBuffer(features), features.remaining(), width, height, player.getX(),
             player.getY(), player.getZ(), settings, minY, maxY);
-        if (status < 0)
+        if (status < 0 && !(rr && status == RR_UNAVAILABLE))
             throw new IllegalStateException("First-hit dispatch failed");
         return status;
+    }
+
+    void saveExr(Path path) throws Throwable {
+        try (var strings = Arena.ofConfined()) {
+            var name = strings.allocateFrom(path.toAbsolutePath().toString());
+            if ((int)saveExr.invokeExact(app, name) != 0)
+                throw new java.io.IOException("Cannot export linear HDR");
+        }
     }
 
     private void cleanLibraries() {

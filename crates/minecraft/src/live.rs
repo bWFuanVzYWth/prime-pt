@@ -150,7 +150,20 @@ pub unsafe extern "C" fn prime_models(app: *mut App, packet: *const u8, bytes: u
     status(unsafe { (*app).models(std::slice::from_raw_parts(packet, bytes as usize)) })
 }
 
-/// 绘制到本帧宿主附件。
+/// 保存当前帧的线性 RGB。路径为宿主准备的 UTF-8 文件名，调用返回后可释放。
+/// # Safety
+/// 渲染线程独占 app，path 在调用期间指向以零结尾的有效字节串。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prime_save_exr(app: *mut App, path: *const std::ffi::c_char) -> i32 {
+    let path = unsafe { std::ffi::CStr::from_ptr(path) };
+    status(
+        path.to_str()
+            .map_err(Into::into)
+            .and_then(|s| unsafe { (*app).save_exr(s.as_ref()) }),
+    )
+}
+
+/// 绘制到本帧宿主附件。-2 表示 SDK 失败，宿主释放会话后可以改用普通 PT。
 /// # Safety
 /// 渲染线程独占 app，camera 对齐且可读。图像须满足 App::frame 的约束。
 #[unsafe(no_mangle)]
@@ -197,6 +210,15 @@ pub unsafe extern "C" fn prime_frame(
             }
         }
         Ok(_) => 0,
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(prime_renderer::VulkanError::Streamline(_))
+            ) =>
+        {
+            eprintln!("prime_pt: {error}");
+            -2
+        }
         Err(error) => status(Err(error)),
     }
 }

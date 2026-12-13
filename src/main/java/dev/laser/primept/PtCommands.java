@@ -28,9 +28,17 @@ public final class PtCommands {
         var solar = displayOwner.primept$solarSettings();
         var root = literal("pt").executes(context -> help());
         root.then(literal("help").executes(context -> help()));
+        root.then(literal("reset").executes(context -> {
+            RenderSettings.resetAll(options);
+            message("primept.command.reset");
+            return 1;
+        }));
         toggle(root, "enabled", render.enabled, "on", "off");
         toggle(root, "mode", render.offline, "offline", "realtime");
-        toggle(root, "denoiser", render.dlss, "dlss", "off");
+        root.then(choices("denoiser", render.dlss, List.of(true, false),
+                          enabled -> enabled ? "auto" : "off")
+                      .then(literal("dlss").executes(
+                          context -> set("denoiser", render.dlss, true, "auto"))));
         toggle(root, "rr", render.dlss, "on", "off");
         var quality = ClientSession.DLSS_QUALITY;
         root.then(choices("quality", quality, List.of(ClientSession.DlssQuality.values()),

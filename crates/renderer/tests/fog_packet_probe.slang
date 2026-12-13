@@ -93,6 +93,21 @@ func reference_native(atmosphere::Spectrum value, SpectralPacket nm) -> Spectral
     }
     PACKET_EACH(F)
 #undef F
+    // 用独立实测锚点与半步插值验证水的单位、波长坐标、端点和相机介质分派。
+    let sample_id = pixel.x % 5u;
+    let wavelength =
+        select(sample_id == 0, 360.,
+               select(sample_id == 1, 470.,
+                      select(sample_id == 2, 632.5, select(sample_id == 3, 730., 830.))));
+    let absorption =
+        select(sample_id == 0, 0.00106,
+               select(sample_id == 1, 0.0103,
+                      select(sample_id == 2, 0.2964, select(sample_id == 3, 1.97, 3.22))));
+    let water = dielectric::water();
+    let transmission_water = spectral::transmittance(medium_extinction(water.xyz, water.w),
+                                                     SpectralPacket(wavelength), distance);
+    medium_error =
+        max(medium_error, abs(packet_lane(transmission_water, 0) - exp(-absorption * distance)));
     film[pixel] = float4(error, float(FOG_PACKET_BLOCKS * 16u), medium_error,
                          float(sizeof(spectral::CoefficientSpectrum)));
 }

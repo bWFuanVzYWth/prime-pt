@@ -77,8 +77,10 @@ def run(args):
         if (args.world / "datapacks").is_dir():
             shutil.copytree(args.world / "datapacks", host / "datapacks")
         (game / "config").mkdir()
-        for key, value in (("first-hit", "REALTIME_PT"), ("build-budget", str(args.budget))):
-            (game / f"config/prime-pt-{key}.txt").write_text(value, encoding="ascii")
+        # 固定上传基准的 1 spp 原生 PT 工作量，避免游戏首选项改变历史对比。
+        (game / "config/prime-pt-render.properties").write_text(
+            "enabled=true\ndlss=false\nprimary_2spp=false\nspecular_chain=false\n", encoding="ascii")
+        (game / "config/prime-pt-build-budget.txt").write_text(str(args.budget), encoding="ascii")
         (game / "options.txt").write_text(
             'preferredGraphicsBackend:"vulkan"\nrenderDistance:8\nsimulationDistance:5\n'
             'maxFps:260\nenableVsync:false\npauseOnLostFocus:false\nonboardAccessibility:false\n'

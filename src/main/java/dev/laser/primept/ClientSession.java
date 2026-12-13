@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
@@ -30,7 +31,7 @@ public final class ClientSession {
             return settings.vanillaRt.get() ? Mode.VANILLA_RT : Mode.OFF;
         if (settings.offline.get())
             return Mode.OFFLINE;
-        return settings.dlss.get() ? Mode.REALTIME_RR : Mode.REALTIME_PT;
+        return settings.dlss.get() && !settings.rrUnavailable ? Mode.REALTIME_RR : Mode.REALTIME_PT;
     }
     public enum DlssQuality {
         DLAA(0),
@@ -192,13 +193,16 @@ public final class ClientSession {
                 if (!(backend instanceof
                       com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
                     !HostTracing.enabled(device))
-                    throw new IllegalStateException("Host Vulkan ray tracing is unavailable");
+                    return false;
                 boolean omm =
                     OMM.get() && device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
                 boolean ser = SER.get() && HostTracing.serEnabled(device);
+                if (mode == Mode.REALTIME_RR && !HostTracing.rrEnabled(device)) {
+                    settings.rrUnavailable = true;
+                    mode = Mode.REALTIME_PT;
+                    LOG.info("DLSS RR unavailable on host device, using native PT");
+                }
                 boolean rr = mode == Mode.REALTIME_RR;
-                if (rr && !device.vkDevice().getCapabilities().VK_NVX_binary_import)
-                    throw new IllegalStateException("DLSS RR is unavailable on the host device");
                 gpu = new LiveNative(device, mode == Mode.VANILLA_RT, omm, ser, rr,
                                      settings.sampling(mode == Mode.REALTIME_PT || rr));
                 liveMode = mode;
@@ -229,25 +233,74 @@ public final class ClientSession {
         LOG.error("Prime session failed; restoring vanilla rendering", error);
     }
 
-    /** 管线或特化值改变时开启新会话，普通 PT 的实时和离线共用同一管线。 */
-    static synchronized void selectionChanged(RenderSettings settings) {
-        var selected = selectedMode(settings);
-        if (gpu == null ||
-            (gpu.physical && gpu.sampling != settings.sampling(selected == Mode.REALTIME_PT ||
-                                                               selected == Mode.REALTIME_RR))) {
-            reset();
-            return;
-        }
-        if (liveMode == selected)
-            return;
-        if (!((liveMode == Mode.REALTIME_PT || liveMode == Mode.OFFLINE) &&
-              (selected == Mode.REALTIME_PT || selected == Mode.OFFLINE))) {
-            reset();
-            return;
-        }
-        liveMode = selected;
-        snapshotActive = false;
+    // 复用渲染会话原有的串行入口，F2 读回期间不能换代、卸载 DLL 或向 App 转发区块事件。
+    private static synchronized<T> T withSession(Function<LiveNative, T> action) {
+        return action.apply(gpu);
     }
+
+    private static boolean compatible(LiveNative session, Mode mode, RenderSettings settings) {
+        return switch (mode) {
+            case OFF -> false;
+            case VANILLA_RT -> !session.physical;
+            case OFFLINE ->
+                session.physical &&
+                    (session.sampling & ~RenderSettings.PRIMARY_SPLIT) == settings.sampling(false);
+            case REALTIME_PT, REALTIME_RR ->
+                session.physical &&session.rr == (mode == Mode.REALTIME_RR) &&
+                    session.sampling == settings.sampling(true);
+        };
+    }
+
+    /** 离线复用当前 PT 会话。暂存的实时专用设置在返回实时模式时才检查。 */
+    static void selectionChanged(RenderSettings settings) {
+        withSession(session -> {
+            var selected = selectedMode(settings);
+            if (session == null || !compatible(session, selected, settings)) {
+                reset();
+            } else if (liveMode != selected) {
+                liveMode = selected;
+                snapshotActive = false;
+            }
+            return null;
+        });
+    }
+
+    /**
+     * 原版 F2 在渲染线程发起读回时调用。成功返回配对 PNG 文件名，未启用 PT 或导出失败时
+     * 返回 null，由原版自行命名截图。临时文件发布前不会覆盖已有 EXR。
+     */
+    public static String captureHdr(Path directory) {
+        return withSession(session -> {
+            if (session == null || !session.physical || Minecraft.getInstance().level == null)
+                return null;
+            try {
+                RenderSystem.assertOnRenderThread();
+                Files.createDirectories(directory);
+                String time = net.minecraft.util.Util.getFilenameFormattedDateTime();
+                Path temp = Files.createTempFile(directory, ".prime-pt-", ".exr");
+                try {
+                    session.saveExr(temp);
+                    for (int i = 1;; i++) {
+                        String base = i == 1 ? time : time + "_" + i;
+                        if (Files.exists(directory.resolve(base + ".png")))
+                            continue;
+                        try {
+                            Files.move(temp, directory.resolve(base + ".exr"));
+                            return base + ".png";
+                        } catch (FileAlreadyExistsException taken) {
+                            // PNG 的异步写入可能尚未完成，同秒连拍也须保留每一对。
+                        }
+                    }
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
+            } catch (Throwable error) {
+                LOG.warn("Cannot save HDR screenshot", error);
+                return null;
+            }
+        });
+    }
+
     /** 游戏退出世界、切换维度或关闭显示时释放资源。 */
     public static synchronized void reset() {
         var previous = gpu;
@@ -269,7 +322,9 @@ public final class ClientSession {
     /** 世界切换结束当前快照并恢复持续更新。 */
     public static synchronized void worldChanged() {
         reset();
-        renderSettings(Minecraft.getInstance()).offline.set(false);
+        var settings = renderSettings(Minecraft.getInstance());
+        settings.rrUnavailable = false;
+        settings.offline.set(false);
     }
 
     public static boolean hideSnapshotHands() {
@@ -410,6 +465,12 @@ public final class ClientSession {
                                   gpu.physical ? VanillaMaterials.ticks(mc) : 0L, dynamic.bytes(),
                                   target.width, target.height, player, settings,
                                   mc.level.getMinSectionY(), mc.level.getMaxSectionY());
+            if (drawn == LiveNative.RR_UNAVAILABLE) {
+                renderSettings(mc).rrUnavailable = true;
+                reset();
+                LOG.warn("DLSS RR unavailable at runtime, retrying with native PT");
+                return;
+            }
             if (drawn != 0) {
                 if (drawn == 2 && !snapshotActive) {
                     releaseSnapshotAtlases();

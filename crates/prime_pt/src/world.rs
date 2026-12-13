@@ -128,12 +128,8 @@ fn config() -> Config {
 }
 
 impl World {
-    pub(super) fn snapshot_ready(&self) -> bool {
-        // 发布完已加载区块的建网结果，再冻结。缺少 FULL 列的请求继续等待宿主。
-        !self.in_flight
-            && self.partial.is_none()
-            && self.regions.pending_requests() == self.waiting.len()
-            && self.regions.visible().next().is_some()
+    pub(super) fn has_coverage(&self) -> bool {
+        self.regions.visible().next().is_some()
     }
 
     pub(super) fn new(renderer: LiveRenderer) -> Self {
@@ -645,7 +641,7 @@ impl World {
         Ok(slots)
     }
 
-    /// 每个绘制帧恰好调用一次。上一批必须已归还，宿主在下一帧才消费本次派发的结果。
+    /// 每个更新场景的实时帧调用一次。上一批必须已归还，冻结时保留未派发的批次。
     pub(super) fn dispatch_captures(&mut self) -> Result<()> {
         debug_assert!(!self.in_flight);
         #[cfg(feature = "upload-bench")]

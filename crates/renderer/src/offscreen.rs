@@ -493,20 +493,7 @@ impl OffscreenPt {
     /// 按正常行序保存输出；EXR 保留线性 HDR，PNG 使用显示变换。
     pub fn save(&mut self, path: &Path) -> Result<()> {
         if laser_engine::capture::extension_is(path, "exr") {
-            let [width, height] = self.size.map(|v| v as usize);
-            let mut image = laser_engine::capture::Image::from_rgba32f(
-                width,
-                height,
-                &self.dispatch.read_hdr()?,
-            )?;
-            for y in 0..height / 2 {
-                for x in 0..width {
-                    image
-                        .pixels
-                        .swap(y * width + x, (height - 1 - y) * width + x);
-                }
-            }
-            return image.write(path);
+            return super::save_exr(&mut self.dispatch, path);
         }
         replay::save_display(&self.dispatch.read_display()?, self.size, path)
     }

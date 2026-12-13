@@ -16,7 +16,7 @@ pub use geometry::{
     FrameMaterials, PreparedSection, SectionMaterials, quad_lights, static_decode_keys,
 };
 pub use laser_engine::vulkan::{
-    BorrowedDevice, CallableShader, FrameStatus, RayFeatures, RayGeometry,
+    BorrowedDevice, CallableShader, Error as VulkanError, FrameStatus, RayFeatures, RayGeometry,
 };
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 #[cfg(feature = "vcm")]
@@ -180,7 +180,6 @@ impl CameraSnapshot {
         self.exposure_ev = live.exposure_ev;
         self.hue_compensation = live.hue_compensation;
         self.saturation_compensation = live.saturation_compensation;
-        self.circular_bloom = live.circular_bloom;
     }
 
     fn display_settings(&self) -> Result<laser_engine::drt::PrimeDrtSettings> {
@@ -241,6 +240,7 @@ pub struct LiveRenderer {
     sampling: SamplingStrategies,
     rr: bool,
     snapshot: bool,
+    native_installed: bool,
     rr_quality: laser_engine::streamline::Quality,
     previous_view: Option<(voxel_surface::Camera, [i32; 3])>,
     frame: u32,
@@ -299,6 +299,47 @@ impl LiveRenderer {
         self.mode
     }
 
+    // 离线只使用单样本全分辨率累积。RR 的导引、雾和显示入口依赖输入尺寸和 film 格式，
+    // 首次切换才为同一套材质键创建原生管线。普通双样本管线可直接使用单路径入口。
+    fn select_snapshot(&mut self, snapshot: bool) -> Result<()> {
+        if snapshot == self.snapshot {
+            return Ok(());
+        }
+        if self.rr {
+            if !self.native_installed {
+                let host = self.host.ok_or("missing host device")?;
+                let features = RayFeatures {
+                    opacity_micromap: host.opacity_micromap,
+                    shader_reorder: host.shader_reorder,
+                };
+                let constants: Vec<_> = self
+                    .hit_keys
+                    .iter()
+                    .copied()
+                    .map(DecodeKey::constants)
+                    .collect();
+                let sampling = self.sampling.constants();
+                let mut stages = self
+                    .mode
+                    .stages(features, FrameMode::Accumulate, false, true);
+                stages.program.specialization = &sampling;
+                let (program, any_hit) = stages.specialize(&constants);
+                self.dispatch()?.install_native_pipeline(
+                    program,
+                    any_hit,
+                    laser_engine::drt::DisplayTransform::PrimeDrt,
+                )?;
+                self.native_installed = true;
+            }
+            self.dispatch()?.set_native_pipeline(snapshot)?;
+        } else if self.sampling.primary_split() {
+            self.dispatch()?.set_single_pass(snapshot)?;
+        }
+        self.snapshot = snapshot;
+        self.invalidate_history(GlobalReset::RenderDomainChanged);
+        Ok(())
+    }
+
     /// 在旧地形撤下后安装本代材质键。相同的键表复用现有管线和 SBT。
     pub fn prepare_materials(&mut self, mut keys: Vec<DecodeKey>) -> Result<()> {
         keys.extend([
@@ -315,20 +356,20 @@ impl LiveRenderer {
         let host = self.host.ok_or("missing host device")?;
         let start = std::time::Instant::now();
         let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
-        let mut stages = self.mode.stages(
-            RayFeatures {
-                opacity_micromap: host.opacity_micromap,
-                shader_reorder: host.shader_reorder,
-            },
-            self.frame_mode(),
-            self.rr,
-            true,
-        );
+        let features = RayFeatures {
+            opacity_micromap: host.opacity_micromap,
+            shader_reorder: host.shader_reorder,
+        };
         let sampling = self.sampling.constants();
-        if self.mode == Renderer::RealtimePt {
-            stages.program.specialization = &sampling;
-        }
-        let (variants, any_hit) = stages.specialize(&constants);
+        let (variants, any_hit) = if !self.rr && self.frame_mode() == FrameMode::PrimarySplit {
+            voxel_pt::Stages::interactive(features, false, &sampling, &constants)
+        } else {
+            let mut stages = self.mode.stages(features, self.frame_mode(), self.rr, true);
+            if self.mode == Renderer::RealtimePt {
+                stages.program.specialization = &sampling;
+            }
+            stages.specialize(&constants)
+        };
         let mut dispatch = unsafe {
             RayDispatch::new_borrowed(
                 host,
@@ -351,6 +392,8 @@ impl LiveRenderer {
         self.alias_offset = 0;
         self.presets = None;
         self.dispatch = Some(dispatch);
+        self.snapshot = false;
+        self.native_installed = false;
         self.invalidate_history(GlobalReset::SceneDomainReplaced);
         eprintln!(
             "Prepared {} closest-hit variants in {:.1} ms",
@@ -472,6 +515,14 @@ impl LiveRenderer {
             .ok_or_else(|| "missing material catalog".into())
     }
 
+    /// 保存最近成功提交的线性 PT 图像，不包含泛光、显示变换和宿主 UI。
+    pub fn save_exr(&mut self, path: &std::path::Path) -> Result<()> {
+        if self.mode != Renderer::RealtimePt || self.history.accepted_frames() == 0 {
+            return Err("no submitted path-traced image".into());
+        }
+        save_exr(self.dispatch()?, path)
+    }
+
     /// 通过 GPU 复制将显示结果写入宿主颜色附件。
     /// # Safety
     /// 颜色、深度和图集须满足 RayDispatch::submit_to_image_with_depth 的宿主图像契约。
@@ -498,19 +549,18 @@ impl LiveRenderer {
                 None => Ok(FrameStatus::Skipped),
             };
         };
-        if self.dispatch()?.extent() != (width as usize, height as usize) {
+        let snapshot = camera.snapshot_requested() && self.mode == Renderer::RealtimePt;
+        let resume_rr = self.rr && self.snapshot && !snapshot;
+        self.select_snapshot(snapshot)?;
+        let resized = self.dispatch()?.extent() != (width as usize, height as usize);
+        if resized {
             self.dispatch()?.resize(PhysicalSize::new(width, height))?;
-            if width != 0 && height != 0 {
-                self.frame_mode().prepare_extent(self.dispatch()?)?;
-            }
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
-        let snapshot = camera.snapshot_requested() && self.mode == Renderer::RealtimePt && !self.rr;
-        if self.snapshot != snapshot {
-            self.snapshot = snapshot;
-            self.invalidate_history(GlobalReset::RenderDomainChanged);
+        if (resized || resume_rr) && !(self.rr && snapshot) && width != 0 && height != 0 {
+            self.frame_mode().prepare_extent(self.dispatch()?)?;
         }
-        if self.rr {
+        if self.rr && !snapshot {
             let quality = laser_engine::streamline::Quality::try_from(camera.dlss_quality)?;
             if self.rr_quality != quality {
                 self.invalidate_history(GlobalReset::RenderDomainChanged);
@@ -546,7 +596,7 @@ impl LiveRenderer {
             self.dispatch()?
                 .set_display_settings(camera.display_settings()?)?;
             self.dispatch()?
-                .set_circular_bloom(camera.circular_bloom != 0)?;
+                .set_circular_bloom(!snapshot && camera.circular_bloom != 0)?;
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
             p.air = voxel_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
@@ -559,13 +609,12 @@ impl LiveRenderer {
             } else {
                 0
             };
-            self.dispatch()?
-                .freeze_exposure(snapshot && p.history_frames != 0);
+            self.dispatch()?.freeze_exposure(snapshot);
             #[cfg(feature = "upload-bench")]
             {
                 self.draw_times[1] = air.elapsed().as_nanos() as u64;
             }
-            if self.rr {
+            if self.rr && !snapshot {
                 #[cfg(feature = "upload-bench")]
                 let rr = std::time::Instant::now();
                 if let Some((mut previous, anchor)) =
@@ -616,6 +665,18 @@ impl LiveRenderer {
         }
         Ok(status)
     }
+}
+
+fn save_exr(dispatch: &mut RayDispatch, path: &std::path::Path) -> Result<()> {
+    let (width, height) = dispatch.extent();
+    let mut image =
+        laser_engine::capture::Image::from_rgba32f(width, height, &dispatch.read_hdr()?)?;
+    // read_hdr 对 RR 与原生 film 统一返回底行在前的线性数据。
+    for y in 0..height / 2 {
+        let (top, bottom) = image.pixels.split_at_mut((height - 1 - y) * width);
+        top[y * width..][..width].swap_with_slice(&mut bottom[..width]);
+    }
+    image.write(path)
 }
 
 #[cfg(test)]

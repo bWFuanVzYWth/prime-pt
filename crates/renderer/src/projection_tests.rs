@@ -228,6 +228,7 @@ fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> Rep
 fn hardware_rr_projection_accuracy() -> Result<()> {
     laser_engine::streamline::deploy_test_runtime()?;
     check_output_orientation()?;
+    check_rr_color()?;
     check_glass_occlusion()?;
     let extent = if std::env::var_os("PRIME_AUDIT_4K").is_some() {
         [3840, 2160]
@@ -533,6 +534,42 @@ fn check_glass_occlusion() -> Result<()> {
         }
     }
     gpu.close()?;
+    Ok(())
+}
+
+fn check_rr_color() -> Result<()> {
+    // 纯绿发光在 BT.2020 中约为 (0.329, 0.920, 0.088)。
+    // 读回必须转回 BT.709，显示变换也只能消费转换后的颜色。
+    let size = [768, 432];
+    let camera = audit_camera(size, [0.; 2], 0., 0.62);
+    let mut scene = fixture(&[(2., false, WALL)], camera, size);
+    scene.regions[0].attributes[1] = 0x00ff00;
+    scene.regions[0].emission = vec![1.];
+    let atlas = material_fixture()?;
+    let mut pt = unsafe { OffscreenPt::new_rr(scene, &atlas, true)? };
+    pt.render_frames(Default::default(), std::num::NonZeroU32::new(16).unwrap())?;
+    let hdr = pt.read_hdr()?;
+    let display = pt.read_display()?;
+    pt.close()?;
+    let mut rgb = [0.; 3];
+    let mut shown = [0.; 3];
+    let [w, h] = size.map(|v| v as usize);
+    for y in h / 4..3 * h / 4 {
+        for x in w / 4..3 * w / 4 {
+            let i = y * w + x;
+            for c in 0..3 {
+                let j = 4 * i + c;
+                rgb[c] += f64::from(f32::from_le_bytes(hdr[4 * j..4 * j + 4].try_into()?));
+                shown[c] += f64::from(display[j]);
+            }
+        }
+    }
+    let mean = |v: f64| v / (w * h / 4) as f64;
+    let [red, green, blue] = rgb.map(mean);
+    let [r, g, b] = shown.map(mean);
+    eprintln!("RR green HDR={red:.4},{green:.4},{blue:.4} display={r:.2},{g:.2},{b:.2}");
+    assert!((0.8..1.2).contains(&green) && red.abs() < 0.1 && blue.abs() < 0.08);
+    assert!(g > 30. && r < g * 0.5 && b < g * 0.5);
     Ok(())
 }
 

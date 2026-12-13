@@ -24,7 +24,7 @@ public final class DisplaySettings {
     public final OptionInstance<Integer> exposure;
     /** 色相向曲线处理前的色相恢复的比例，范围 0..100%。 */
     public final OptionInstance<Integer> hue;
-    /** HSV 饱和倍率的增量，范围 -100..50%，-100% 为灰度。 */
+    /** HSV 饱和倍率的增量，范围 -100..100%，-100% 为灰度。 */
     public final OptionInstance<Integer> saturation;
     /** 快速圆孔泛光开关；在 RR 重建后、测光与 DRT 前处理线性 HDR。 */
     public final OptionInstance<Boolean> bloom;
@@ -37,7 +37,7 @@ public final class DisplaySettings {
             option("exposure", "prime-pt-exposure-steps.txt", -4 * STEPS_PER_EV, 4 * STEPS_PER_EV,
                    0, steps -> String.format(Locale.ROOT, "%+.2f EV", toEv(steps)));
         hue = option("hue", "prime-pt-drt-hue.txt", 0, 100, 50, "%");
-        saturation = option("saturation", "prime-pt-drt-saturation.txt", -100, 50, 0, "%");
+        saturation = option("saturation", "prime-pt-drt-saturation.txt", -100, 100, 0, "%");
         bloom = toggle("bloom", "prime-pt-circular-bloom.txt");
         viewFog = toggle("view_fog", "prime-pt-view-fog.txt");
     }

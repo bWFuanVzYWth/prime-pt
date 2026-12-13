@@ -114,6 +114,13 @@ public final class HostTracing {
         return device.vkDevice().getCapabilities().VK_KHR_ray_tracing_pipeline;
     }
 
+    /** 只有协商齐 RR 所需的设备特性时，才会整组启用这些扩展。 */
+    public static boolean rrEnabled(VulkanDevice device) {
+        var caps = device.vkDevice().getCapabilities();
+        return caps.VK_NVX_binary_import && caps.VK_NVX_image_view_handle &&
+            caps.VK_KHR_push_descriptor && caps.VK_KHR_buffer_device_address;
+    }
+
     private static boolean reorders(VkPhysicalDevice physical, MemoryStack stack) {
         var ser =
             VkPhysicalDeviceRayTracingInvocationReorderPropertiesEXT.calloc(stack).sType$Default();
