@@ -2,21 +2,13 @@
 
 将 laser-engine 与 prime_pt 放在同一父目录。Cargo 从 `../laser-engine` 加载本地引擎依赖。
 
-Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口及回放入口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子、生物部件及掉落／手持物品的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，引擎的 `voxel_pt` 实现每帧 1 spp 的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过 引擎的 `voxel_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
+Rust workspace 中，`crates/minecraft` 是 Minecraft 的原生接口，`crates/prime_pt` 的 App 持有每次开启期间的渲染器、宿主设备借用、地形及捕获计划，`crates/terrain` 实现静态方块模型、流体、颜色、section 捕获规划与网格发布数据，`crates/instances` 构建下落方块、粒子、生物部件及掉落／手持物品的模板目录并持有皮肤，按三段独立的变换流发布实例，`crates/renderer` 负责引擎适配、回放输出与实时提交，引擎的 `voxel_pt` 实现单路径和首表面路径分裂两种模式的 OpenPBR 路径追踪。`crates/vanilla_rt` 单独追踪首命中并合成透明层并按方块面朝向着色。两者通过引擎的 `voxel_surface` 复用 Minecraft 的位置种子、模型变体选择、纹理旋转和图集采样。Fabric 客户端使用 Gradle 默认目录 `src/main/java` 和 `src/main/resources`。
 
-从 Prime PT 项目根目录运行以下命令，将路径替换为已有的 Prime PT 捕获目录。需要支持 Vulkan ray tracing pipeline 的设备和 Slang 编译器。
-
-```powershell
-cargo run -- "C:/path/to/capture" --renderer vanilla-rt --validate
-```
-
-默认按捕获相机的宽高比输出到 `target/prime-pt`，宽度为 320 像素。可用 `--width` 和 `--output` 覆盖。每个非空 region 按游戏的材质分组建立静态平移实例，使用相同的四顶点 quad、012/023 索引和实例属性地址表。捕获文件只有一张 RGBA8 图集，回放将其绑定到三个图集槽。旧格式缺少方块状态和烘焙模型规则，所以用已捕获的顶点 UV、几何法线及 sprite 的 alpha 还原普通模型面。
-
-回放默认选择 `realtime-pt`。两种模式均加载各自在游戏中使用的同一份 SPIR-V。旧捕获中的发光 RGB 按线性 BT.709 亮度折为标量，再乘图集颜色与面乘色。原材质的逐纹素发光掩码和独立发光朝向在转换中会丢失。Realtime PT 输出 `path-trace.png`，Vanilla RT 输出 `first-hit.png`。PNG 按从上到下的行序保存。
+旧版 frame.bin 读取器和命令见历史提交 2a3eef6。当前回放使用下文的 section 导出与离屏 app。
 
 ## Fabric 发布包和游戏内测试
 
-在 Windows x86-64 上从本目录运行。构建需要 JDK 25、Rust 工具链和支持 EXT SER 指令的 Slang 编译器。已验证 Slang 2026.20，可通过 `SLANGC` 指定其可执行文件。Gradle Wrapper 会编译 Rust release DLL 并放进模组 JAR。
+在 Windows x86-64 上从本目录运行。构建需要 JDK 25、Rust 工具链和支持 EXT SER 指令的 Slang 编译器。已验证 Slang 2026.20，可通过 `SLANGC` 指定其可执行文件。发布构建还需要 Vulkan SDK 的 `spirv-opt`（可用 `SPIRV_OPT` 指定）。Gradle 默认打包 release DLL，`-PnativeProfile=debug` 可保留调试信息。Rust 与 Slang 均使用 O3，release 额外启用 Rust fat LTO 并剥离符号及着色器调试信息。模组直接借用宿主 Vulkan 设备，独立离屏工具通过 `prime_renderer/offscreen` 创建设备。
 
 ```powershell
 .\gradlew.bat build publish
@@ -41,7 +33,7 @@ VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient`
 
 视频设置中点击 **重置所有 Prime PT 设置** 并确认，或执行 `/pt reset`，可恢复全部模组默认值，包括开启路径追踪、自动 DLSS RR 和镜面链采样。原版游戏设置不变。
 
-**采样** 栏的 **MIS 启发式** 支持平方（默认）和平衡。**路径存活概率** 控制俄罗斯轮盘赌，**菲涅尔反射采样** 控制透明界面的反射采样概率。两项都支持平方根（默认）和线性。在透明界面上，反射率为 F 时，平方根模式以 √F 的概率采样反射，线性模式以 F 的概率采样反射。首表面路径分裂时，菲涅尔选项从后续反弹起生效，贡献仍按实际采样概率加权。三个选项由 Vulkan 在创建 PT 管线时特化，切换会重建 PT 会话并重新开始快照累积。
+**采样** 使用平方启发式 MIS 和平方根路径存活概率。透明界面在普通采样时以 √F 的概率选取反射，其中 F 为菲涅尔反射率。首表面路径分裂时，若两种事件均可行则各取一路，后续反弹恢复普通采样。
 
 **首表面路径分裂**（2 spp）默认关闭，可用 `/pt primary_split on` 在实时 PT（含 DLSS RR）中启用。两个光追 pass 共用相机采样点和波长包。只要首表面同时有界面反射和进入材质内部的提案，就各采一条。界面反射包括粗糙高光，内部路径包括漫反射、次表面散射和透明折射。纯金属、纯漫反射或全反射等单一有效分支由两条路径共同采样。后续反弹仍使用普通提案。两条路径按完整混合 PDF 加权，第二个 pass 在显示变换或 RR 之前输出线性均值。关闭时沿用 1 spp 管线，离线快照始终保持原采样路径。
 
@@ -51,7 +43,7 @@ VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient`
 
 该策略减少小太阳盘引起的孤立亮点，会增加射线开销。天空、局部灯、未经过介质的日光和相机直接看到的镜像沿用原有积分。水、不同折射率的组合或非轴对齐界面可能需要其他方向，原 PT 仍负责提案范围之外的贡献。当前只对太阳盘做专门采样。
 
-游戏内输入 `/pt` 查看设置命令，按 Tab 补全。不带值的命令会显示当前设置，例如 `/pt mis`。设置可通过 `/pt path_tracing on`、`/pt mode offline`、`/pt mis balance`、`/pt roulette linear` 或 `/pt fresnel sqrt` 直接修改。菜单提示、命令补全、配置和重置使用同一份设置定义。
+游戏内输入 `/pt` 查看设置命令，按 Tab 补全。`/pt primary_split` 显示当前设置，`/pt primary_split on` 启用首表面路径分裂。菜单提示、命令补全、配置和重置使用同一份设置定义。
 
 输入 `/pt status` 查看当前后端、管线、光追输入尺寸（`trace`）、输出尺寸（`output`）、RR 档位、每帧采样数、OMM、SER 和建网状态。原版模式下会注明关闭、等待设备或初始化失败等原因。场景支持程度和所在维度不触发模式切换。要手动使用原版渲染，关闭 `path_tracing` 和 `ray_traced_visibility`。
 
@@ -61,8 +53,6 @@ VS Code 工作区关闭 Java 自动编译，由 Gradle 的 `build` / `runClient`
 | 渲染 | `mode` | `realtime` / `offline`，仅命令和菜单可用，不写入配置 |
 | 渲染 | `dlss_rr` | `auto` / `off` |
 | 渲染 | `dlss_mode` | `dlaa` / `quality` / `balanced` / `performance` / `ultra_performance` |
-| 采样 | `mis` | `power` / `balance` |
-| 采样 | `roulette`、`fresnel` | `sqrt` / `linear` |
 | 采样 | `primary_split`、`specular_chain` | `on` / `off` |
 | 性能 | `omm`、`ser` | `auto` / `off` |
 | 性能 | `mesh_budget` | 每帧 1–64 个虚拟区段，默认 8 |
@@ -86,11 +76,11 @@ Realtime PT 在游戏中读取相机所在位置的太阳角，回放读取捕�
 
 默认每像素每帧发出一条带抖动的相机射线。开启首表面路径分裂时，两路共享相机抖动。采样使用引擎的 Cycles Pure Sobol，每个完整采样组结束后更换扰乱种子。默认 Sobol 组长为 256，路径从第 2 次命中开始按吞吐量轮盘终止，最多着色 64 次。PT 每个 quad 另存 48 B 顶点及 4 B 发光强度，用于重建交点、计算安全偏移与读取自发光。光追入口和阶段契约见 [voxel_pt](../laser-engine/crates/voxel_pt/STAGES.md)，历史测量见 [HWSS](docs/hwss/HWSS.md)。
 
-光谱传输默认采用 **PBRT SampleVisible、4 通道共路径 HWSS**，沿路径保留各波长响应与混合密度，
+光谱传输采用 **PBRT SampleVisible、4 通道共路径 HWSS**，沿路径保留各波长响应与混合密度，
 传感器按 `1/(N*p(λ))` 积分为 XYZ，再直接转换为线性 BT.709。
 太空太阳与 RGB 灯统一使用 D65，取消全局太阳白点适应；大气直接消费完整多重散射的原生光谱解，
 大气独立求解 **440/470/600/660 nm 四波段**，先重建传输系数再乘完整 D65 谱，保留大气消光造成的日落暖色。大气固定节点与路径随机波长是两个独立的采样维度。
-算法出处、与原论文的差异和离屏实验入口见 [光谱采样说明](scripts/spectral_sweep.md)。
+波长分布和路径权重的依据见 [color 数据说明](../laser-engine/crates/color/data/README.md#可见光采样出处) 和 [OpenPBR HWSS](../laser-engine/crates/openpbr/README.md#hwss-共路径入口)。原光谱扫描脚本与选项见提交 `2a3eef6`。
 
 动态物品复用原版烘焙四边形、掉落堆叠与手持变换；资源代初始化预建几何，逐帧只发布变换、乘色和原生光源等级。物品皮肤直接引用方块／物品图集，消费相同 MERS 发光遮罩和动画时钟，进入局部面光源采样并投射阴影；遮罩的提案权重与物品整体的原生发光分开，避免让火把柄等非发光部分一起发亮。生物补采成年／幼年羊毛模型，保留染色、剪毛与吃草动画。特殊 renderer 的自定义几何仍不在普通烘焙物品通道内。
 
@@ -168,9 +158,9 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 **大气透视** 默认开启，在 Guide 后、PT 前沿主视线随机采样一个空气点，并光追判断太阳遮挡，形成淡的视距雾和体积光。复用四波段大气与完整多重散射，遮挡时同时关闭直接和多重散射源项、仅保留消光，避免洞穴漏光。覆盖首个表面前最多 1024 m 的空气段；天空只修正被遮挡的近场散射，避免重复叠雾。RR 复用 Guide 的真实首交距离；水下相机跳过空气雾。离屏用 `--no-view-fog` 关闭。该效果属于光照，PNG 与线性 EXR 均会包含；泛光仍仅作用于显示输出。
 
-加上 `--reproject --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。固定中心射线判断前一帧的同一静态四边形或天空，四邻域通过检查的线性历史按权重融合。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
+加上 `--dlss-rr --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。运动序列需要 RR，普通累积只接受静态机位。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
 
-全局历史由渲染会话持有。累积、重投影和后续降噪器通过 `FrameHistory` 读取同一有效帧数，成功提交后才推进。`invalidate_history(GlobalReset)` 只接受世界替换、场景身份域替换、渲染域变化和显式请求。普通相机运动、光照变化与局部区块更新保留全局历史，重投影仍逐像素剔除失配样本。
+渲染会话在成功提交后推进 `FrameHistory`。静态离线渲染在原生分辨率累积，实时原生渲染输出本帧结果。运动时的历史重建由 RR 管理。世界替换、场景身份域替换、渲染域变化或显式请求会重置历史。
 
 ### 静态 VCM 与独立相机探测
 
@@ -207,13 +197,13 @@ target/release/app.exe "output/virtual-sections/采葛LLYSH终" --vcm --vcm-phot
 
 在 Nsight Graphics 的 **GPU Trace Profiler** 启动设置中，将 `target/nsight-launch` 下的 `application.txt`、`directory.txt` 和 `arguments.txt` 分别填入 **Application Executable**、**Working Directory** 和 **Command Line Arguments**，然后启动。若出现进程选择，选择 Minecraft 客户端的 `java.exe`。进入世界并选好渲染器后抓帧。
 
-启动命令将准备好的 DLL 打包到开发客户端加载的模组 JAR。`launch.json` 记录 DLL 的路径、档位和 SHA-256。首次下载依赖时可省略 `-Offline`，复用已有 DLL 时可加 `-SkipBuild`。要抓取其他构建档位可指定 `-Profile release` 或 `-Profile release-lto`。
+启动命令将准备好的 DLL 打包到开发客户端加载的模组 JAR。`launch.json` 记录 DLL 的路径、档位和 SHA-256。首次下载依赖时可省略 `-Offline`，复用已有 DLL 时可加 `-SkipBuild`。要抓取其他构建档位可指定 `-Profile release` 或 `-Profile debug`。
 
 ## 表面解码特化
 
 Realtime PT 在构建时分别编译实时着色、离屏累积和 RR 光学导引的 closest-hit SPIR-V。Realtime PT 和 Vanilla RT 在各自的 closest-hit 中调用 `voxel_surface` 的 `Surface.decode` 读取纹素，各自定义命中载荷和着色流程。普通模型面、合并地形、粒子和骨骼各有自己的采样路径。地形底图和可选贴层分别记录可达的加权选择、multipart 随机数、像素对齐矩形和任意四角 UV。纹理坐标、权重和颜色存放在表面属性中。
 
-载入资源目录时收集并去重解码键，每个键对应当前管线中的一个 hit group。三个 SPIR-V 特化常量指定纹理来源、底图 UV 能力和可选贴层的 UV 能力。Realtime PT 的 closest-hit 用第四个常量裁剪 MERS 读取、法线和发光解码。closest-hit 按材质能力裁剪 BSDF，在命中处完成灯光树采样与 MIS。区块只为批次中出现的键构建几何，动态模型在模板安装时绑定记录，帧内直接通过 SBT 选择 closest-hit。重载后键集合相同则复用管线。发布包包含所需的 SPIR-V，运行时无需 Slang 编译器。
+载入资源目录时收集并去重解码键，每个键对应当前管线中的一个 hit group。三个 SPIR-V 特化常量指定纹理来源、底图 UV 能力和可选贴层的 UV 能力。Realtime PT 的 closest-hit 用第四个常量裁剪 MERS 读取、法线和发光解码。raygen 根据命中载荷计算 BSDF、灯光树采样与 MIS。区块只为批次中出现的键构建几何，动态模型在模板安装时绑定记录，帧内直接通过 SBT 选择 closest-hit。重载后键集合相同则复用管线。发布包包含所需的 SPIR-V，运行时无需 Slang 编译器。
 
 ## Opacity micromap
 

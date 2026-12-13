@@ -113,7 +113,6 @@ pub fn replay_with_presets(
         atlas,
         ticks,
         false,
-        false,
         None,
     )?;
     dispatch.submit(uniforms.bytes())?;
@@ -146,6 +145,16 @@ pub fn render_accumulated(
     Ok(stats)
 }
 
+/// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
+#[derive(Clone, Copy)]
+pub(super) enum ReplayShaders<'a> {
+    Sampling(&'a super::SamplingStrategies),
+    #[cfg(test)]
+    Profile(&'a [u8], [&'a [u8]; 3]),
+    #[cfg(feature = "vcm")]
+    Vcm(&'a super::offscreen::VcmSetup),
+}
+
 pub(super) fn prepare(
     mode: Renderer,
     capture: ReplayScene,
@@ -154,56 +163,9 @@ pub(super) fn prepare(
     requested: RayFeatures,
     atlas: Option<&voxel_material::Atlas>,
     ticks: [u32; 2],
-    accumulate: bool,
-    rr: bool,
-    custom_raygen: Option<&[u8]>,
-) -> Result<(Box<RayDispatch>, super::Uniforms)> {
-    prepare_with_programs(
-        mode,
-        capture,
-        [width, height],
-        validate,
-        requested,
-        atlas,
-        ticks,
-        accumulate,
-        rr,
-        custom_raygen.map(|raygen| ReplayShaders::Pt { raygen, miss: None }),
-        None,
-        None,
-    )
-}
-
-/// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
-#[derive(Clone, Copy)]
-pub(super) enum ReplayShaders<'a> {
-    Sampling(super::SamplingStrategies),
-    Pt {
-        raygen: &'a [u8],
-        miss: Option<&'a [u8]>,
-    },
-    #[cfg(feature = "vcm")]
-    Vcm(&'a super::offscreen::VcmSetup),
-}
-
-pub(super) fn prepare_with_programs(
-    mode: Renderer,
-    capture: ReplayScene,
-    [width, height]: [u32; 2],
-    validate: bool,
-    requested: RayFeatures,
-    atlas: Option<&voxel_material::Atlas>,
-    ticks: [u32; 2],
-    accumulate: bool,
     rr: bool,
     custom: Option<ReplayShaders<'_>>,
-    overrides: Option<(&[u8], [&[u8]; 3])>,
-    callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
 ) -> Result<(Box<RayDispatch>, super::Uniforms)> {
-    let (custom_raygen, custom_miss) = match custom {
-        Some(ReplayShaders::Pt { raygen, miss }) => (Some(raygen), miss),
-        _ => (None, None),
-    };
     let key_atlas = atlas.filter(|_| mode == Renderer::RealtimePt);
     let mut keys = Vec::new();
     for region in &capture.regions {
@@ -228,14 +190,9 @@ pub(super) fn prepare_with_programs(
         Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
         _ => None,
     };
-    let frame_mode = if accumulate {
-        voxel_pt::FrameMode::Accumulate
-    } else {
-        voxel_pt::FrameMode::Single
-    };
-    let view_fog = mode == Renderer::RealtimePt
-        && (custom.is_none() || sampling.is_some())
-        && capture.world_y.is_some();
+    let view_fog = mode == Renderer::RealtimePt && capture.world_y.is_some();
+    #[cfg(feature = "vcm")]
+    let view_fog = view_fog && !matches!(custom, Some(ReplayShaders::Vcm(_)));
     let mut dispatch = match custom {
         #[cfg(feature = "vcm")]
         Some(ReplayShaders::Vcm(setup)) => {
@@ -275,33 +232,27 @@ pub(super) fn prepare_with_programs(
             mode.uniform_bytes(),
             mode.output(rr),
             requested,
-            custom_raygen.is_none()
-                && mode
-                    .stages(RayFeatures::default(), frame_mode, rr, view_fog)
-                    .program
-                    .debug_info,
+            mode.stages(
+                RayFeatures::default(),
+                voxel_pt::FrameMode::Single,
+                rr,
+                view_fog,
+            )
+            .program
+            .debug_info,
             |enabled| {
                 eprintln!(
                     "Ray tracing features: OMM={}, SER={}",
                     enabled.opacity_micromap, enabled.shader_reorder
                 );
-                let mut stages = mode.stages(enabled, frame_mode, rr, view_fog);
+                let mut stages = mode.stages(enabled, voxel_pt::FrameMode::Single, rr, view_fog);
                 if let Some(values) = &sampling {
                     stages.program.specialization = values;
                 }
-                if let Some((raygen, guides)) = overrides {
+                #[cfg(test)]
+                if let Some(ReplayShaders::Profile(raygen, guides)) = custom {
                     stages.program.raygen = raygen;
                     stages.guides = rr.then_some(guides);
-                }
-                if let Some(raygen) = custom_raygen {
-                    stages.program.raygen = raygen;
-                    stages.program.debug_info = false;
-                }
-                if let Some(miss) = custom_miss {
-                    stages.program.miss = miss;
-                }
-                if let Some(callables) = callables {
-                    stages.program.callables = callables;
                 }
                 stages.specialize(&constants)
             },

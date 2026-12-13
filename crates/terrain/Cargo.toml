@@ -1,10 +1,14 @@
 [package]
+build = "../../native_link.rs"
 name = "terrain"
 version.workspace = true
 edition.workspace = true
 
 [features]
 upload-bench = []
+
+[build-dependencies]
+shader_build.workspace = true
 
 [dependencies]
 voxel_material.workspace = true

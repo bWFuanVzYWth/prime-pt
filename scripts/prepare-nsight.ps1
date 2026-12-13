@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('nsight', 'release', 'release-lto')]
+    [ValidateSet('nsight', 'release', 'debug')]
     [string]$Profile = 'nsight',
     [switch]$Offline,
     [switch]$SkipBuild

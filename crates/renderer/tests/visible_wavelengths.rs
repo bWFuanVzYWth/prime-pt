@@ -6,29 +6,27 @@ const CHANNELS: usize = 4;
 
 fn probe() -> Result<RayDispatch> {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("visible_wavelengths.spv");
-    let status =
-        std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()))
-            .args([
-                "tests/visible_probe.slang",
-                "-I",
-                voxel_pt::SHADER_DIR,
-                "-I",
-                laser_engine::openpbr::SHADER_DIR,
-                "-I",
-                laser_engine::color::SHADER_DIR,
-                "-I",
-                atmosphere::SHADER_DIR,
-                "-target",
-                "spirv",
-                "-profile",
-                "spirv_1_5",
-                "-emit-spirv-directly",
-                "-fvk-use-entrypoint-name",
-                "-O3",
-                "-o",
-            ])
-            .arg(&out)
-            .status()?;
+    let status = shader_build::compiler()
+        .args([
+            "tests/visible_probe.slang",
+            "-I",
+            voxel_pt::SHADER_DIR,
+            "-I",
+            laser_engine::openpbr::SHADER_DIR,
+            "-I",
+            laser_engine::color::SHADER_DIR,
+            "-I",
+            atmosphere::SHADER_DIR,
+            "-target",
+            "spirv",
+            "-profile",
+            "spirv_1_5",
+            "-emit-spirv-directly",
+            "-fvk-use-entrypoint-name",
+            "-o",
+        ])
+        .arg(&out)
+        .status()?;
     assert!(
         status.success(),
         "visible wavelength probe compilation failed"

@@ -1,5 +1,3 @@
-#![cfg(feature = "vcm")]
-
 use prime_renderer::{
     OffscreenPt, ReplayRegion, ReplayScene, Result, SequenceOptions, VcmDiagnostics,
 };

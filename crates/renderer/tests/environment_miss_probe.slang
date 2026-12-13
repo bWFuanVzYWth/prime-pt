@@ -7,7 +7,7 @@
 // 同一生产求值体，额外返回方向和波长，让参考公式消费实际 miss 输入。
 [shader("miss")] void miss_main(inout MaterialHit hit) {
     let key = hit.endpoint.position;
-    let actual_nm = spectral::wavelengths(key.x, uint(key.y));
+    let actual_nm = spectral::wavelengths(key.x);
     if (hit.status == PathStatus.Scatter || hit.status == PathStatus.SolarShadow ||
         hit.status == PathStatus.EmitterShadow)
         evaluate_environment(hit);
@@ -51,7 +51,7 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
     let pixel = DispatchRaysIndex().xy;
     let mode = pixel.x % 8u;
     let sample = wavelength_sample(path_sampler(params.frame + pixel.x / 8u));
-    let nm = spectral::wavelengths(sample.u, sample.hero);
+    let nm = spectral::wavelengths(sample.u);
     // 最后一行模拟已由镜面链负责的太阳盘，必须仍能读到完整背景天空。
     let pdf = pixel.y == 3 ? -1. : pixel.y == 0 ? 0. : lighting::sun_pdf() * (0.1 + float(pixel.y));
     let direction = mode == 0                ? normalize(float3(1., 0.3, 0.))

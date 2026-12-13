@@ -62,7 +62,7 @@ public final class PtSettings {
 
     final Control<Boolean> pathTracing, offlineSnapshot, dlssRr, rayTracedVisibility;
     final Control<DlssMode> dlssMode;
-    final Control<Boolean> misBalance, rouletteLinear, fresnelLinear, primarySplit, specularChain;
+    final Control<Boolean> primarySplit, specularChain;
     final Control<Boolean> omm, ser, meshPaused, viewFog, bloom;
     final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
         saturationAdjustment;
@@ -97,9 +97,6 @@ public final class PtSettings {
             choice("dlss_mode", DlssMode.PERFORMANCE, List.of(DlssMode.values()), DlssMode::token,
                    Codec.STRING.xmap(DlssMode::valueOf, DlssMode::name), null);
 
-        misBalance = binary("mis", false, "balance", "power", this::selectionChanged);
-        rouletteLinear = binary("roulette", false, "linear", "sqrt", this::selectionChanged);
-        fresnelLinear = binary("fresnel", false, "linear", "sqrt", this::selectionChanged);
         primarySplit = toggle("primary_split", false, this::selectionChanged);
         specularChain = toggle("specular_chain", true, this::selectionChanged);
 
@@ -121,9 +118,7 @@ public final class PtSettings {
         sections = List.of(
             new Section("rendering", List.of(List.of(pathTracing, rayTracedVisibility),
                                              List.of(offlineSnapshot, dlssRr), List.of(dlssMode))),
-            new Section("sampling",
-                        List.of(List.of(misBalance, rouletteLinear), List.of(fresnelLinear),
-                                List.of(primarySplit), List.of(specularChain))),
+            new Section("sampling", List.of(List.of(primarySplit, specularChain))),
             new Section("performance",
                         List.of(List.of(omm, ser), List.of(meshBudget), List.of(meshPaused))),
             new Section("lighting", List.of(List.of(latitude, solarLongitude), List.of(viewFog))),
@@ -161,14 +156,11 @@ public final class PtSettings {
     }
 
     // 对应 voxel_pt::SamplingStrategies 的宿主位掩码。
-    private static final int MIS_BALANCE = 1, ROULETTE_LINEAR = 2, FRESNEL_LINEAR = 4;
-    static final int PRIMARY_SPLIT = 8;
-    private static final int SPECULAR_CHAIN = 16;
+    static final int PRIMARY_SPLIT = 1;
+    private static final int SPECULAR_CHAIN = 2;
 
     int sampling(boolean realtime) {
-        return (misBalance.get() ? MIS_BALANCE : 0) | (rouletteLinear.get() ? ROULETTE_LINEAR : 0) |
-            (fresnelLinear.get() ? FRESNEL_LINEAR : 0) |
-            (realtime && primarySplit.get() ? PRIMARY_SPLIT : 0) |
+        return (realtime && primarySplit.get() ? PRIMARY_SPLIT : 0) |
             (specularChain.get() ? SPECULAR_CHAIN : 0);
     }
 

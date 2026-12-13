@@ -11,7 +11,6 @@ use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section
 
 #[derive(Parser)]
 #[command(about = "Render exported Minecraft terrain with Realtime PT")]
-#[command(group(clap::ArgGroup::new("temporal").args(["dlss_rr","reproject"])))]
 #[command(group(clap::ArgGroup::new("batch").args(["batch_spp","batch_ms"])))]
 struct Args {
     /// Export directory containing scene.bin, catalog.bin and section meshes
@@ -60,17 +59,14 @@ struct Args {
     #[arg(long, default_value_t = 55.)]
     fov: f64,
     /// Use DLSS Ray Reconstruction in Performance mode for each 1 spp frame
-    #[arg(long, conflicts_with = "reproject")]
-    dlss_rr: bool,
-    /// Reuse matching terrain and sky history across frames
     #[arg(long)]
-    reproject: bool,
+    dlss_rr: bool,
     /// Start offset in blocks along the final camera's right axis
     #[arg(
         long,
         default_value_t = 0.,
         allow_hyphen_values = true,
-        requires = "temporal"
+        requires = "dlss_rr"
     )]
     strafe: f32,
     /// Starting yaw offset around world Y in degrees
@@ -78,7 +74,7 @@ struct Args {
         long,
         default_value_t = 0.,
         allow_hyphen_values = true,
-        requires = "temporal"
+        requires = "dlss_rr"
     )]
     yaw: f32,
     /// Sobol power-of-two group size (0 is an alias for 1)
@@ -88,7 +84,7 @@ struct Args {
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["dlss_rr","reproject","spectral_raygen","specular_chain"])]
+    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain"])]
     vcm: bool,
     /// Light paths per iteration
     #[cfg(feature = "vcm")]
@@ -107,19 +103,13 @@ struct Args {
     #[arg(long, requires = "vcm")]
     vcm_caustics: bool,
     /// Sample solar illumination through smooth dielectric chains.
-    #[arg(long, conflicts_with_all = ["spectral_raygen", "dlss_rr"])]
+    #[arg(long, conflicts_with_all = ["dlss_rr"])]
     specular_chain: bool,
-    /// Offline raygen override; pair --spectral-miss when changing the wavelength configuration.
-    #[arg(long, conflicts_with_all=["dlss_rr", "reproject"])]
-    spectral_raygen: Option<PathBuf>,
-    /// Matching environment miss; must share the raygen's channel count and sampling strategy.
-    #[arg(long, requires = "spectral_raygen")]
-    spectral_miss: Option<PathBuf>,
     /// Reuse scene and pipeline for a Cartesian product of exact spp counts and seeds.
-    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["dlss_rr", "reproject", "frames", "batch_ms"])]
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["dlss_rr", "frames", "batch_ms"])]
     batch_spp: Vec<std::num::NonZeroU32>,
     /// Equal wall-clock accumulation budgets, excluding warmup and readback.
-    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["batch_spp", "dlss_rr", "reproject", "frames"])]
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["batch_spp", "dlss_rr", "frames"])]
     batch_ms: Vec<std::num::NonZeroU64>,
     #[arg(long, value_delimiter = ',', requires = "batch")]
     batch_seeds: Vec<u32>,
@@ -260,40 +250,7 @@ fn main() -> Result<()> {
         atlas: export.rgba,
         regions,
     };
-    let mut session = if let Some(path) = &args.spectral_raygen {
-        let code = fs::read(path)?;
-        let dir = path.parent().ok_or("shader has no parent directory")?;
-        if let Some(miss) = &args.spectral_miss {
-            OffscreenPt::with_spectral_program(
-                scene,
-                &atlas,
-                args.validate,
-                &code,
-                &fs::read(miss)?,
-            )?
-        } else if dir.join("callable_0.spv").is_file() {
-            let stages: Vec<Vec<u8>> = (0..7)
-                .map(|i| fs::read(dir.join(format!("callable_{i}.spv"))))
-                .collect::<std::io::Result<_>>()?;
-            let entries = [
-                c"finish_main",
-                c"local_light_main",
-                c"emission_mis_main",
-                c"opaque_main",
-                c"lambert_main",
-                c"dielectric_main",
-                c"source_main",
-            ];
-            let callables: Vec<_> = stages
-                .iter()
-                .zip(entries)
-                .map(|(spirv, entry)| prime_renderer::CallableShader { spirv, entry })
-                .collect();
-            OffscreenPt::with_shader_stages(scene, &atlas, args.validate, &code, &callables)?
-        } else {
-            OffscreenPt::with_raygen(scene, &atlas, args.validate, &code)?
-        }
-    } else if args.specular_chain {
+    let mut session = if args.specular_chain {
         OffscreenPt::with_sampling(
             scene,
             &atlas,
@@ -329,7 +286,6 @@ fn main() -> Result<()> {
     session.set_circular_bloom(!args.no_bloom)?;
     session.set_view_fog(!args.no_view_fog);
     let options = SequenceOptions {
-        reproject: args.reproject,
         strafe_blocks: args.strafe,
         yaw_degrees: args.yaw,
         sample_group: args.sample_group,

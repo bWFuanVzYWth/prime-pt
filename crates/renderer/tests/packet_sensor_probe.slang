@@ -13,12 +13,10 @@ struct Args {
     let p = DispatchRaysIndex().xy;
     let dims = DispatchRaysDimensions().xy;
     let index = p.y * dims.x + p.x;
-    let hero = SPECTRAL_STRATEGY == 2 ? index % SPECTRAL_CHANNELS : 0u;
     let sample_u = (float(index) + 0.5) / float(dims.x * dims.y);
-    let nm = spectral::wavelengths(sample_u, hero);
+    let nm = spectral::wavelengths(sample_u);
     if (args.control.x == 8) {
         float error = 0.;
-#if SPECTRAL_STRATEGY == 1
 #define F(i)                                                                                       \
     {                                                                                              \
         let up = frac(sample_u + float(i) / float(SPECTRAL_CHANNELS));                             \
@@ -27,7 +25,6 @@ struct Args {
     }
         PACKET_EACH(F)
 #undef F
-#endif
         film[p] = float4(error, 0., 0., 1.);
         return;
     }
@@ -49,8 +46,7 @@ struct Args {
 #undef F
     }
     film[p] = float4(
-        spectral::sampled_to_linear_bt709(spectrum / float(SPECTRAL_CHANNELS), nm, sample_u, hero),
-        1.);
+        spectral::sampled_to_linear_bt709(spectrum / float(SPECTRAL_CHANNELS), nm, sample_u), 1.);
 } struct Hit {
     float unused;
 };

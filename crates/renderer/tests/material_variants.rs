@@ -390,7 +390,7 @@ fn mixed_sided_section_preserves_cutout_from_both_sides() -> Result<()> {
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
-fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Result<()> {
+fn static_accumulation_restarts_and_rejects_motion() -> Result<()> {
     use prime_renderer::{OffscreenPt, SequenceOptions};
     use std::num::NonZeroU32;
     let atlas = mers::material_resources(bytemuck::cast_slice(&[8u32, 1, 0, 1, 1, 0]))?;
@@ -399,7 +399,6 @@ fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Resul
     let mut options = SequenceOptions::default();
     session.render_frames(options, two)?;
     let ordinary = session.read_hdr()?;
-    options.reproject = true;
     session.render_frames(options, two)?;
     for (a, b) in session
         .read_hdr()?
@@ -415,18 +414,6 @@ fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Resul
             );
         }
     }
-    // 平面上一个方块正好占 16 像素。终点左侧新露出的条带不应读到旧颜色。
-    options.strafe_blocks = 1.;
-    session.render_frames(options, two)?;
-    let hdr = session.read_hdr()?;
-    for (i, pixel) in hdr.chunks_exact(16).enumerate() {
-        let weight = f32::from_ne_bytes(pixel[12..16].try_into()?);
-        let expected = if i % (WIDTH as usize) < 16 { 1. } else { 2. };
-        assert!(
-            (weight - expected).abs() < 1e-4,
-            "pixel {i} weight {weight}, expected {expected}"
-        );
-    }
     assert_eq!(session.frame_history().accepted_frames(), 2);
     session.invalidate_history(prime_renderer::GlobalReset::ExplicitRequested);
     assert_eq!(session.frame_history().accepted_frames(), 0);
@@ -434,6 +421,9 @@ fn reprojection_preserves_visible_history_and_resets_uncovered_pixels() -> Resul
         session.frame_history().last_reset(),
         Some(prime_renderer::GlobalReset::ExplicitRequested)
     );
+    options.strafe_blocks = 1.;
+    assert!(session.render_frames(options, two).is_err());
+    options.strafe_blocks = 0.;
     session.render_frames(options, NonZeroU32::MIN)?;
     assert!(
         session

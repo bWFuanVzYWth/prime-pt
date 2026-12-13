@@ -60,21 +60,19 @@ fn deep_night_without_fog_does_not_amplify_spectral_tails() -> Result<()> {
 
 fn sky_probe() -> Result<RayDispatch> {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sky_spectrum.spv");
-    let status =
-        std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()))
-            .args([
-                "tests/sky_spectrum.slang",
-                "-target",
-                "spirv",
-                "-profile",
-                "spirv_1_5",
-                "-emit-spirv-directly",
-                "-fvk-use-entrypoint-name",
-                "-O3",
-                "-o",
-            ])
-            .arg(&out)
-            .status()?;
+    let status = shader_build::compiler()
+        .args([
+            "tests/sky_spectrum.slang",
+            "-target",
+            "spirv",
+            "-profile",
+            "spirv_1_5",
+            "-emit-spirv-directly",
+            "-fvk-use-entrypoint-name",
+            "-o",
+        ])
+        .arg(&out)
+        .status()?;
     assert!(status.success());
     let code = std::fs::read(out)?;
     Ok(RayDispatch::new_instanced(

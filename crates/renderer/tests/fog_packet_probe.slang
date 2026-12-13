@@ -25,16 +25,20 @@ func reference_interpolate(atmosphere::Spectrum values, float nm) -> float {
 [[vk::binding(24, 0)]] Texture2D<float4> reference_lookup;
 func reference_native(atmosphere::Spectrum value, SpectralPacket nm) -> SpectralPacket {
     atmosphere::Spectrum transfer = {value.low / reference_observer[472]};
+    uint width, height;
+    reference_lookup.GetDimensions(width, height);
     let scale = reference_observer[471].x * reference_observer[471].y;
     SpectralPacket result = SpectralPacket(0.);
 #define F(i)                                                                                       \
     {                                                                                              \
         let wavelength = packet_lane(nm, i);                                                       \
-        let d65 = reference_lookup                                                                 \
-                      .SampleLevel(                                                                \
-                          reference_sampler,                                                       \
-                          float2((clamp(wavelength - 360., 0., 470.) + 0.5) / 2048., 0.5 / 8.), 0) \
-                      .w;                                                                          \
+        let d65 =                                                                                  \
+            reference_lookup                                                                       \
+                .SampleLevel(reference_sampler,                                                    \
+                             float2((clamp(wavelength - 360., 0., 470.) + 0.5) / float(width),     \
+                                    0.5 / float(height)),                                          \
+                             0)                                                                    \
+                .w;                                                                                \
         packet_set(result, i, reference_interpolate(transfer, wavelength) * d65 * scale);          \
     }
     PACKET_EACH(F)
@@ -53,7 +57,7 @@ func reference_native(atmosphere::Spectrum value, SpectralPacket nm) -> Spectral
     // 相邻像素和帧使用不同波长，覆盖符号与跨 uint4 的包边界。
     publish_view_transport(index, native);
     let sample = wavelength_sample(path_sampler());
-    let nm = spectral::wavelengths(sample.u, sample.hero);
+    let nm = spectral::wavelengths(sample.u);
     SpectralPacket radiance = SpectralPacket(0.3);
     SpectralPacket transmission = SpectralPacket(1.);
 #define F(i)                                                                                       \

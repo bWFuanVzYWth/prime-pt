@@ -12,7 +12,7 @@ mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
 instances = { path = "../instances" }
 terrain = { path = "../terrain" }
-prime_renderer = { path = "../renderer" }
+prime_renderer = { default-features = false, path = "../renderer" }
 laser_engine.workspace = true
 
 bytemuck.workspace = true

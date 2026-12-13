@@ -76,33 +76,31 @@ fn opaque_roof_blocks_all_view_fog_inscattering() -> Result<()> {
 #[ignore = "requires Vulkan RT and runtime atmosphere initialization"]
 fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
     // 消费探针只借用 Params 尾部；由宿主布局生成前缀，不能沿用历史 Air 的偏移。
-    let prefix = std::mem::offset_of!(voxel_pt::Params, rr_jitter);
+    let prefix = std::mem::offset_of!(voxel_pt::Params, view_fog);
     assert_eq!(prefix % 16, 0);
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("view_fog_order.spv");
-    let status =
-        std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()))
-            .args([
-                "tests/view_fog_order.slang",
-                "-target",
-                "spirv",
-                "-profile",
-                "spirv_1_5",
-                "-entry",
-                "raygen_main",
-                "-emit-spirv-directly",
-                "-fvk-use-entrypoint-name",
-                "-O3",
-                "-I",
-                atmosphere::SHADER_DIR,
-                "-I",
-                voxel_pt::SHADER_DIR,
-                "-I",
-                laser_engine::openpbr::SHADER_DIR,
-                "-o",
-            ])
-            .arg(&out)
-            .arg(format!("-DFOG_PREFIX_BLOCKS={}", prefix / 16))
-            .status()?;
+    let status = shader_build::compiler()
+        .args([
+            "tests/view_fog_order.slang",
+            "-target",
+            "spirv",
+            "-profile",
+            "spirv_1_5",
+            "-entry",
+            "raygen_main",
+            "-emit-spirv-directly",
+            "-fvk-use-entrypoint-name",
+            "-I",
+            atmosphere::SHADER_DIR,
+            "-I",
+            voxel_pt::SHADER_DIR,
+            "-I",
+            laser_engine::openpbr::SHADER_DIR,
+            "-o",
+        ])
+        .arg(&out)
+        .arg(format!("-DFOG_PREFIX_BLOCKS={}", prefix / 16))
+        .status()?;
     assert!(status.success());
     let code = std::fs::read(out)?;
     let constants = [prime_renderer::DecodeKey::BLOCK.constants()];
@@ -145,11 +143,7 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
                     ..main
                 }
                 .with_hit_constants(&constants)
-                .with_pre_trace_pass(Some(voxel_pt::view_fog(
-                    features.opacity_micromap,
-                    false,
-                    false,
-                ))),
+                .with_pre_trace_pass(Some(voxel_pt::view_fog(features.opacity_micromap, false))),
                 None,
             )
         },
@@ -187,25 +181,23 @@ fn pre_trace_publishes_current_frame_transport_before_main() -> Result<()> {
 #[ignore = "requires Vulkan RT and runtime atmosphere initialization"]
 fn view_transport_preserves_multiple_scattering_and_avoids_sky_double_count() -> Result<()> {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("view_fog_probe.spv");
-    let status =
-        std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()))
-            .args([
-                "tests/view_fog_probe.slang",
-                "-target",
-                "spirv",
-                "-profile",
-                "spirv_1_5",
-                "-emit-spirv-directly",
-                "-fvk-use-entrypoint-name",
-                "-O3",
-                "-I",
-                atmosphere::SHADER_DIR,
-                "-I",
-                laser_engine::shader_math::SHADER_DIR,
-                "-o",
-            ])
-            .arg(&out)
-            .status()?;
+    let status = shader_build::compiler()
+        .args([
+            "tests/view_fog_probe.slang",
+            "-target",
+            "spirv",
+            "-profile",
+            "spirv_1_5",
+            "-emit-spirv-directly",
+            "-fvk-use-entrypoint-name",
+            "-I",
+            atmosphere::SHADER_DIR,
+            "-I",
+            laser_engine::shader_math::SHADER_DIR,
+            "-o",
+        ])
+        .arg(&out)
+        .status()?;
     assert!(status.success());
     let code = std::fs::read(out)?;
     let mut gpu = RayDispatch::new_instanced(

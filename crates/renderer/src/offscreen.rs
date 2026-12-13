@@ -16,7 +16,6 @@ pub struct SequenceOptions {
     pub sample_group: u32,
     pub seed: u32,
     pub roulette_start: u32,
-    pub reproject: bool,
     pub strafe_blocks: f32,
     pub yaw_degrees: f32,
 }
@@ -27,7 +26,6 @@ impl Default for SequenceOptions {
             sample_group: 256,
             seed: 0,
             roulette_start: 2,
-            reproject: false,
             strafe_blocks: 0.,
             yaw_degrees: 0.,
         }
@@ -59,7 +57,6 @@ pub struct OffscreenPt {
     dispatch: Box<RayDispatch>,
     base: voxel_pt::Params,
     size: [u32; 2],
-    history: [u64; 2],
     temporal: FrameHistory,
     rr: bool,
     #[cfg(feature = "vcm")]
@@ -122,7 +119,7 @@ impl OffscreenPt {
         atlas: &voxel_material::Atlas,
         validate: bool,
     ) -> Result<Self> {
-        Self::create(capture, atlas, validate, false, None, None)
+        Self::create(capture, atlas, validate, false, None)
     }
 
     /// 使用与游戏相同的采样特化和环境 miss。离屏单路径管线不接受首表面路径分裂。
@@ -140,8 +137,7 @@ impl OffscreenPt {
             atlas,
             validate,
             false,
-            Some(replay::ReplayShaders::Sampling(sampling)),
-            None,
+            Some(replay::ReplayShaders::Sampling(&sampling)),
         )
     }
 
@@ -203,7 +199,6 @@ impl OffscreenPt {
             validate,
             false,
             Some(replay::ReplayShaders::Vcm(&setup)),
-            None,
         )
     }
 
@@ -215,66 +210,7 @@ impl OffscreenPt {
         atlas: &voxel_material::Atlas,
         validate: bool,
     ) -> Result<Self> {
-        Self::create(capture, atlas, validate, true, None, None)
-    }
-
-    /// 离屏比较使用调用方独占的 raygen 字节码；只借用至管线创建结束，不改变材质 payload。
-    /// 保留默认 miss；改变波长包配置时须用 `with_spectral_program` 同时替换环境阶段。
-    pub fn with_raygen(
-        capture: ReplayScene,
-        atlas: &voxel_material::Atlas,
-        validate: bool,
-        raygen: &[u8],
-    ) -> Result<Self> {
-        Self::create(
-            capture,
-            atlas,
-            validate,
-            false,
-            Some(replay::ReplayShaders::Pt { raygen, miss: None }),
-            None,
-        )
-    }
-
-    /// 比较内联光谱变体时同时替换环境 miss；两阶段须使用相同通道数与采样策略。
-    /// 字节码仅借用至管线创建结束，不启用 Guide 或视距雾，不改变命中载荷 ABI。
-    pub fn with_spectral_program(
-        capture: ReplayScene,
-        atlas: &voxel_material::Atlas,
-        validate: bool,
-        raygen: &[u8],
-        miss: &[u8],
-    ) -> Result<Self> {
-        Self::create(
-            capture,
-            atlas,
-            validate,
-            false,
-            Some(replay::ReplayShaders::Pt {
-                raygen,
-                miss: Some(miss),
-            }),
-            None,
-        )
-    }
-
-    /// 使用同一波长包/采样策略编译的 raygen 与完整 callable SBT。仅借用至管线创建结束。
-    /// 索引与载荷 ABI 由调用方保证；`with_raygen` 默认不安装 callable，须使用内联 raygen。
-    pub fn with_shader_stages(
-        capture: ReplayScene,
-        atlas: &voxel_material::Atlas,
-        validate: bool,
-        raygen: &[u8],
-        callables: &[laser_engine::vulkan::CallableShader<'_>],
-    ) -> Result<Self> {
-        Self::create(
-            capture,
-            atlas,
-            validate,
-            false,
-            Some(replay::ReplayShaders::Pt { raygen, miss: None }),
-            Some(callables),
-        )
+        Self::create(capture, atlas, validate, true, None)
     }
 
     fn create(
@@ -283,13 +219,12 @@ impl OffscreenPt {
         validate: bool,
         rr: bool,
         shaders: Option<replay::ReplayShaders<'_>>,
-        callables: Option<&[laser_engine::vulkan::CallableShader<'_>]>,
     ) -> Result<Self> {
         let size = capture.extent;
         if size.contains(&0) {
             return Err("empty render extent".into());
         }
-        let (dispatch, Uniforms::Path(base)) = replay::prepare_with_programs(
+        let (dispatch, Uniforms::Path(base)) = replay::prepare(
             Renderer::RealtimePt,
             capture,
             size,
@@ -300,11 +235,8 @@ impl OffscreenPt {
             },
             Some(atlas),
             [0; 2],
-            true,
             rr,
             shaders,
-            None,
-            callables,
         )?
         else {
             unreachable!()
@@ -313,7 +245,6 @@ impl OffscreenPt {
             dispatch,
             base,
             size,
-            history: [0; 2],
             temporal: FrameHistory::default(),
             rr,
             #[cfg(feature = "vcm")]
@@ -396,50 +327,23 @@ impl OffscreenPt {
         {
             return Err("invalid render budget, sampling options or camera motion".into());
         }
-        if !self.rr
-            && !options.reproject
-            && (options.strafe_blocks != 0. || options.yaw_degrees != 0.)
-        {
-            return Err("moving accumulation requires reprojection".into());
-        }
-        #[cfg(feature = "vcm")]
-        if self.vcm.is_some() && options.reproject {
-            return Err("VCM requires a static camera".into());
-        }
-        if !self.rr && options.reproject && self.history[0] == 0 {
-            let n = u64::from(self.size[0]) * u64::from(self.size[1]);
-            if n > u64::from(u32::MAX) / 2 {
-                return Err("history index exceeds shader range".into());
-            }
-            let stride = n * 32;
-            let addr = self.dispatch.allocate_shader_history(2 * stride)?;
-            self.history = [addr, addr + stride];
-        }
-        if self.rr && options.reproject {
-            return Err("RR owns the reconstruction history".into());
+        if !self.rr && (options.strafe_blocks != 0. || options.yaw_degrees != 0.) {
+            return Err("moving camera requires DLSS RR".into());
         }
         let mut p = self.base;
         // 旧序列用零表示逐帧独立。组长一在每帧更换 Sobol 扰乱种子。
         p.sample_group = options.sample_group.max(1);
         p.seed = options.seed;
-        p.use_history = u32::from(options.reproject);
         p.roulette_start = options.roulette_start;
         p.camera = options.camera(self.base.camera, 0.);
         p.previous_camera = p.camera;
-        let mut history = if options.reproject {
-            self.history
-        } else {
-            [0; 2]
-        };
         self.invalidate_history(GlobalReset::ExplicitRequested);
         let mut estimate = Duration::ZERO;
         for warm_frame in 0..3 {
             p.frame = warm_frame;
-            [p.history_write, p.history_read] = history;
             let warm = Instant::now();
             self.sample(&mut p)?;
             estimate = warm.elapsed();
-            history.swap(0, 1);
         }
         self.invalidate_history(GlobalReset::ExplicitRequested);
         let start = Instant::now();
@@ -447,10 +351,7 @@ impl OffscreenPt {
             let (phase, last) = length.step(frame, start.elapsed(), estimate);
             p.previous_camera = p.camera;
             p.camera = options.camera(self.base.camera, phase);
-            p.same_camera = u32::from(p.camera == p.previous_camera);
             p.frame = frame;
-            p.history_write = history[0];
-            p.history_read = history[1];
             let step = Instant::now();
             self.sample(&mut p)?;
             let samples = frame.checked_add(1).ok_or("sample count exhausted")?;
@@ -459,7 +360,6 @@ impl OffscreenPt {
                 return Ok(RenderStats { samples, elapsed });
             }
             estimate = (step.elapsed() + elapsed / samples) / 2;
-            history.swap(0, 1);
         }
         unreachable!()
     }

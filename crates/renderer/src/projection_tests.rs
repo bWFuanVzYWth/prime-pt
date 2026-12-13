@@ -112,79 +112,6 @@ const WALL: u32 = 0;
 const GLASS: u32 = 1;
 const MIRROR: u32 = 2;
 
-#[test]
-#[ignore = "historical eight-band Air ABI; requires a matching pre-relocation reference"]
-fn environment_relocation_matches_frozen_integrator() -> Result<()> {
-    // 旧快照的 Air 为96 B、八个大气节点。物理标定/ABI改变后不能把旧SPIR-V当等价参考。
-    if std::mem::size_of::<voxel_pt::Air>() != 96 || atmosphere::SPECTRAL_WAVELENGTHS_NM.len() != 8
-    {
-        return Err("historical frozen integrator requires the 96-byte/eight-band Air ABI".into());
-    }
-    let reference = std::fs::read(
-        std::env::var_os("PRIME_PT_REFERENCE_RAYGEN").ok_or("missing PRIME_PT_REFERENCE_RAYGEN")?,
-    )?;
-    let atlas = material_fixture()?;
-    let extent = [48, 32];
-    for (name, planes, water) in [
-        ("sky", vec![], false),
-        ("diffuse", vec![(4., false, WALL)], false),
-        (
-            "glass",
-            vec![(2., false, GLASS), (2.2, true, GLASS), (4., false, WALL)],
-            false,
-        ),
-        ("mirror", vec![(2., false, MIRROR)], false),
-        ("water", vec![], true),
-    ] {
-        let render = |old| -> Result<Vec<f32>> {
-            let mut camera = audit_camera(extent, [0.; 2], 0., 0.62);
-            camera[0][3] = f32::from(water);
-            let mut scene = fixture(&planes, camera, extent);
-            scene.world_y = Some(63.);
-            scene.sun = [
-                0.,
-                std::f32::consts::FRAC_1_SQRT_2,
-                -std::f32::consts::FRAC_1_SQRT_2,
-            ];
-            let mut pt = if old {
-                OffscreenPt::with_raygen(scene, &atlas, true, &reference)?
-            } else {
-                OffscreenPt::new(scene, &atlas, true)?
-            };
-            pt.set_view_fog(false);
-            pt.render_frames(Default::default(), 32.try_into()?)?;
-            let bytes = pt.read_hdr()?;
-            pt.close()?;
-            Ok(bytes
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .flat_map(|p| {
-                    p[..12]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|c| f32::from_le_bytes(*c))
-                })
-                .collect())
-        };
-        // 旧 raygen 只消费 miss 的 status/distance；新 miss 的额外光谱结果被忽略。
-        let old = render(true)?;
-        let new = render(false)?;
-        let mut squared = 0.;
-        let mut energy = 0.;
-        for (a, b) in old.iter().zip(&new) {
-            assert!(a.is_finite() && b.is_finite(), "{name}: nonfinite result");
-            squared += (f64::from(*a) - f64::from(*b)).powi(2);
-            energy += f64::from(*a).powi(2);
-        }
-        let relative = (squared / energy.max(1e-30)).sqrt();
-        eprintln!("environment relocation {name}: relative_rmse={relative:.8}");
-        assert!(relative < 0.001, "{name}: relative RMSE {relative}");
-    }
-    Ok(())
-}
-
 fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> ReplayScene {
     let mut positions = Vec::new();
     let mut attributes = vec![planes.len() as u32];
@@ -379,7 +306,6 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
             Some(&atlas),
             [0; 2],
             true,
-            true,
             None,
         )?
         else {
@@ -510,7 +436,6 @@ fn check_glass_occlusion() -> Result<()> {
         RayFeatures::default(),
         Some(&atlas),
         [0; 2],
-        true,
         true,
         None,
     )?
@@ -732,9 +657,9 @@ fn optical_workload(moving: bool) -> Result<()> {
             let dir = std::path::PathBuf::from(dir);
             [
                 if features.shader_reorder {
-                    "raygen_main_omm_ser_hdr_rr.spv"
+                    "raygen_main_omm_ser_rr.spv"
                 } else {
-                    "raygen_main_hdr_rr.spv"
+                    "raygen_main_rr.spv"
                 },
                 if features.opacity_micromap {
                     "raygen_main_omm_guides.spv"
@@ -755,7 +680,7 @@ fn optical_workload(moving: bool) -> Result<()> {
             [v[1].as_slice(), v[2].as_slice(), v[3].as_slice()],
         )
     });
-    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare_with_programs(
+    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare(
         Renderer::RealtimePt,
         scene,
         extent,
@@ -764,10 +689,7 @@ fn optical_workload(moving: bool) -> Result<()> {
         Some(&atlas),
         [0; 2],
         true,
-        true,
-        None,
-        overrides,
-        None,
+        overrides.map(|(raygen, guides)| replay::ReplayShaders::Profile(raygen, guides)),
     )?
     else {
         unreachable!()
@@ -821,127 +743,6 @@ fn optical_workload(moving: bool) -> Result<()> {
     }
     if let Some(file) = std::env::var_os("PRIME_PROFILE_NOISY") {
         std::fs::write(file, gpu.read_reconstruction_noisy()?)?;
-    }
-    gpu.close()?;
-    Ok(())
-}
-
-/// 固定地形、相机、抖动及路径采样身份的单变量消融。诊断签名版与采样/计时版分开编译。
-#[test]
-#[ignore = "requires Vulkan RT; explicit ablation shader directory"]
-fn hardware_noinst_ablation() -> Result<()> {
-    laser_engine::streamline::deploy_test_runtime()?;
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("PRIME_AB_DIR").ok_or("missing PRIME_AB_DIR")?);
-    let validate = std::env::var_os("PRIME_AB_VALIDATE").is_some();
-    let rr = !validate && std::env::var_os("PRIME_AB_RR").is_some();
-    let extent = [1920, 1080];
-    let name = std::env::var("PRIME_AB_SCENE").unwrap_or_else(|_| "cavern".into());
-    let (scene, atlas) = profile_terrain(&name, extent)?;
-    let raygen = std::fs::read(dir.join(if validate {
-        "raygen_validate.spv"
-    } else if rr {
-        "raygen_rr.spv"
-    } else {
-        "raygen_raw.spv"
-    }))?;
-    let entries = [
-        c"finish_main",
-        c"local_light_main",
-        c"emission_mis_main",
-        c"opaque_main",
-        c"lambert_main",
-        c"dielectric_main",
-        c"source_main",
-    ];
-    let stages: Vec<Vec<u8>> = if dir.join("prune-callables").is_file() {
-        Vec::new()
-    } else {
-        (0..7)
-            .map(|i| std::fs::read(dir.join(format!("callable_{i}.spv"))))
-            .collect::<std::io::Result<_>>()?
-    };
-    let callables: Vec<_> = stages
-        .iter()
-        .zip(entries)
-        .map(|(spirv, entry)| CallableShader { spirv, entry })
-        .collect();
-    let guides: Vec<Vec<u8>> = [
-        "raygen_main_omm_guides.spv",
-        "miss_main_guides.spv",
-        "closest_hit_main_guides.spv",
-    ]
-    .iter()
-    .map(|n| std::fs::read(dir.join(n)))
-    .collect::<std::io::Result<_>>()?;
-    let overrides = Some((
-        raygen.as_slice(),
-        [
-            guides[0].as_slice(),
-            guides[1].as_slice(),
-            guides[2].as_slice(),
-        ],
-    ));
-    let (mut gpu, Uniforms::Path(mut p)) = replay::prepare_with_programs(
-        Renderer::RealtimePt,
-        scene,
-        extent,
-        validate,
-        RayFeatures {
-            opacity_micromap: true,
-            shader_reorder: true,
-        },
-        Some(&atlas),
-        [0; 2],
-        false,
-        rr,
-        None,
-        overrides,
-        Some(&callables),
-    )?
-    else {
-        unreachable!()
-    };
-    p.view_fog_enabled = 0;
-    p.use_history = 0;
-    gpu.set_stage_timing(true)?;
-    let frames = std::env::var("PRIME_AB_FRAMES")
-        .unwrap_or_else(|_| if validate { "1" } else { "128" }.into())
-        .parse::<u32>()?;
-    let mut csv = String::from("frame,guide_ms,pt_ms,rr_ms\n");
-    for frame in 0..frames {
-        p.frame = frame;
-        p.history_frames = frame;
-        p.previous_camera = p.camera;
-        if rr {
-            unsafe {
-                p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, Some([0.; 2]))?;
-            }
-        }
-        gpu.submit(bytemuck::bytes_of(&p))?;
-        gpu.wait_for_frame()?;
-        if frame >= 32 {
-            let t = gpu.read_stage_timing()?;
-            csv.push_str(&format!(
-                "{frame},{:.6},{:.6},{:.6}\n",
-                t.guide.as_secs_f64() * 1000.,
-                t.path_trace.as_secs_f64() * 1000.,
-                t.reconstruction.as_secs_f64() * 1000.
-            ));
-        }
-    }
-    if let Some(path) = std::env::var_os("PRIME_AB_RESULT") {
-        let path = std::path::PathBuf::from(path);
-        std::fs::write(path.with_extension("csv"), csv)?;
-        let raw = if rr {
-            gpu.read_reconstruction_noisy()?
-        } else {
-            gpu.read_hdr()?
-        };
-        std::fs::write(
-            path.with_extension(if rr { "rgba16f" } else { "rgba32f" }),
-            raw,
-        )?;
     }
     gpu.close()?;
     Ok(())

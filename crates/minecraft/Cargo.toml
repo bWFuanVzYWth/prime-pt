@@ -1,4 +1,5 @@
 [package]
+build = "../../native_link.rs"
 name = "minecraft"
 version.workspace = true
 edition.workspace = true
@@ -7,15 +8,12 @@ edition.workspace = true
 name = "prime_host_probe"
 crate-type = ["cdylib"]
 
-[[bin]]
-name = "prime_pt"
-path = "src/main.rs"
-
 [features]
 upload-bench = ["prime_pt/upload-bench"]
 
+[build-dependencies]
+shader_build.workspace = true
+
 [dependencies]
 prime_pt = { path = "../prime_pt" }
-prime_renderer = { path = "../renderer" }
-bytemuck.workspace = true
-clap = { version = "4.6", features = ["derive"] }
+prime_renderer = { default-features = false, path = "../renderer" }

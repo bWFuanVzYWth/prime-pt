@@ -414,26 +414,6 @@ impl Terrain {
         }
         Ok(packet.split_at(packet.len() - r.0.len()))
     }
-    /// 已捕获的合法槽只能引用已登记的状态对。新增状态对不改变旧任务的输入；
-    /// 覆盖旧遮挡掩码或更换模型则须先排空依赖旧目录的任务。
-    pub fn changes_captured_rules(&self, packet: &[u8]) -> Result<bool> {
-        if packet.starts_with(&[0; 16]) {
-            return Ok(false);
-        }
-        let mut r = Reader(packet);
-        if r.word()? != 0 || !r.sub()?.0.is_empty() || !r.sub()?.0.is_empty() {
-            return Ok(true);
-        }
-        let mut pairs = r.sub()?;
-        while !pairs.0.is_empty() {
-            let key = (pairs.word()?, pairs.word()?);
-            let mask = pairs.word()?;
-            if self.faces.get(&key).is_some_and(|v| *v != mask) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
     /// 顺序安装本次捕获的目录增量。返回的槽数据只借用输入包。
     pub fn install_catalog_delta<'a>(&mut self, packet: &'a [u8]) -> Result<&'a [u8]> {
         let mut r = Reader(packet);

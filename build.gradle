@@ -27,7 +27,7 @@ java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
 def cargoTarget = providers.environmentVariable('CARGO_TARGET_DIR')
         .map { file(it) }.getOrElse(file('target'))
 def nativeProfile = providers.gradleProperty('nativeProfile').getOrElse('release')
-if (!(nativeProfile in ['release', 'nsight', 'release-lto'])) {
+if (!(nativeProfile in ['release', 'nsight', 'debug'])) {
     throw new GradleException("Unknown nativeProfile: ${nativeProfile}")
 }
 def nativeLibrary = providers.gradleProperty('nativeLibrary')
@@ -51,7 +51,7 @@ if (nativeLibrary.isPresent() && !nativeDll.isFile()) {
 def buildNative = tasks.register('buildNative', Exec) {
     workingDir rootDir
     environment 'CARGO_TARGET_DIR', cargoTarget.absolutePath
-    commandLine 'cargo', 'build', '--locked', '--profile', nativeProfile, '--lib', '-p', 'minecraft'
+    commandLine 'cargo', 'build', '--locked', '--profile', (nativeProfile == 'debug' ? 'dev' : nativeProfile), '--lib', '-p', 'minecraft'
     if (benchDir.isPresent()) args '--features', 'minecraft/upload-bench'
 }
 

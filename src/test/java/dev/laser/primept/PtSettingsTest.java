@@ -44,7 +44,7 @@ class PtSettingsTest {
         assertEquals("-1.25", PtSettings.numberToken(s.exposureSteps.get(), 20));
         assertEquals(-35, s.saturationAdjustment.get());
         assertEquals(1, s.meshRequestLimit());
-        assertEquals(8, s.sampling(true));
+        assertEquals(1, s.sampling(true));
         assertEquals(0, s.sampling(false));
     }
 
@@ -60,15 +60,12 @@ class PtSettingsTest {
 
     @Test
     void samplingBitsMatchVoxelPt() throws IOException {
-        assertEquals(16, load("").sampling(true));
-        for (int bits = 0; bits < 32; ++bits) {
-            var s = load("mis=" + ((bits & 1) != 0 ? "balance" : "power") +
-                         "\nroulette=" + ((bits & 2) != 0 ? "linear" : "sqrt") +
-                         "\nfresnel=" + ((bits & 4) != 0 ? "linear" : "sqrt") +
-                         "\nprimary_split=" + ((bits & 8) != 0 ? "on" : "off") +
-                         "\nspecular_chain=" + ((bits & 16) != 0 ? "on" : "off"));
+        assertEquals(2, load("").sampling(true));
+        for (int bits = 0; bits < 4; ++bits) {
+            var s = load("primary_split=" + ((bits & 1) != 0 ? "on" : "off") +
+                         "\nspecular_chain=" + ((bits & 2) != 0 ? "on" : "off"));
             assertEquals(bits, s.sampling(true));
-            assertEquals(bits & ~8, s.sampling(false));
+            assertEquals(bits & ~1, s.sampling(false));
         }
     }
 
@@ -108,7 +105,7 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(21, count);
+            assertEquals(18, count);
             assertEquals(count + 3, root.getChildren().size());
         }
         for (var args : List.of("primary_split on", "specular_chain off", "dlss_rr auto",

@@ -1,10 +1,14 @@
 [package]
+build = "../../native_link.rs"
 name = "app"
 version.workspace = true
 edition.workspace = true
 
 [features]
 vcm = ["prime_renderer/vcm"]
+
+[build-dependencies]
+shader_build.workspace = true
 
 [dependencies]
 atmosphere = { path = "../../../laser-engine/crates/atmosphere" }

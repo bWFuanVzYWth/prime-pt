@@ -3,25 +3,29 @@ pub use voxel_material::skin_alias;
 use voxel_surface::geometry;
 mod history;
 pub use history::{FrameHistory, GlobalReset};
+#[cfg(feature = "offscreen")]
 mod offscreen;
-#[cfg(all(test, windows))]
+#[cfg(all(test, windows, feature = "offscreen"))]
 mod projection_tests;
 use laser_engine::streamline::Application;
 const APPLICATION: Application<'static> = Application {
     engine_version: c"prime_pt",
     project_id: c"29d665c9-1f37-4e82-bd7b-5a17aac30bcd",
 };
+#[cfg(feature = "offscreen")]
 mod replay;
 pub use geometry::{
     FrameMaterials, PreparedSection, SectionMaterials, quad_lights, static_decode_keys,
 };
 pub use laser_engine::vulkan::{
-    BorrowedDevice, CallableShader, Error as VulkanError, FrameStatus, RayFeatures, RayGeometry,
+    BorrowedDevice, Error as VulkanError, FrameStatus, RayFeatures, RayGeometry,
 };
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 #[cfg(feature = "vcm")]
 pub use offscreen::VcmDiagnostics;
+#[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenPt, SequenceOptions};
+#[cfg(feature = "offscreen")]
 pub use replay::{
     RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
 };
@@ -284,14 +288,10 @@ impl LiveRenderer {
     }
 
     fn frame_mode(&self) -> FrameMode {
-        if self.mode == Renderer::VanillaRt {
-            FrameMode::Single
-        } else if self.sampling.primary_split() {
+        if self.mode == Renderer::RealtimePt && self.sampling.primary_split() {
             FrameMode::PrimarySplit
-        } else if self.rr {
-            FrameMode::Single
         } else {
-            FrameMode::Accumulate
+            FrameMode::Single
         }
     }
 
@@ -320,9 +320,7 @@ impl LiveRenderer {
                     .map(DecodeKey::constants)
                     .collect();
                 let sampling = self.sampling.constants();
-                let mut stages = self
-                    .mode
-                    .stages(features, FrameMode::Accumulate, false, true);
+                let mut stages = self.mode.stages(features, FrameMode::Single, false, true);
                 stages.program.specialization = &sampling;
                 let (program, any_hit) = stages.specialize(&constants);
                 self.dispatch()?.install_native_pipeline(
@@ -404,10 +402,6 @@ impl LiveRenderer {
         self.hit_keys = keys;
         Ok(())
     }
-    /// 在目录换代时上传与当前宿主纹理同代的材质资源。
-    pub fn install_presets(&mut self, packet: &[u8]) -> Result<()> {
-        self.install_material_atlas(Some(mers::material_resources(packet)?))
-    }
     /// 地形撤下后安装生成本代 SBT 键的图集，上传成功才允许几何使用特化记录。
     /// 无预设的资源代清空旧地址，即使两个资源代恰好共用同一批解码键。
     pub fn install_material_atlas(&mut self, presets: Option<voxel_material::Atlas>) -> Result<()> {
@@ -468,19 +462,6 @@ impl LiveRenderer {
         )
     }
 
-    /// 分借同代只读材质和渲染线程独占的上传设备，允许建网与命令录制重叠。
-    pub fn section_upload(&mut self) -> (SectionMaterials<'_>, Option<&mut RayDispatch>) {
-        let materials = SectionMaterials {
-            mode: self.mode.layout(),
-            keys: &self.hit_keys,
-            atlas: self.presets.as_ref(),
-            mapped: self
-                .dispatch
-                .as_ref()
-                .is_some_and(|d| d.micromap_limits().is_some()),
-        };
-        (materials, self.dispatch.as_mut())
-    }
     /// 将 CPU 材质所有权交给构建批次。归还前只能使用已经上传的 GPU 资源绘制。
     pub fn take_frame_materials(&mut self) -> FrameMaterials {
         FrameMaterials {

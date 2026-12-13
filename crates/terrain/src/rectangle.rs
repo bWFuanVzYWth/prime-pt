@@ -70,12 +70,6 @@ pub(super) struct Rules {
 type SquareMaps = [mc_opacity::Coverage; mc_opacity::MAX_REPEAT.ilog2() as usize + 1];
 
 impl super::Terrain {
-    /// 资源目录加载完毕后，收集模型和流体可用的 closest-hit 解码键，按数值排序去重。
-    /// 包含镂空模板启用 OMM 时使用的固定旋转，因而可以在选择 GPU 之前调用。
-    pub fn decode_keys(&self) -> super::Result<Vec<DecodeKey>> {
-        self.material_keys(None)
-    }
-
     /// 只为资源代可达的 UV、材质与几何组合建表，同时保留动态模板和未知组合的解码记录。
     pub fn material_keys(
         &self,

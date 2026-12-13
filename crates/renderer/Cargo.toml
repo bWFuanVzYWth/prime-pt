@@ -4,14 +4,15 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-vcm = ["dep:vcm", "voxel_pt/vcm"]
+default = ["offscreen"]
+offscreen = ["laser_engine/vulkan-standalone"]
+vcm = ["offscreen", "dep:vcm", "voxel_pt/vcm"]
 upload-bench = ["voxel_surface/upload-bench"]
 
 [dependencies]
 voxel_surface = { workspace = true, features = ["geometry"] }
 voxel_material.workspace = true
 vcm = { path = "../../../laser-engine/crates/vcm", features = ["vulkan"], optional = true }
-mers = { path = "../mers" }
 mc_opacity = { path = "../mc_opacity" }
 voxel_pt.workspace = true
 vanilla_rt = { path = "../vanilla_rt" }
@@ -22,5 +23,44 @@ glam = "0.30"
 winit = "0.30.13"
 
 [dev-dependencies]
+offline_pt = { path = "../../../laser-engine/crates/offline_pt" }
+mers = { path = "../mers" }
+shader_build.workspace = true
 terrain = { path = "../terrain" }
 png = "0.18"
+
+[[test]]
+name = "atmosphere"
+required-features = ["offscreen"]
+
+[[test]]
+name = "dielectric"
+required-features = ["offscreen"]
+
+[[test]]
+name = "environment_miss"
+required-features = ["offscreen"]
+
+[[test]]
+name = "local_lighting"
+required-features = ["offscreen"]
+
+[[test]]
+name = "material_variants"
+required-features = ["offscreen"]
+
+[[test]]
+name = "packet_sensor"
+required-features = ["offscreen"]
+
+[[test]]
+name = "vcm_planes"
+required-features = ["vcm"]
+
+[[test]]
+name = "view_fog"
+required-features = ["offscreen"]
+
+[[test]]
+name = "visible_wavelengths"
+required-features = ["offscreen"]

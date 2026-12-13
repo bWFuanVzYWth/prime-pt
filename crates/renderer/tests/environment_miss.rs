@@ -1,17 +1,12 @@
 //! 实际 miss ABI 与移前/移后的雾数学比较；只输出误差，不依赖曝光或最终 PNG。
-use laser_engine::vulkan::{RayDispatch, RayOutput, RayProgram, TriangleInstance, TriangleScene};
+use laser_engine::vulkan::{
+    RayDispatch, RayOutput, RayProgram, RayProgramVariants, TriangleInstance, TriangleScene,
+};
 use prime_renderer::Result;
 
-fn compile(
-    source: &str,
-    suffix: &str,
-    channels: u32,
-    strategy: u32,
-    with_miss: bool,
-) -> Result<Vec<u8>> {
+fn compile(source: &str, suffix: &str, with_miss: bool) -> Result<Vec<u8>> {
     let output = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{suffix}.spv"));
-    let mut command =
-        std::process::Command::new(std::env::var_os("SLANGC").unwrap_or_else(|| "slangc".into()));
+    let mut command = shader_build::compiler();
     command.args([
         source,
         "-target",
@@ -24,8 +19,6 @@ fn compile(
         "raygeneration",
         "-emit-spirv-directly",
         "-fvk-use-entrypoint-name",
-        "-O3",
-        "-g0",
     ]);
     if with_miss {
         command.args([
@@ -42,6 +35,7 @@ fn compile(
     for directory in [
         ".",
         voxel_pt::SHADER_DIR,
+        offline_pt::SHADER_DIR,
         voxel_surface::SHADER_DIR,
         voxel_material::SHADER_DIR,
         atmosphere::SHADER_DIR,
@@ -55,12 +49,7 @@ fn compile(
     ] {
         command.args(["-I", directory]);
     }
-    let result = command
-        .arg(format!("-DSPECTRAL_CHANNELS={channels}"))
-        .arg(format!("-DSPECTRAL_STRATEGY={strategy}"))
-        .arg("-o")
-        .arg(&output)
-        .output()?;
+    let result = command.arg("-o").arg(&output).output()?;
     assert!(
         result.status.success(),
         "{}",
@@ -72,17 +61,27 @@ fn compile(
 #[test]
 #[ignore = "requires Vulkan RT: dielectric chain direction and solid angle density"]
 fn specular_chain_matches_snell_and_solid_angle_jacobian() -> Result<()> {
-    check_transport_probe("tests/specular_chain_probe.slang", "specular-chain")
+    check_transport_probe("tests/specular_chain_probe.slang", "specular-chain", false)
 }
 
 #[test]
 #[ignore = "requires Vulkan RT: first-surface path splitting"]
 fn primary_split_covers_both_lobes_and_preserves_energy() -> Result<()> {
-    check_transport_probe("tests/primary_split_probe.slang", "primary-split")
+    check_transport_probe("tests/primary_split_probe.slang", "primary-split", true)
 }
 
-fn check_transport_probe(source: &str, suffix: &str) -> Result<()> {
-    let code = compile(source, suffix, 4, 1, false)?;
+fn check_transport_probe(source: &str, suffix: &str, split: bool) -> Result<()> {
+    let code = compile(source, suffix, false)?;
+    let program = RayProgram {
+        raygen: &code,
+        specialization: if split { &[0] } else { &[] },
+        ..voxel_pt::program(false, false)
+    };
+    let second = [code.as_slice()];
+    let mut variants = RayProgramVariants::from(program);
+    if split {
+        variants = variants.with_indexed_ray_passes(&second);
+    }
     let mut gpu = RayDispatch::new_instanced(
         None,
         winit::dpi::PhysicalSize::new(8, 6),
@@ -92,14 +91,14 @@ fn check_transport_probe(source: &str, suffix: &str) -> Result<()> {
             storage: &[0; 16],
         },
         &[],
-        RayProgram {
-            raygen: &code,
-            ..voxel_pt::program(false, false)
-        },
+        variants,
         None,
         size_of::<voxel_pt::Params>(),
         RayOutput::Hdr(None),
     )?;
+    if split {
+        voxel_pt::FrameMode::PrimarySplit.prepare_extent(&mut gpu)?;
+    }
     voxel_pt::initialize_tables(&mut gpu)?;
     gpu.set_shared_atlas(1, 1, &[255; 4])?;
     let params: voxel_pt::Params = bytemuck::Zeroable::zeroed();
@@ -119,18 +118,9 @@ fn check_transport_probe(source: &str, suffix: &str) -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan RT: actual environment miss, solar MIS and blocked shadow"]
 fn environment_miss_preserves_sky_sun_and_visibility() -> Result<()> {
-    for (channels, strategy) in (3..=9).map(|n| (n, 1)).chain([(3, 2), (6, 2), (9, 2)]) {
-        check_environment_packet(channels, strategy)?;
-    }
-    Ok(())
-}
-
-fn check_environment_packet(channels: u32, strategy: u32) -> Result<()> {
     let code = compile(
         "tests/environment_miss_probe.slang",
-        &format!("environment-miss-{channels}-{strategy}"),
-        channels,
-        strategy,
+        "environment-miss",
         true,
     )?;
     // z=1 平面只遮挡 probe 的第五种阴影；其余射线均位于 z=0。
@@ -186,7 +176,7 @@ fn check_environment_packet(channels: u32, strategy: u32) -> Result<()> {
                         && value[1] == 0.
                         && value[2].is_finite()
                         && value[2] <= 0.00025,
-                    "channels={channels} strategy={strategy} native={native} frame={frame} pixel={index}: {value:?}"
+                    "four-channel native={native} frame={frame} pixel={index}: {value:?}"
                 );
                 max_relative = max_relative.max(value[0]);
                 max_wavelength_delta = max_wavelength_delta.max(value[2]);
@@ -195,69 +185,56 @@ fn check_environment_packet(channels: u32, strategy: u32) -> Result<()> {
     }
     gpu.close()?;
     println!(
-        "environment channels={channels} strategy={strategy}: relative_error={max_relative:.9}, wavelength_delta_nm={max_wavelength_delta:.9}"
+        "environment four-channel: relative_error={max_relative:.9}, wavelength_delta_nm={max_wavelength_delta:.9}"
     );
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Vulkan RT: all packet widths, sampling strategies and FP32 fog layout"]
+#[ignore = "requires Vulkan RT: four-channel FP32 fog layout"]
 fn projected_fog_matches_inline_transport() -> Result<()> {
-    for strategy in 0..5 {
-        for channels in 3..=9 {
-            if strategy == 2 && channels % 3 != 0 {
-                continue;
-            }
-            let code = compile(
-                "tests/fog_packet_probe.slang",
-                &format!("fog-packet-{strategy}-{channels}"),
-                channels,
-                strategy,
-                false,
-            )?;
-            let mut gpu = RayDispatch::new_instanced(
-                None,
-                winit::dpi::PhysicalSize::new(32, 8),
-                true,
-                TriangleScene {
-                    triangles: &[],
-                    storage: &[0; 16],
-                },
-                &[],
-                RayProgram {
-                    raygen: &code,
-                    ..voxel_pt::program(false, false)
-                },
-                None,
-                size_of::<voxel_pt::Params>(),
-                RayOutput::Hdr(None),
-            )?;
-            voxel_pt::initialize_tables(&mut gpu)?;
-            gpu.set_shared_atlas(1, 1, &[255; 4])?;
-            let stride = (2 * channels).div_ceil(4) * 16;
-            let mut p: voxel_pt::Params = bytemuck::Zeroable::zeroed();
-            p.view_fog = gpu.replace_shader_resources(&vec![0; (stride * 32 * 8) as usize])?;
-            p.view_fog_enabled = 1;
-            p.sample_group = 256;
-            for frame in [0, 17, 255] {
-                p.frame = frame;
-                gpu.submit(bytemuck::bytes_of(&p))?;
-                let image = gpu.read_hdr()?;
-                for pixel in image.as_chunks::<16>().0 {
-                    let value: [f32; 4] = bytemuck::pod_read_unaligned(pixel);
-                    assert!(
-                        value[0].is_finite()
-                            && value[0] < 3e-5
-                            && value[1] == stride as f32
-                            && value[2].is_finite()
-                            && value[2] < 3e-5
-                            && value[3] == 16.,
-                        "strategy={strategy} channels={channels} frame={frame}: {value:?}"
-                    );
-                }
-            }
-            gpu.close()?;
+    let code = compile("tests/fog_packet_probe.slang", "fog-packet", false)?;
+    let mut gpu = RayDispatch::new_instanced(
+        None,
+        winit::dpi::PhysicalSize::new(32, 8),
+        true,
+        TriangleScene {
+            triangles: &[],
+            storage: &[0; 16],
+        },
+        &[],
+        RayProgram {
+            raygen: &code,
+            ..voxel_pt::program(false, false)
+        },
+        None,
+        size_of::<voxel_pt::Params>(),
+        RayOutput::Hdr(None),
+    )?;
+    voxel_pt::initialize_tables(&mut gpu)?;
+    gpu.set_shared_atlas(1, 1, &[255; 4])?;
+    let stride = voxel_pt::VIEW_FOG_BYTES_PER_PIXEL;
+    let mut p: voxel_pt::Params = bytemuck::Zeroable::zeroed();
+    p.view_fog = gpu.replace_shader_resources(&vec![0; (stride * 32 * 8) as usize])?;
+    p.view_fog_enabled = 1;
+    p.sample_group = 256;
+    for frame in [0, 17, 255] {
+        p.frame = frame;
+        gpu.submit(bytemuck::bytes_of(&p))?;
+        let image = gpu.read_hdr()?;
+        for pixel in image.as_chunks::<16>().0 {
+            let value: [f32; 4] = bytemuck::pod_read_unaligned(pixel);
+            assert!(
+                value[0].is_finite()
+                    && value[0] < 3e-5
+                    && value[1] == stride as f32
+                    && value[2].is_finite()
+                    && value[2] < 3e-5
+                    && value[3] == 16.,
+                " frame={frame}: {value:?}"
+            );
         }
     }
+    gpu.close()?;
     Ok(())
 }

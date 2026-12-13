@@ -5,7 +5,6 @@ import spectrum_packet;
 #endif
 struct Probe {
     float4 prefix[FOG_PREFIX_BLOCKS];
-    float2 jitter;
     uint4 *records;
 };
 [[vk::binding(5, 0)]] ConstantBuffer<Probe> probe;
