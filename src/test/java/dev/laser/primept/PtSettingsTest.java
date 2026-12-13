@@ -1,0 +1,110 @@
+package dev.laser.primept;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class PtSettingsTest {
+    @TempDir Path directory;
+
+    private PtSettings load(String preferences) throws IOException {
+        return new PtSettings(
+            Files.writeString(directory.resolve("prime-pt.properties"), preferences));
+    }
+
+    @Test
+    void configUsesCommandTokensAndUnits() throws IOException {
+        var s = load("""
+            path_tracing=off
+            ray_traced_visibility=on
+            mode=offline
+            dlss_rr=off
+            dlss_mode=ultra_performance
+            primary_split=on
+            specular_chain=off
+            exposure_ev=-1.25
+            saturation_adjustment=-35
+            mesh_budget=0
+            """);
+        assertFalse(s.pathTracing.get());
+        assertTrue(s.rayTracedVisibility.get());
+        assertFalse(s.offlineSnapshot.get());
+        assertFalse(s.dlssRr.get());
+        assertEquals(4, s.dlssMode.get().sdkValue);
+        assertEquals(-1.25f, s.exposureEv());
+        assertEquals("-1.25", PtSettings.numberToken(s.exposureSteps.get(), 20));
+        assertEquals(-35, s.saturationAdjustment.get());
+        assertEquals(0, s.meshBudget.get());
+        assertEquals(8, s.sampling(true));
+        assertEquals(0, s.sampling(false));
+    }
+
+    @Test
+    void samplingBitsMatchVoxelPt() throws IOException {
+        assertEquals(16, load("").sampling(true));
+        for (int bits = 0; bits < 32; ++bits) {
+            var s = load("mis=" + ((bits & 1) != 0 ? "balance" : "power") +
+                         "\nroulette=" + ((bits & 2) != 0 ? "linear" : "sqrt") +
+                         "\nfresnel=" + ((bits & 4) != 0 ? "linear" : "sqrt") +
+                         "\nprimary_split=" + ((bits & 8) != 0 ? "on" : "off") +
+                         "\nspecular_chain=" + ((bits & 16) != 0 ? "on" : "off"));
+            assertEquals(bits, s.sampling(true));
+            assertEquals(bits & ~8, s.sampling(false));
+        }
+    }
+
+    @Test
+    void menuCommandsAndTranslationsAgree() throws IOException {
+        var s = load("");
+        var dispatcher = PtCommands.create(s);
+        var root = dispatcher.getRoot().getChild("pt");
+        for (var locale : List.of("en_us", "zh_cn")) {
+            JsonObject translations;
+            try (var input = new InputStreamReader(
+                     getClass().getResourceAsStream("/assets/prime_pt/lang/" + locale + ".json"),
+                     StandardCharsets.UTF_8)) {
+                translations = JsonParser.parseReader(input).getAsJsonObject();
+            }
+            int count = 0;
+            for (var section : s.sections) {
+                assertTrue(translations.has("primept.section." + section.name()));
+                assertTrue(translations.has("primept.command.help." + section.name()));
+                for (var row : section.rows()) {
+                    assertTrue(row.size() == 1 || row.size() == 2);
+                    for (var control : row) {
+                        ++count;
+                        var key = "primept.settings." + control.key();
+                        assertTrue(translations.has(key), key);
+                        assertTrue(translations.has(key + ".tooltip"), key);
+                        var command = root.getChild(control.key());
+                        assertNotNull(command, key);
+                        assertNotNull(command.getCommand(), key);
+                        for (var arg : command.getChildren()) {
+                            if (arg instanceof com.mojang.brigadier.tree.LiteralCommandNode<?> &&
+                                !List.of("on", "off").contains(arg.getName()))
+                                assertTrue(translations.has("primept.value." + arg.getName()),
+                                           arg.getName());
+                        }
+                    }
+                }
+            }
+            assertEquals(20, count);
+            assertEquals(count + 2, root.getChildren().size());
+        }
+        for (var args : List.of("primary_split on", "specular_chain off", "dlss_rr auto",
+                                "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 64")) {
+            var result = dispatcher.parse("pt " + args, null);
+            assertFalse(result.getReader().canRead(), args);
+            assertNotNull(result.getContext().getCommand(), args);
+        }
+    }
+}

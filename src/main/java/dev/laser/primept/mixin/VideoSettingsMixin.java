@@ -1,7 +1,5 @@
 package dev.laser.primept.mixin;
-import dev.laser.primept.ClientSession;
-import dev.laser.primept.DisplaySettings;
-import dev.laser.primept.RenderSettings;
+import dev.laser.primept.PtSettings;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ConfirmScreen;
@@ -20,22 +18,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
     }
     @Inject(method = "addOptions()V", at = @At("HEAD"))
     private void primept$option(CallbackInfo ci) {
-        var render = ((RenderSettings.Owner)options).primept$renderSettings();
-        var display = ((DisplaySettings.Owner)options).primept$displaySettings();
-        var solar = ((DisplaySettings.Owner)options).primept$solarSettings();
-
-        list.addHeader(Component.translatable("primept.section.rendering"));
-        list.addSmall(render.enabled, render.offline, render.dlss, ClientSession.DLSS_QUALITY,
-                      render.vanillaRt);
-        list.addHeader(Component.translatable("primept.section.sampling"));
-        list.addSmall(render.balanceMis, render.linearRoulette, render.linearFresnel,
-                      render.primarySplit, render.specularChain);
-        list.addHeader(Component.translatable("primept.section.performance"));
-        list.addSmall(ClientSession.OMM, ClientSession.SER, ClientSession.BUILD_BUDGET);
-        list.addHeader(Component.translatable("primept.section.lighting"));
-        list.addSmall(solar.latitude, solar.longitude, display.viewFog);
-        list.addHeader(Component.translatable("primept.section.display"));
-        list.addSmall(display.exposure, display.hue, display.saturation, display.bloom);
+        PtSettings.of(options).addOptions(list);
         var title = Component.translatable("primept.settings.reset");
         list.addBig(
             Button.builder(title, button -> primept$confirmReset(title)).width(310).build());
@@ -46,7 +29,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         list.applyUnsavedChanges();
         minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
             if (confirmed)
-                RenderSettings.resetAll(options);
+                PtSettings.of(options).resetAll();
             minecraft.gui.setScreen(
                 confirmed ? new VideoSettingsScreen(lastScreen, minecraft, options) : this);
         }, title, Component.translatable("primept.settings.reset.confirm")));

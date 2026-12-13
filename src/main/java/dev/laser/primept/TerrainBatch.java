@@ -20,7 +20,7 @@ final class TerrainBatch {
     private final TerrainPacket update = new TerrainPacket(true);
 
     // 一个 virtual section 约为 4×4×4 个 Minecraft section；一次请求处理其中的全部脏槽。
-    int update(Minecraft mc, LiveNative gpu, BlockPos player, int budget) throws Throwable {
+    int update(Minecraft mc, LiveNative gpu, BlockPos player, int meshBudget) throws Throwable {
         var nextTexture =
             mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
         boolean reload =
@@ -34,7 +34,7 @@ final class TerrainBatch {
             (mc.options.getEffectiveRenderDistance() << 8) | (radius << 1) | (leaves ? 1 : 0);
         if (reload)
             advance(mc, gpu, player, settings, true);
-        for (int issued = 0; issued < budget; issued++) {
+        for (int issued = 0; issued < meshBudget; issued++) {
             if (!advance(mc, gpu, player, settings, false))
                 break;
         }

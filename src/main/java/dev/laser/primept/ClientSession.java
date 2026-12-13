@@ -5,14 +5,10 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
-import java.io.IOException;
 import java.nio.file.*;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Function;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.OptionInstance;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.attribute.EnvironmentAttributes;
@@ -22,112 +18,14 @@ public final class ClientSession {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("prime_pt");
     private enum Mode { OFF, REALTIME_PT, REALTIME_RR, OFFLINE, VANILLA_RT }
 
-    private static RenderSettings renderSettings(Minecraft mc) {
-        return ((RenderSettings.Owner)mc.options).primept$renderSettings();
-    }
-
-    private static Mode selectedMode(RenderSettings settings) {
-        if (!settings.enabled.get())
-            return settings.vanillaRt.get() ? Mode.VANILLA_RT : Mode.OFF;
-        if (settings.offline.get())
+    private static Mode selectedMode(PtSettings settings) {
+        if (!settings.pathTracing.get())
+            return settings.rayTracedVisibility.get() ? Mode.VANILLA_RT : Mode.OFF;
+        if (settings.offlineSnapshot.get())
             return Mode.OFFLINE;
-        return settings.dlss.get() && !settings.rrUnavailable ? Mode.REALTIME_RR : Mode.REALTIME_PT;
+        return settings.dlssRr.get() && !settings.rrUnavailable ? Mode.REALTIME_RR
+                                                                : Mode.REALTIME_PT;
     }
-    public enum DlssQuality {
-        DLAA(0),
-        QUALITY(1),
-        BALANCED(2),
-        PERFORMANCE(3),
-        ULTRA_PERFORMANCE(4);
-        final int sdkValue;
-        DlssQuality(int sdkValue) {
-            this.sdkValue = sdkValue;
-        }
-        String token() {
-            return name().toLowerCase(Locale.ROOT);
-        }
-    }
-    private static final Path DLSS_CONFIG =
-        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-dlss-quality.txt");
-    private static DlssQuality loadDlssQuality() {
-        try {
-            if (Files.isRegularFile(DLSS_CONFIG))
-                return DlssQuality.valueOf(Files.readString(DLSS_CONFIG).trim());
-        } catch (IOException | IllegalArgumentException error) {
-            LOG.warn("Cannot read DLSS quality", error);
-        }
-        return DlssQuality.PERFORMANCE;
-    }
-    public static final OptionInstance<DlssQuality> DLSS_QUALITY = new OptionInstance<>(
-        "primept.settings.quality",
-        OptionInstance.cachedConstantTooltip(
-            Component.translatable("primept.settings.quality.tooltip")),
-        (caption, value)
-            -> Component.translatable("primept.value.quality." + value.token()),
-        new OptionInstance.Enum<>(
-            List.of(DlssQuality.values()),
-            com.mojang.serialization.Codec.STRING.xmap(DlssQuality::valueOf, DlssQuality::name)),
-        loadDlssQuality(), value -> {
-            try {
-                Files.writeString(DLSS_CONFIG, value.name());
-            } catch (IOException error) {
-                LOG.warn("Cannot save DLSS quality", error);
-            }
-        });
-    public static final OptionInstance<Boolean> OMM = autoOption("omm", "prime-pt-omm.txt");
-    public static final OptionInstance<Boolean> SER = autoOption("ser", "prime-pt-ser.txt");
-    private static OptionInstance<Boolean> autoOption(String key, String filename) {
-        String name = "primept.settings." + key;
-        Path path = FabricLoader.getInstance().getConfigDir().resolve(filename);
-        boolean auto = true;
-        try {
-            if (Files.isRegularFile(path))
-                auto = !Files.readString(path).trim().equalsIgnoreCase("off");
-        } catch (IOException error) {
-            LOG.warn("Cannot read {} setting", name, error);
-        }
-        return new OptionInstance<>(
-            name, OptionInstance.cachedConstantTooltip(Component.translatable(name + ".tooltip")),
-            (caption, enabled)
-                -> Component.translatable(enabled ? "primept.value.auto" : "options.off"),
-            new OptionInstance.Enum<>(List.of(true, false), com.mojang.serialization.Codec.BOOL),
-            auto, enabled -> {
-                reset();
-                try {
-                    Files.writeString(path, enabled ? "auto" : "off");
-                } catch (IOException error) {
-                    LOG.warn("Cannot save {} setting", name, error);
-                }
-            });
-    }
-    private static final Path BUILD_CONFIG =
-        FabricLoader.getInstance().getConfigDir().resolve("prime-pt-build-budget.txt");
-    private static final int MAX_BUILDS = 64;
-    private static int loadBuildBudget() {
-        try {
-            if (Files.isRegularFile(BUILD_CONFIG))
-                return Math.clamp(Integer.parseInt(Files.readString(BUILD_CONFIG).trim()), 0,
-                                  MAX_BUILDS);
-        } catch (IOException | NumberFormatException error) {
-            LOG.warn("Cannot read build budget", error);
-        }
-        return 8;
-    }
-
-    // 一个 virtual section 约含 4×4×4 个 Minecraft section。
-    public static final OptionInstance<Integer> BUILD_BUDGET = new OptionInstance<>(
-        "primept.settings.build_budget",
-        OptionInstance.cachedConstantTooltip(
-            Component.translatable("primept.settings.build_budget.tooltip")),
-        (caption, value)
-            -> Component.translatable("options.generic_value", caption, value),
-        new OptionInstance.IntRange(0, MAX_BUILDS), loadBuildBudget(), value -> {
-            try {
-                Files.writeString(BUILD_CONFIG, value.toString());
-            } catch (IOException error) {
-                LOG.warn("Cannot save build budget", error);
-            }
-        });
     private static TerrainBatch batch;
     private static LiveNative gpu;
     private static DynamicCapture dynamic;
@@ -177,7 +75,7 @@ public final class ClientSession {
             }
             return false;
         }
-        var settings = renderSettings(mc);
+        var settings = PtSettings.of(mc.options);
         var mode = selectedMode(settings);
         if (mode == Mode.OFF || failed)
             return false;
@@ -194,9 +92,9 @@ public final class ClientSession {
                       com.mojang.renderpearl.backend.vulkan.VulkanDevice device) ||
                     !HostTracing.enabled(device))
                     return false;
-                boolean omm =
-                    OMM.get() && device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
-                boolean ser = SER.get() && HostTracing.serEnabled(device);
+                boolean omm = settings.omm.get() &&
+                              device.vkDevice().getCapabilities().VK_EXT_opacity_micromap;
+                boolean ser = settings.ser.get() && HostTracing.serEnabled(device);
                 if (mode == Mode.REALTIME_RR && !HostTracing.rrEnabled(device)) {
                     settings.rrUnavailable = true;
                     mode = Mode.REALTIME_PT;
@@ -216,6 +114,10 @@ public final class ClientSession {
             dynamic = next;
             LOG.info("Prepared {} scene (opacity micromaps {}, shader execution reordering {})",
                      liveMode, gpu.omm ? "on" : "off", gpu.ser ? "on" : "off");
+            if (liveMode == Mode.REALTIME_PT || liveMode == Mode.REALTIME_RR)
+                LOG.info("primary_split={} specular_chain={} mesh_budget={}",
+                         settings.primarySplit.get() ? "on" : "off",
+                         settings.specularChain.get() ? "on" : "off", settings.meshBudget.get());
             return true;
         } catch (Throwable error) {
             fail(error);
@@ -238,13 +140,13 @@ public final class ClientSession {
         return action.apply(gpu);
     }
 
-    private static boolean compatible(LiveNative session, Mode mode, RenderSettings settings) {
+    private static boolean compatible(LiveNative session, Mode mode, PtSettings settings) {
         return switch (mode) {
             case OFF -> false;
             case VANILLA_RT -> !session.physical;
             case OFFLINE ->
                 session.physical &&
-                    (session.sampling & ~RenderSettings.PRIMARY_SPLIT) == settings.sampling(false);
+                    (session.sampling & ~PtSettings.PRIMARY_SPLIT) == settings.sampling(false);
             case REALTIME_PT, REALTIME_RR ->
                 session.physical &&session.rr == (mode == Mode.REALTIME_RR) &&
                     session.sampling == settings.sampling(true);
@@ -252,7 +154,7 @@ public final class ClientSession {
     }
 
     /** 离线复用当前 PT 会话。暂存的实时专用设置在返回实时模式时才检查。 */
-    static void selectionChanged(RenderSettings settings) {
+    static void selectionChanged(PtSettings settings) {
         withSession(session -> {
             var selected = selectedMode(settings);
             if (session == null || !compatible(session, selected, settings)) {
@@ -322,9 +224,9 @@ public final class ClientSession {
     /** 世界切换结束当前快照并恢复持续更新。 */
     public static synchronized void worldChanged() {
         reset();
-        var settings = renderSettings(Minecraft.getInstance());
+        var settings = PtSettings.of(Minecraft.getInstance().options);
         settings.rrUnavailable = false;
-        settings.offline.set(false);
+        settings.offlineSnapshot.widget().set(false);
     }
 
     public static boolean hideSnapshotHands() {
@@ -406,7 +308,9 @@ public final class ClientSession {
             return;
         try {
             var player = mc.player.blockPosition();
-            int settings = snapshotActive ? 0 : batch.update(mc, gpu, player, BUILD_BUDGET.get());
+            var settings = PtSettings.of(mc.options);
+            int terrainSettings =
+                snapshotActive ? 0 : batch.update(mc, gpu, player, settings.meshBudget.get());
 
             var color = (VulkanGpuTexture)target.getColorTexture();
             var depth = (VulkanGpuTexture)target.getDepthTexture();
@@ -439,19 +343,17 @@ public final class ClientSession {
                 case WATER -> 1;
                 default -> 0;
             });
-            camera.putInt(DLSS_QUALITY.get().sdkValue);
-            var display = ((DisplaySettings.Owner)mc.options).primept$displaySettings();
-            camera.putFloat(display.hue.get() / 100.0f);
-            camera.putFloat(display.saturation.get() / 100.0f);
-            camera.putInt(display.bloom.get() ? 1 : 0);
-            var solar = ((DisplaySettings.Owner)mc.options).primept$solarSettings();
+            camera.putInt(settings.dlssMode.get().sdkValue);
+            camera.putFloat(settings.hueRecovery.get() / 100.0f);
+            camera.putFloat(settings.saturationAdjustment.get() / 100.0f);
+            camera.putInt(settings.bloom.get() ? 1 : 0);
             // 0 tick 为当地 6:00，6000 tick 为正午。先取一天内余数，避免长存档损失精度。
-            double solarTicks = solar.ticks(mc.level, levelState.worldPartialTicks);
+            double solarTicks = settings.solarClock.ticks(mc.level, levelState.worldPartialTicks);
             camera.putFloat((float)((solarTicks - 6000.0) * (2.0 * Math.PI / 24000.0)));
-            camera.putInt(solar.latitude.get());
-            camera.putInt(solar.longitude.get());
-            camera.putInt(display.viewFog.get() ? 1 : 0);
-            camera.putInt(liveMode == Mode.OFFLINE ? 1 : 0).putFloat(display.exposureEv());
+            camera.putInt(settings.latitude.get());
+            camera.putInt(settings.solarLongitude.get());
+            camera.putInt(settings.viewFog.get() ? 1 : 0);
+            camera.putInt(liveMode == Mode.OFFLINE ? 1 : 0).putFloat(settings.exposureEv());
             var liveAtlases = new VulkanGpuTextureView[] {
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),
@@ -459,29 +361,29 @@ public final class ClientSession {
             var atlases = snapshotActive ? snapshotAtlases.views : List.of(liveAtlases);
             // 在借出附件前提交宿主此前录制的命令，保持同一队列的执行顺序。
             RenderSystem.getDevice().createCommandEncoder().submit();
-            int drawn = gpu.frame(camera.rewind(), color.vkImage(), depth.vkImage(),
-                                  atlases.get(0).vkImageView(), atlases.get(1).vkImageView(),
-                                  atlases.get(2).vkImageView(),
-                                  gpu.physical ? VanillaMaterials.ticks(mc) : 0L, dynamic.bytes(),
-                                  target.width, target.height, player, settings,
-                                  mc.level.getMinSectionY(), mc.level.getMaxSectionY());
-            if (drawn == LiveNative.RR_UNAVAILABLE) {
-                renderSettings(mc).rrUnavailable = true;
+            int frameStatus = gpu.frame(
+                camera.rewind(), color.vkImage(), depth.vkImage(), atlases.get(0).vkImageView(),
+                atlases.get(1).vkImageView(), atlases.get(2).vkImageView(),
+                gpu.physical ? VanillaMaterials.ticks(mc) : 0L, dynamic.bytes(), target.width,
+                target.height, player, terrainSettings, mc.level.getMinSectionY(),
+                mc.level.getMaxSectionY());
+            if (frameStatus == LiveNative.RR_UNAVAILABLE) {
+                settings.rrUnavailable = true;
                 reset();
                 LOG.warn("DLSS RR unavailable at runtime, retrying with native PT");
                 return;
             }
-            if (drawn != 0) {
-                if (drawn == 2 && !snapshotActive) {
+            if (frameStatus > 0) {
+                if (frameStatus == LiveNative.FRAME_SNAPSHOT && !snapshotActive) {
                     releaseSnapshotAtlases();
                     snapshotAtlases = SnapshotAtlases.copy(liveAtlases);
-                } else if (drawn == 1) {
+                } else if (frameStatus == LiveNative.FRAME_LIVE) {
                     releaseSnapshotAtlases();
                 }
-                snapshotActive = drawn == 2;
+                snapshotActive = frameStatus == LiveNative.FRAME_SNAPSHOT;
             }
             var connection = mc.getConnection();
-            if (drawn != 0 && connection != null && mc.level.hasChunkAt(state.blockPos)) {
+            if (frameStatus > 0 && connection != null && mc.level.hasChunkAt(state.blockPos)) {
                 var ready = connection.getPlayerCompiledSectionCallback();
                 if (ready != null)
                     ready.run();

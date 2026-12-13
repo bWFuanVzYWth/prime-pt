@@ -125,7 +125,7 @@ impl OffscreenPt {
         Self::create(capture, atlas, validate, false, None, None)
     }
 
-    /// 使用与游戏相同的采样特化和环境 miss。离屏单路径管线不接受首面双 pass。
+    /// 使用与游戏相同的采样特化和环境 miss。离屏单路径管线不接受首表面路径分裂。
     pub fn with_sampling(
         capture: ReplayScene,
         atlas: &voxel_material::Atlas,
@@ -133,7 +133,7 @@ impl OffscreenPt {
         sampling: super::SamplingStrategies,
     ) -> Result<Self> {
         if sampling.primary_split() {
-            return Err("primary split requires the realtime two-pass pipeline".into());
+            return Err("primary_split requires the real-time two-pass pipeline".into());
         }
         Self::create(
             capture,

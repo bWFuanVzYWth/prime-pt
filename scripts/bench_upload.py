@@ -78,9 +78,10 @@ def run(args):
             shutil.copytree(args.world / "datapacks", host / "datapacks")
         (game / "config").mkdir()
         # 固定上传基准的 1 spp 原生 PT 工作量，避免游戏首选项改变历史对比。
-        (game / "config/prime-pt-render.properties").write_text(
-            "enabled=true\ndlss=false\nprimary_2spp=false\nspecular_chain=false\n", encoding="ascii")
-        (game / "config/prime-pt-build-budget.txt").write_text(str(args.budget), encoding="ascii")
+        settings = {"path_tracing": "on", "dlss_rr": "off", "primary_split": "off",
+                    "specular_chain": "off", "mesh_budget": args.mesh_budget}
+        (game / "config/prime-pt.properties").write_text(
+            "".join(f"{key}={value}\n" for key, value in settings.items()), encoding="ascii")
         (game / "options.txt").write_text(
             'preferredGraphicsBackend:"vulkan"\nrenderDistance:8\nsimulationDistance:5\n'
             'maxFps:260\nenableVsync:false\npauseOnLostFocus:false\nonboardAccessibility:false\n'
@@ -111,6 +112,9 @@ def run(args):
         gpu = re.search(r"Using graphics device: (.*)", messages)
         scene = re.search(r"Prepared REALTIME_PT scene \((.*?)\)", messages)
         binary = re.search(r"prime_bench_native ([0-9a-f]{64})", messages)
+        expected = rf"primary_split=off specular_chain=off mesh_budget={args.mesh_budget}\b"
+        if not scene or not re.search(expected, messages):
+            raise RuntimeError("upload benchmark requires native PT with primary_split and specular_chain off at the requested mesh budget")
         if not binary:
             raise RuntimeError("missing benchmark DLL fingerprint")
         slots, bands, kernels, template_cells = native_distributions(messages, args.verify_capture, frames)
@@ -120,9 +124,9 @@ def run(args):
         core_equivalents = sum(f["cpu_ns"] for f in frames) / sum(f["gap_ns"] for f in frames)
         fixture = {"stones": info["stones"]} if args.scene == "stone" else {"scene": "mixed", "occupied": info["stones"]}
         return {
-            "workload": {"version": 1, "seed": args.seed, "blocks": 256**3, **fixture,
-                         "sections": 64, "budget": args.budget, "mode": "REALTIME_PT",
-                         "gpu": gpu[1].strip() if gpu else None, "features": scene[1] if scene else None,
+            "workload": {"version": 2, "seed": args.seed, "blocks": 256**3, **fixture,
+                         "sections": 64, "mode": "realtime", **settings,
+                         "gpu": gpu[1].strip() if gpu else None, "features": scene[1],
                          "cpu": platform.processor(), "host": args.world.name},
             "total_ms": info["total_ns"] / 1e6, "sections_per_second": 64e9 / info["total_ns"],
             "final_fence_ms": info["drain_ns"] / 1e6,
@@ -156,7 +160,7 @@ def main():
     parser.add_argument("--verify-capture", action="store_true", help="计时后用原版方块、颜色和遮挡规则对照原生解码")
     parser.add_argument("--scene", choices=("stone", "mixed"), default="stone", help="相同占用分布的石头或混合地形")
     parser.add_argument("--seed", type=int, default=227)
-    parser.add_argument("--budget", type=int, choices=range(1, 65), default=2)
+    parser.add_argument("--mesh-budget", type=int, choices=range(1, 65), default=2)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--max-regression-pct", type=float,

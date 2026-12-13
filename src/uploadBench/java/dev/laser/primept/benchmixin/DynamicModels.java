@@ -14,7 +14,8 @@ abstract class DynamicModels {
     @Inject(method = "extract", at = @At("RETURN"))
     private void verifyModels(Camera camera, float ticks, ParticlesRenderState particles,
                               CameraRenderState cameraState, PlayerRenderState playerState,
-                              CallbackInfo ci) throws ReflectiveOperationException {
+                              boolean viewHands, CallbackInfo ci)
+        throws ReflectiveOperationException {
         if (!modelsChecked) {
             try {
                 DynamicModelChecks.verify((DynamicCapture)(Object)this, cameraState, playerState);

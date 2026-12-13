@@ -72,13 +72,17 @@ fn compile(
 #[test]
 #[ignore = "requires Vulkan RT: dielectric chain direction and solid angle density"]
 fn specular_chain_matches_snell_and_solid_angle_jacobian() -> Result<()> {
-    let code = compile(
-        "tests/specular_chain_probe.slang",
-        "specular-chain",
-        4,
-        1,
-        false,
-    )?;
+    check_transport_probe("tests/specular_chain_probe.slang", "specular-chain")
+}
+
+#[test]
+#[ignore = "requires Vulkan RT: first-surface path splitting"]
+fn primary_split_covers_both_lobes_and_preserves_energy() -> Result<()> {
+    check_transport_probe("tests/primary_split_probe.slang", "primary-split")
+}
+
+fn check_transport_probe(source: &str, suffix: &str) -> Result<()> {
+    let code = compile(source, suffix, 4, 1, false)?;
     let mut gpu = RayDispatch::new_instanced(
         None,
         winit::dpi::PhysicalSize::new(8, 6),

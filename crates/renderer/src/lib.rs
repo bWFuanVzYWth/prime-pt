@@ -137,9 +137,9 @@ pub struct CameraSnapshot {
     face_light: [f32; 6],
     sun: [f32; 3],
     underwater: u32,
-    dlss_quality: u32,
-    hue_compensation: f32,
-    saturation_compensation: f32,
+    dlss_mode: u32,
+    hue_recovery: f32,
+    saturation_adjustment: f32,
     circular_bloom: u32,
     solar_hour_angle: f32,
     solar_latitude: i32,
@@ -152,8 +152,9 @@ pub struct CameraSnapshot {
 // 与 Java LiveNative 的原生相机缓冲区一致。
 const _: () = {
     assert!(size_of::<CameraSnapshot>() == 232);
-    assert!(std::mem::offset_of!(CameraSnapshot, hue_compensation) == 196);
-    assert!(std::mem::offset_of!(CameraSnapshot, saturation_compensation) == 200);
+    assert!(std::mem::offset_of!(CameraSnapshot, dlss_mode) == 192);
+    assert!(std::mem::offset_of!(CameraSnapshot, hue_recovery) == 196);
+    assert!(std::mem::offset_of!(CameraSnapshot, saturation_adjustment) == 200);
     assert!(std::mem::offset_of!(CameraSnapshot, circular_bloom) == 204);
     assert!(std::mem::offset_of!(CameraSnapshot, solar_hour_angle) == 208);
     assert!(std::mem::offset_of!(CameraSnapshot, solar_latitude) == 212);
@@ -178,8 +179,8 @@ impl CameraSnapshot {
     /// 快照只接收显示端的调节，光照、相机与视距雾随捕获帧固定。
     pub fn update_snapshot_display(&mut self, live: &Self) {
         self.exposure_ev = live.exposure_ev;
-        self.hue_compensation = live.hue_compensation;
-        self.saturation_compensation = live.saturation_compensation;
+        self.hue_recovery = live.hue_recovery;
+        self.saturation_adjustment = live.saturation_adjustment;
     }
 
     fn display_settings(&self) -> Result<laser_engine::drt::PrimeDrtSettings> {
@@ -187,8 +188,8 @@ impl CameraSnapshot {
         let [exposure, _, _, compression] = PrimeDrtSettings::DEFAULT.to_array();
         Ok(PrimeDrtSettings::new(
             exposure * self.exposure_ev.exp2(),
-            self.hue_compensation,
-            self.saturation_compensation,
+            self.hue_recovery,
+            self.saturation_adjustment,
             compression,
         )?)
     }
@@ -241,7 +242,7 @@ pub struct LiveRenderer {
     rr: bool,
     snapshot: bool,
     native_installed: bool,
-    rr_quality: laser_engine::streamline::Quality,
+    dlss_mode: laser_engine::streamline::Quality,
     previous_view: Option<(voxel_surface::Camera, [i32; 3])>,
     frame: u32,
     history: FrameHistory,
@@ -300,7 +301,7 @@ impl LiveRenderer {
     }
 
     // 离线只使用单样本全分辨率累积。RR 的导引、雾和显示入口依赖输入尺寸和 film 格式，
-    // 首次切换才为同一套材质键创建原生管线。普通双样本管线可直接使用单路径入口。
+    // 首次切换才为同一套材质键创建原生管线。原生分辨率的首表面路径分裂管线可直接使用单路径入口。
     fn select_snapshot(&mut self, snapshot: bool) -> Result<()> {
         if snapshot == self.snapshot {
             return Ok(());
@@ -561,10 +562,10 @@ impl LiveRenderer {
             self.frame_mode().prepare_extent(self.dispatch()?)?;
         }
         if self.rr && !snapshot {
-            let quality = laser_engine::streamline::Quality::try_from(camera.dlss_quality)?;
-            if self.rr_quality != quality {
+            let dlss_mode = laser_engine::streamline::Quality::try_from(camera.dlss_mode)?;
+            if self.dlss_mode != dlss_mode {
                 self.invalidate_history(GlobalReset::RenderDomainChanged);
-                self.rr_quality = quality;
+                self.dlss_mode = dlss_mode;
             }
         }
         let sun = if self.mode == Renderer::RealtimePt && camera.sun != [0.; 3] {
@@ -627,8 +628,8 @@ impl LiveRenderer {
                     p.previous_camera = previous;
                 }
                 unsafe {
-                    let quality = self.rr_quality;
-                    p.prepare_rr(self.dispatch()?, APPLICATION, quality, p.frame, None)?;
+                    let dlss_mode = self.dlss_mode;
+                    p.prepare_rr(self.dispatch()?, APPLICATION, dlss_mode, p.frame, None)?;
                 }
                 #[cfg(feature = "upload-bench")]
                 {
@@ -693,8 +694,8 @@ mod tests {
         for (ev, expected) in [(0., 1.), (-4., 0.0625), (1., 2.), (4., 16.)] {
             let live = CameraSnapshot {
                 exposure_ev: ev,
-                hue_compensation: 0.7,
-                saturation_compensation: -0.2,
+                hue_recovery: 0.7,
+                saturation_adjustment: -0.2,
                 ..Default::default()
             };
             frozen.update_snapshot_display(&live);

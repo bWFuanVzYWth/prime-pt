@@ -109,7 +109,7 @@ fn render_sun(
 
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
-fn solar_chain_preserves_direct_and_specular_paths() -> Result<()> {
+fn specular_chain_preserves_direct_and_specular_paths() -> Result<()> {
     // 正午太阳在两个坐标面上，四个镜像盘完全重合。漏加重叠密度会亮到约四倍。
     let sun = [0., 1., 0.];
     let glass = (1 << 28) | 0xffffff;

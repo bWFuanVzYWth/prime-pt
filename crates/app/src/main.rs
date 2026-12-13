@@ -11,7 +11,7 @@ use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section
 
 #[derive(Parser)]
 #[command(about = "Render exported Minecraft terrain with Realtime PT")]
-#[command(group(clap::ArgGroup::new("temporal").args(["rr","reproject"])))]
+#[command(group(clap::ArgGroup::new("temporal").args(["dlss_rr","reproject"])))]
 #[command(group(clap::ArgGroup::new("batch").args(["batch_spp","batch_ms"])))]
 struct Args {
     /// Export directory containing scene.bin, catalog.bin and section meshes
@@ -59,9 +59,9 @@ struct Args {
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
-    /// Denoise each 1 spp frame with DLSS Ray Reconstruction in Performance mode
+    /// Use DLSS Ray Reconstruction in Performance mode for each 1 spp frame
     #[arg(long, conflicts_with = "reproject")]
-    rr: bool,
+    dlss_rr: bool,
     /// Reuse matching terrain and sky history across frames
     #[arg(long)]
     reproject: bool,
@@ -88,7 +88,7 @@ struct Args {
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["rr","reproject","spectral_raygen","specular_chain"])]
+    #[arg(long, conflicts_with_all=["dlss_rr","reproject","spectral_raygen","specular_chain"])]
     vcm: bool,
     /// Light paths per iteration
     #[cfg(feature = "vcm")]
@@ -107,19 +107,19 @@ struct Args {
     #[arg(long, requires = "vcm")]
     vcm_caustics: bool,
     /// Sample solar illumination through smooth dielectric chains.
-    #[arg(long, conflicts_with_all = ["spectral_raygen", "rr"])]
+    #[arg(long, conflicts_with_all = ["spectral_raygen", "dlss_rr"])]
     specular_chain: bool,
     /// Offline raygen override; pair --spectral-miss when changing the wavelength configuration.
-    #[arg(long, conflicts_with_all=["rr", "reproject"])]
+    #[arg(long, conflicts_with_all=["dlss_rr", "reproject"])]
     spectral_raygen: Option<PathBuf>,
     /// Matching environment miss; must share the raygen's channel count and sampling strategy.
     #[arg(long, requires = "spectral_raygen")]
     spectral_miss: Option<PathBuf>,
     /// Reuse scene and pipeline for a Cartesian product of exact spp counts and seeds.
-    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["rr", "reproject", "frames", "batch_ms"])]
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["dlss_rr", "reproject", "frames", "batch_ms"])]
     batch_spp: Vec<std::num::NonZeroU32>,
     /// Equal wall-clock accumulation budgets, excluding warmup and readback.
-    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["batch_spp", "rr", "reproject", "frames"])]
+    #[arg(long, value_delimiter=',', requires="batch_seeds", conflicts_with_all=["batch_spp", "dlss_rr", "reproject", "frames"])]
     batch_ms: Vec<std::num::NonZeroU64>,
     #[arg(long, value_delimiter = ',', requires = "batch")]
     batch_seeds: Vec<u32>,
@@ -300,7 +300,7 @@ fn main() -> Result<()> {
             args.validate,
             prime_renderer::SamplingStrategies::default().with_specular_chain(),
         )?
-    } else if args.rr {
+    } else if args.dlss_rr {
         unsafe { OffscreenPt::new_rr(scene, &atlas, args.validate)? }
     } else {
         #[cfg(feature = "vcm")]

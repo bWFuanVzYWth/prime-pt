@@ -9,7 +9,15 @@ version = '0.1.0'
 group = 'dev.laser'
 base { archivesName = 'prime-pt' }
 repositories { mavenCentral() }
+tasks.named('test') {
+    useJUnitPlatform()
+    workingDir = layout.buildDirectory.dir('settings-test').get().asFile
+    doFirst { workingDir.mkdirs() }
+}
+
 dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'
     minecraft 'com.mojang:minecraft:26.3'
     implementation 'net.fabricmc:fabric-loader:0.19.5'
     include(implementation('net.fabricmc.fabric-api:fabric-resource-loader-v1:3.0.4+fcdff87f5d'))

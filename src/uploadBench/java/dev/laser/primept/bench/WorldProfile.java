@@ -22,7 +22,7 @@ public final class WorldProfile {
     }
     private static final int WORDS = 31;
     private static final String HEADER =
-        "epoch_ms elapsed_ns gap_ns cpu_ns render_cpu_ns budget distance columns x y z "
+        "epoch_ms elapsed_ns gap_ns cpu_ns render_cpu_ns mesh_budget distance columns x y z "
         + "capture_ns plan_ns plans response_ns packets missing bytes draw_ns event_ns events "
         + "visible host_upload_ns mesh_peak_ns merge_peak_ns assemble_peak_ns material_peak_ns "
         + "batch_ns fence_ns decode_ns route_ns encode_ns concat_ns quads groups attr_bytes "
@@ -50,7 +50,7 @@ public final class WorldProfile {
                     .bindTo(app);
     }
     /** 从进图的首个有效构建帧开始，25 秒后让服务端移动玩家，再观察 35 秒。 */
-    public void begin(Minecraft mc, BlockPos pos, int budget) throws IOException {
+    public void begin(Minecraft mc, BlockPos pos, int meshBudget) throws IOException {
         if (finished || (start == 0 && mc.options.getEffectiveRenderDistance() != 32))
             return;
         long now = System.nanoTime(), process = os.getProcessCpuTime(),
@@ -88,7 +88,7 @@ public final class WorldProfile {
         row = new long[22 + WORDS];
         row[0] = System.currentTimeMillis();
         row[1] = elapsed;
-        row[5] = budget;
+        row[5] = meshBudget;
         row[6] = mc.options.getEffectiveRenderDistance();
         row[7] = mc.level.getChunkSource().getLoadedChunksCount();
         row[8] = pos.getX();

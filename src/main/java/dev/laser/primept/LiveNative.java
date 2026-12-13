@@ -9,7 +9,8 @@ import java.nio.file.*;
 import net.fabricmc.loader.api.FabricLoader;
 
 final class LiveNative implements AutoCloseable {
-    static final int RR_UNAVAILABLE = -2;
+    // prime_frame 的正值表示已提交，0 表示尚无画面，负值表示失败。
+    static final int FRAME_LIVE = 1, FRAME_SNAPSHOT = 2, RR_UNAVAILABLE = -2;
     private static final String[] RR_LIBRARIES = {"sl.interposer.dll", "sl.common.dll",
                                                   "sl.dlss_d.dll", "nvngx_dlssd.dll"};
     private final Arena arena = Arena.ofShared();
@@ -159,7 +160,7 @@ final class LiveNative implements AutoCloseable {
             MemorySegment.ofBuffer(features), features.remaining(), width, height, player.getX(),
             player.getY(), player.getZ(), settings, minY, maxY);
         if (status < 0 && !(rr && status == RR_UNAVAILABLE))
-            throw new IllegalStateException("First-hit dispatch failed");
+            throw new IllegalStateException("Prime frame dispatch failed: " + status);
         return status;
     }
 

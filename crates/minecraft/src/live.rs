@@ -163,7 +163,8 @@ pub unsafe extern "C" fn prime_save_exr(app: *mut App, path: *const std::ffi::c_
     )
 }
 
-/// 绘制到本帧宿主附件。-2 表示 SDK 失败，宿主释放会话后可以改用普通 PT。
+/// 绘制到本帧宿主附件。返回 0 表示未提交，1 表示实时画面，2 表示快照。
+/// -1 表示绘制失败，-2 表示 SDK 失败，宿主释放会话后可以改用普通 PT。
 /// # Safety
 /// 渲染线程独占 app，camera 对齐且可读。图像须满足 App::frame 的约束。
 #[unsafe(no_mangle)]

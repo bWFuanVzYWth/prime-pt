@@ -1,0 +1,272 @@
+package dev.laser.primept;
+
+import com.mojang.serialization.Codec;
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.OptionInstance;
+import net.minecraft.client.Options;
+import net.minecraft.client.gui.components.OptionsList;
+import net.minecraft.network.chat.Component;
+
+/** 每个 Minecraft Options 独占一份。菜单、命令和配置文件共享键、取值与默认值。 */
+public final class PtSettings {
+    /** 由 Options mixin 提供，切换世界时保留用户偏好。 */
+    public interface Owner {
+        /** 取当前客户端的设置，不转移所有权。 */
+        PtSettings primept$settings();
+    }
+
+    /** 取菜单和渲染会话共用的设置。 */
+    public static PtSettings of(Options options) {
+        return ((Owner)options).primept$settings();
+    }
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("prime_pt");
+    private final Path file;
+    // 限于加载和设置变更。逐帧渲染只读下方的类型化字段。
+    private final Properties saved = new Properties();
+    private boolean resetting;
+
+    record
+        Control<T>(String key, OptionInstance<T> widget, T fallback, PtCommands.Binding command) {
+        T get() {
+            return widget.get();
+        }
+        void reset() {
+            widget.set(fallback);
+        }
+    }
+    record Section(String name, List<List<Control<?>>> rows) {}
+
+    enum DlssMode {
+        DLAA(0),
+        QUALITY(1),
+        BALANCED(2),
+        PERFORMANCE(3),
+        ULTRA_PERFORMANCE(4);
+
+        final int sdkValue;
+        DlssMode(int sdkValue) {
+            this.sdkValue = sdkValue;
+        }
+        String token() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    final Control<Boolean> pathTracing, offlineSnapshot, dlssRr, rayTracedVisibility;
+    final Control<DlssMode> dlssMode;
+    final Control<Boolean> misBalance, rouletteLinear, fresnelLinear, primarySplit, specularChain;
+    final Control<Boolean> omm, ser, viewFog, bloom;
+    final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
+        saturationAdjustment;
+    final List<Section> sections;
+    final SolarClock solarClock = new SolarClock();
+    boolean rrUnavailable;
+
+    private static final int STEPS_PER_EV = 20;
+    private static final String SNAPSHOT_MODE = "mode";
+
+    /** 加载 Prime PT 偏好。快照模式和设备拒绝 RR 的状态不跨世界保存。 */
+    public PtSettings() {
+        this(FabricLoader.getInstance().getConfigDir().resolve("prime-pt.properties"));
+    }
+
+    PtSettings(Path file) {
+        this.file = file;
+        if (Files.isRegularFile(file)) {
+            try (var input = Files.newBufferedReader(file)) {
+                saved.load(input);
+                saved.remove(SNAPSHOT_MODE);
+            } catch (IOException | IllegalArgumentException error) {
+                saved.clear();
+                LOG.warn("Cannot read Prime PT settings", error);
+            }
+        }
+        pathTracing = toggle("path_tracing", true, this::selectionChanged);
+        rayTracedVisibility = toggle("ray_traced_visibility", false, this::selectionChanged);
+        offlineSnapshot =
+            binary(SNAPSHOT_MODE, false, "offline", "realtime", this::selectionChanged);
+        dlssRr = binary("dlss_rr", true, "auto", "off", this::selectionChanged);
+        dlssMode =
+            choice("dlss_mode", DlssMode.PERFORMANCE, List.of(DlssMode.values()), DlssMode::token,
+                   Codec.STRING.xmap(DlssMode::valueOf, DlssMode::name), null);
+
+        misBalance = binary("mis", false, "balance", "power", this::selectionChanged);
+        rouletteLinear = binary("roulette", false, "linear", "sqrt", this::selectionChanged);
+        fresnelLinear = binary("fresnel", false, "linear", "sqrt", this::selectionChanged);
+        primarySplit = toggle("primary_split", false, this::selectionChanged);
+        specularChain = toggle("specular_chain", true, this::selectionChanged);
+
+        omm = binary("omm", true, "auto", "off", ClientSession::reset);
+        ser = binary("ser", true, "auto", "off", ClientSession::reset);
+        meshBudget = number("mesh_budget", 0, 64, 8, 1, Object::toString);
+        latitude = number("latitude", -90, 90, 30, 1, v -> v + "°");
+        solarLongitude = number("solar_longitude", 0, 359, 0, 1, v -> v + "°");
+        viewFog = toggle("view_fog", true, null);
+        exposureSteps =
+            number("exposure_ev", -4, 4, 0, STEPS_PER_EV,
+                   v -> String.format(Locale.ROOT, "%+.2f EV", (float)v / STEPS_PER_EV));
+        hueRecovery = number("hue_recovery", 0, 100, 50, 1, v -> v + "%");
+        saturationAdjustment =
+            number("saturation_adjustment", -100, 100, 0, 1, v -> (v > 0 ? "+" : "") + v + "%");
+        bloom = toggle("bloom", true, null);
+
+        sections = List.of(
+            new Section("rendering", List.of(List.of(pathTracing, rayTracedVisibility),
+                                             List.of(offlineSnapshot, dlssRr), List.of(dlssMode))),
+            new Section("sampling",
+                        List.of(List.of(misBalance, rouletteLinear), List.of(fresnelLinear),
+                                List.of(primarySplit), List.of(specularChain))),
+            new Section("performance", List.of(List.of(omm, ser), List.of(meshBudget))),
+            new Section("lighting", List.of(List.of(latitude, solarLongitude), List.of(viewFog))),
+            new Section("display",
+                        List.of(List.of(exposureSteps), List.of(hueRecovery, saturationAdjustment),
+                                List.of(bloom))));
+    }
+
+    /** 按命令帮助中的分组添加菜单。单项占满一行，避免长标签截断。 */
+    public void addOptions(OptionsList list) {
+        for (var section : sections) {
+            list.addHeader(Component.translatable("primept.section." + section.name()));
+            for (var row : section.rows()) {
+                if (row.size() == 1)
+                    list.addBig(row.getFirst().widget());
+                else
+                    list.addSmall(row.getFirst().widget(), row.getLast().widget());
+            }
+        }
+    }
+
+    /** 恢复全部默认值，通过原有回调更新设备和会话。 */
+    public void resetAll() {
+        resetting = true;
+        try {
+            for (var section : sections)
+                for (var row : section.rows())
+                    for (var control : row)
+                        control.reset();
+        } finally {
+            resetting = false;
+        }
+        saved.clear();
+        save();
+    }
+
+    // 对应 voxel_pt::SamplingStrategies 的宿主位掩码。
+    private static final int MIS_BALANCE = 1, ROULETTE_LINEAR = 2, FRESNEL_LINEAR = 4;
+    static final int PRIMARY_SPLIT = 8;
+    private static final int SPECULAR_CHAIN = 16;
+
+    int sampling(boolean realtime) {
+        return (misBalance.get() ? MIS_BALANCE : 0) | (rouletteLinear.get() ? ROULETTE_LINEAR : 0) |
+            (fresnelLinear.get() ? FRESNEL_LINEAR : 0) |
+            (realtime && primarySplit.get() ? PRIMARY_SPLIT : 0) |
+            (specularChain.get() ? SPECULAR_CHAIN : 0);
+    }
+
+    float exposureEv() {
+        return (float)exposureSteps.get() / STEPS_PER_EV;
+    }
+
+    private void selectionChanged() {
+        if (!pathTracing.get() || !dlssRr.get())
+            rrUnavailable = false;
+        ClientSession.selectionChanged(this);
+    }
+
+    private static Component tooltip(String key, String arguments) {
+        return Component.translatable("primept.settings." + key + ".tooltip")
+            .append("\n/pt " + key + " " + arguments);
+    }
+
+    private Control<Boolean> toggle(String key, boolean fallback, Runnable changed) {
+        return binary(key, fallback, "on", "off", changed);
+    }
+
+    private Control<Boolean> binary(String key, boolean fallback, String yes, String no,
+                                    Runnable changed) {
+        return choice(key, fallback, List.of(true, false), v -> v ? yes : no, Codec.BOOL, changed);
+    }
+
+    private static Component label(String token) {
+        return Component.translatable(
+            (token.equals("on") || token.equals("off") ? "options." : "primept.value.") + token);
+    }
+
+    private <T> Control<T> choice(String key, T fallback, List<T> values, Function<T, String> token,
+                                  Codec<T> codec, Runnable changed) {
+        boolean persistent = !key.equals(SNAPSHOT_MODE);
+        String stored = persistent ? saved.getProperty(key) : null;
+        T initial = fallback;
+        if (stored != null) {
+            var match = values.stream().filter(v -> token.apply(v).equals(stored)).findFirst();
+            if (match.isEmpty())
+                LOG.warn("Invalid {} value: {}", key, stored);
+            initial = match.orElse(fallback);
+        }
+        String syntax = values.stream().map(token).collect(Collectors.joining("|"));
+        var option = new OptionInstance<T>(
+            "primept.settings." + key, OptionInstance.cachedConstantTooltip(tooltip(key, syntax)),
+            (caption, value)
+                -> label(token.apply(value)),
+            new OptionInstance.Enum<>(values, codec), initial, value -> {
+                if (persistent) {
+                    saved.setProperty(key, token.apply(value));
+                    save();
+                }
+                if (changed != null)
+                    changed.run();
+            });
+        return new Control<>(key, option, fallback,
+                             () -> PtCommands.choices(key, option, values, token));
+    }
+
+    // 仅滑条在内部使用整数档。配置和命令始终使用面向用户的单位。
+    private Control<Integer> number(String key, int min, int max, int fallback, int scale,
+                                    Function<Integer, String> format) {
+        int initial = fallback * scale;
+        var stored = saved.getProperty(key);
+        if (stored != null) {
+            try {
+                float value = scale == 1 ? Integer.parseInt(stored) : Float.parseFloat(stored);
+                if (!(min <= value && value <= max))
+                    throw new NumberFormatException();
+                initial = Math.round(value * scale);
+            } catch (NumberFormatException error) {
+                LOG.warn("Invalid {} value: {}", key, stored);
+            }
+        }
+        var option = new OptionInstance<Integer>(
+            "primept.settings." + key,
+            OptionInstance.cachedConstantTooltip(tooltip(key, min + ".." + max)),
+            (caption, v)
+                -> Component.translatable("options.generic_value", caption, format.apply(v)),
+            new OptionInstance.IntRange(min * scale, max * scale), initial, v -> {
+                saved.setProperty(key, numberToken(v, scale));
+                save();
+            });
+        return new Control<>(key, option, fallback * scale,
+                             () -> PtCommands.number(key, option, min, max, scale));
+    }
+
+    static String numberToken(int steps, int scale) {
+        return scale == 1 ? Integer.toString(steps) : Float.toString((float)steps / scale);
+    }
+
+    private void save() {
+        if (resetting)
+            return;
+        try (var output = Files.newBufferedWriter(file)) {
+            saved.store(output, "Prime PT");
+        } catch (IOException error) {
+            LOG.warn("Cannot save Prime PT settings", error);
+        }
+    }
+}

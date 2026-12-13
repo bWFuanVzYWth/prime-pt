@@ -41,14 +41,14 @@ abstract class NativeFrame implements UploadBench.Owner {
         measurement.recordPacket(packet.remaining());
     }
     @Inject(method = "frame", at = @At("HEAD"))
-    private void begin(CallbackInfoReturnable<Boolean> result) {
+    private void begin(CallbackInfoReturnable<Integer> result) {
         camera.putDouble(0, 128.).putDouble(8, 128.).putDouble(16, 272.);
         benchView.get(24, camera);
         measurement.beginDraw();
     }
     @Inject(method = "frame", at = @At("RETURN"))
-    private void drawn(CallbackInfoReturnable<Boolean> result) throws Throwable {
-        measurement.drawn(result.getReturnValueZ());
+    private void drawn(CallbackInfoReturnable<Integer> result) throws Throwable {
+        measurement.drawn(result.getReturnValueI() > 0);
     }
     @Inject(method = "terrainChanged", at = @At("HEAD"), cancellable = true)
     private void isolatedWorld(CallbackInfo ci) {

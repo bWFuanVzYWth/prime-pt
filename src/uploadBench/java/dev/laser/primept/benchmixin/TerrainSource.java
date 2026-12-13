@@ -29,10 +29,10 @@ abstract class TerrainSource {
     }
 
     @Inject(method = "update", at = @At("HEAD"))
-    private void begin(Minecraft mc, @Coerce Object gpu, BlockPos player, int budget,
+    private void begin(Minecraft mc, @Coerce Object gpu, BlockPos player, int meshBudget,
                        CallbackInfoReturnable<Integer> result) throws IOException {
         measurement = ((UploadBench.Owner)gpu).uploadBench();
-        if (budget > 0)
+        if (meshBudget > 0)
             measurement.beginFrame();
     }
     @Inject(method = "update", at = @At("RETURN"))

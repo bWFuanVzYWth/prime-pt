@@ -49,11 +49,11 @@ abstract class WorldFrame implements WorldProfile.Owner {
         sample.event(System.nanoTime() - eventStart);
     }
     @Inject(method = "frame", at = @At("HEAD"))
-    private void drawBegin(CallbackInfoReturnable<Boolean> ci) {
+    private void drawBegin(CallbackInfoReturnable<Integer> ci) {
         sample.beginDraw();
     }
     @Inject(method = "frame", at = @At("RETURN"))
-    private void drawEnd(CallbackInfoReturnable<Boolean> ci) throws Throwable {
+    private void drawEnd(CallbackInfoReturnable<Integer> ci) throws Throwable {
         sample.endDraw();
     }
 }

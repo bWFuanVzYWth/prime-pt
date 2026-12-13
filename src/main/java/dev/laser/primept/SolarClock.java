@@ -1,30 +1,15 @@
 package dev.laser.primept;
 
-import net.minecraft.client.OptionInstance;
-
-/** Options 拥有的观测点与季节；方向计算由引擎 SolarOrbit 负责，游戏只提供当地太阳时。 */
-public final class SolarSettings {
+/** 由客户端设置持有的太阳时钟缓存。当天的轨迹由引擎 SolarOrbit 计算。 */
+final class SolarClock {
     // 仅缓存小型客户端时钟，不保留 ClientLevel；换世界时替换，逐帧不查注册表或时钟哈希表。
     private net.minecraft.client.ClientClockManager clockManager;
     private net.minecraft.client.ClientClockManager.ClientClockInstance clock;
-    /** 观测纬度，北为正，范围 -90..90°。 */
-    public final OptionInstance<Integer> latitude;
-    /** 太阳黄经，0/90/180/270° 对应北半球春分／夏至／秋分／冬至。 */
-    public final OptionInstance<Integer> longitude;
-
-    /** 沿用旧项目北纬 30°、春分的默认轨迹，季节由用户明确设置。 */
-    public SolarSettings() {
-        latitude =
-            DisplaySettings.option("latitude", "prime-pt-solar-latitude.txt", -90, 90, 30, "°");
-        longitude = DisplaySettings.option("solar_longitude", "prime-pt-solar-longitude.txt", 0,
-                                           359, 0, "°");
-    }
-
     /**
      * 按宿主时钟的暂停、速率和小数 tick 插值，返回当天的当地太阳 tick。
      * 客户端线程调用；时钟管理器只在世界切换后重新解析。
      */
-    public double ticks(net.minecraft.client.multiplayer.ClientLevel level, float phase) {
+    double ticks(net.minecraft.client.multiplayer.ClientLevel level, float phase) {
         var manager = level.clockManager();
         if (clockManager != manager) {
             var holder = level.registryAccess()
