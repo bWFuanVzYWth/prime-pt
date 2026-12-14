@@ -6,8 +6,7 @@
 
 // 同一生产求值体，额外返回方向和波长，让参考公式消费实际 miss 输入。
 [shader("miss")] void miss_main(inout MaterialHit hit) {
-    let key = hit.endpoint.position;
-    let actual_nm = spectral::wavelengths(key.x);
+    let actual_nm = environment_wavelengths(hit);
     // 探针场景没有灯面目录。用独立的已知选点校验阴影 payload，再走生产光源谱重建。
     if (hit.status == PathStatus.EmitterShadow) {
         let point = emitter_point(hit);
@@ -91,13 +90,19 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
             dot(chord, chord) <= 2. * params.air.disk)
             expected = expected + params.air.sun_spectrum(returned_nm) * expected_mis;
     } else {
-        SpectralShadow shadow = {float3(0.), direction, SpectralPacket(0.25), 100.};
+        // 使用各通道不同的权重，捕捉几何槽与查询输入重叠或通道串位。
+        SpectralPacket beta = SpectralPacket(0.);
+#define F(i) packet_set(beta, i, 0.125 * float(i + 1));
+        PACKET_EACH(F)
+#undef F
+        SpectralShadow shadow = {float3(0.), direction, beta, 100.};
         let rgb = pixel.x < 64 ? float3(0.) : float3(1.25, 0.05, 10.);
         lighting::EmitterPoint point = {uint(pixel.x >= 64), 17, float2(0.25, 0.5)};
         actual = mode >= 6 ? visible_emitter(shadow, sample, point)
                            : visible_light(shadow, sample, mode != 5);
         var probe : MaterialHit = {mode >= 6 ? PathStatus.EmitterShadow : PathStatus.SolarShadow};
         set_environment_query(probe, sample);
+        store_environment(probe, shadow.contribution);
         set_emitter_point(probe, point);
         TraceRay(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
                  0xff, 0, 1, 0, RayDesc(shadow.origin, 0., direction, shadow.limit), probe);
@@ -109,11 +114,11 @@ func returned_wavelengths(MaterialHit hit) -> SpectralPacket {
 #undef F
         }
         if (mode == 3)
-            expected = SpectralPacket(0.25) * params.air.sun_spectrum(returned_nm);
+            expected = beta * params.air.sun_spectrum(returned_nm);
         else if (mode == 5)
-            expected = SpectralPacket(0.25);
+            expected = beta;
         else if (mode == 6)
-            expected = SpectralPacket(0.25) * spectral::emission(rgb, returned_nm);
+            expected = beta * spectral::emission(rgb, returned_nm);
     }
     float error = 0., worst_expected = 0.;
 #define F(i)                                                                                       \

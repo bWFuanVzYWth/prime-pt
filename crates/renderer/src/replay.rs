@@ -181,11 +181,15 @@ pub(super) fn prepare(
     }
     keys.sort_unstable();
     keys.dedup();
-    let constants: Vec<_> = keys
-        .iter()
-        .copied()
-        .map(super::DecodeKey::constants)
-        .collect();
+    let constants = match custom {
+        #[cfg(feature = "vcm")]
+        Some(ReplayShaders::Vcm(_)) => keys
+            .iter()
+            .copied()
+            .map(super::DecodeKey::constants)
+            .collect(),
+        _ => mode.hit_constants(&keys),
+    };
     let sampling = match custom {
         Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
         _ => None,

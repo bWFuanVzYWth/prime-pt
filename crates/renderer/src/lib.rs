@@ -44,6 +44,13 @@ pub enum Renderer {
 }
 
 impl Renderer {
+    fn hit_constants(self, keys: &[DecodeKey]) -> Vec<[u32; 4]> {
+        match self {
+            Self::RealtimePt => voxel_pt::Stages::hit_constants(keys),
+            Self::VanillaRt => keys.iter().copied().map(DecodeKey::constants).collect(),
+        }
+    }
+
     /// 为地形、实例和动态模板选择与当前着色器匹配的属性布局。
     pub fn layout(self) -> geometry::Layout {
         match self {
@@ -319,12 +326,7 @@ impl LiveRenderer {
                     opacity_micromap: host.opacity_micromap,
                     shader_reorder: host.shader_reorder,
                 };
-                let constants: Vec<_> = self
-                    .hit_keys
-                    .iter()
-                    .copied()
-                    .map(DecodeKey::constants)
-                    .collect();
+                let constants = self.mode.hit_constants(&self.hit_keys);
                 let sampling = self.sampling.constants();
                 let mut stages = self.mode.stages(features, FrameMode::Single, false, true);
                 stages.program.specialization = &sampling;
@@ -374,7 +376,7 @@ impl LiveRenderer {
         }
         let host = self.host.ok_or("missing host device")?;
         let start = std::time::Instant::now();
-        let constants: Vec<_> = keys.iter().copied().map(DecodeKey::constants).collect();
+        let constants = self.mode.hit_constants(&keys);
         let features = RayFeatures {
             opacity_micromap: host.opacity_micromap,
             shader_reorder: host.shader_reorder,
@@ -415,8 +417,12 @@ impl LiveRenderer {
         self.native_installed = false;
         self.invalidate_history(GlobalReset::SceneDomainReplaced);
         eprintln!(
-            "Prepared {} closest-hit variants in {:.1} ms",
+            "Prepared {} SBT records, {} closest-hit variants in {:.1} ms",
             keys.len(),
+            constants
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
             start.elapsed().as_secs_f64() * 1000.0
         );
         self.hit_keys = keys;
