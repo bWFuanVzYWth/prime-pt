@@ -340,7 +340,8 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
         p.alias_offset = 0;
         p.materials = gpu.replace_shader_resources(bytemuck::cast_slice(&words))?;
         let mut errors = [Vec::new(), Vec::new()];
-        for (j, shift) in [[0., 0.], [0.44, 0.07], [-3.95, -0.052]]
+        // 第二组只改变朝向和视场，覆盖光心不变时的镜面运动。
+        for (j, shift) in [[0., 0.], [0., 0.], [0.44, 0.07], [-3.95, -0.052]]
             .into_iter()
             .enumerate()
         {
@@ -389,7 +390,7 @@ fn hardware_rr_projection_accuracy() -> Result<()> {
                     }
                 }
                 // 大幅横移可令窄视场的全反射场景完全移出上一帧。
-                if !tir || j < 2 {
+                if !tir || j < 3 {
                     assert!(visible > 0, "{name} lane={lane} shift={shift:?}");
                 }
             }
@@ -705,6 +706,8 @@ fn optical_workload(moving: bool) -> Result<()> {
         .map(|v| v.parse::<u32>())
         .transpose()?
         .unwrap_or(160);
+    let fog = std::env::var_os("PRIME_PROFILE_FOG").is_some();
+    gpu.set_pre_trace_enabled(fog);
     gpu.set_stage_timing(true)?;
     let mut measurements = Vec::new();
     let start = std::time::Instant::now();
@@ -725,15 +728,22 @@ fn optical_workload(moving: bool) -> Result<()> {
         p.frame = frame;
         p.history_frames = frame;
         unsafe { p.prepare_rr(&mut gpu, APPLICATION, Quality::Dlaa, p.frame, None)? };
-        gpu.submit(bytemuck::bytes_of(&p))?;
+        p.prepare_fog(&mut gpu)?;
+        // 测光使用固定的回放时钟，避免管线编译和 GPU 耗时影响曝光历史。
+        gpu.submit_at(
+            bytemuck::bytes_of(&p),
+            std::time::Duration::from_secs_f64(f64::from(frame) / 60.),
+        )?;
         gpu.wait_for_frame()?;
         let times = gpu.read_stage_timing()?;
         if frame >= 32 {
             measurements.push(format!(
-                "{frame},{:.6},{:.6},{:.6}",
+                "{frame},{:.6},{:.6},{:.6},{:.6},{:.6}",
                 times.guide.as_secs_f64() * 1000.,
                 times.path_trace.as_secs_f64() * 1000.,
-                times.reconstruction.as_secs_f64() * 1000.
+                times.reconstruction.as_secs_f64() * 1000.,
+                times.pre_trace.as_secs_f64() * 1000.,
+                times.metered_display.as_secs_f64() * 1000.
             ));
         }
     }
@@ -745,11 +755,17 @@ fn optical_workload(moving: bool) -> Result<()> {
     if let Some(file) = std::env::var_os("PRIME_PROFILE_TIMINGS") {
         std::fs::write(
             file,
-            format!("frame,guide_ms,pt_ms,rr_ms\n{}\n", measurements.join("\n")),
+            format!(
+                "frame,guide_ms,pt_ms,rr_ms,fog_ms,display_ms\n{}\n",
+                measurements.join("\n")
+            ),
         )?;
     }
     if let Some(file) = std::env::var_os("PRIME_PROFILE_NOISY") {
         std::fs::write(file, gpu.read_reconstruction_noisy()?)?;
+    }
+    if let Some(file) = std::env::var_os("PRIME_PROFILE_MOTION") {
+        std::fs::write(file, gpu.read_reconstruction_motion()?)?;
     }
     gpu.close()?;
     Ok(())
