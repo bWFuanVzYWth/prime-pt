@@ -950,11 +950,13 @@ mod tests {
             let mut grid = vec![0u32; 18 * 18 * 18];
             grid[343] = lower;
             grid[343 + 324] = upper;
+            let mut layers = [0u8; 4104];
+            layers[4..8].copy_from_slice(&0x80000006u32.to_le_bytes());
             let snapshot = crate::Snapshot {
                 cutout_leaves: true,
                 absolute: [0; 3],
                 grid: bytemuck::cast_slice(&grid),
-                biomes: crate::tint::BiomeLayers::read(&mut crate::Reader(&[0; 8])).unwrap(),
+                biomes: crate::tint::BiomeLayers::read(&mut crate::Reader(&layers)).unwrap(),
             };
             let mesh = terrain
                 .section::<true>(snapshot, 0, terrain.raw_catalog.as_ref().map(|c| &c.faces))
@@ -963,6 +965,27 @@ mod tests {
             batch.replace(0, mesh);
             batch.pack_over(None, &terrain, &mut crate::RectanglePacker::default())
         };
+        let mut nested = 0;
+        for (id, _) in terrain
+            .states
+            .values()
+            .enumerate()
+            .filter(|(_, b)| b.nested)
+        {
+            let (quads, words, ..) = build(id as u32, 0);
+            assert_eq!(quads.len(), 18);
+            assert_eq!(
+                words[1..=18]
+                    .iter()
+                    .filter(|&&v| v & (1 << 25) != 0)
+                    .count(),
+                12
+            );
+            let (stack, ..) = build(id as u32, id as u32);
+            assert!(!stack.iter().any(|q| q.iter().all(|v| v[1] == 1.)));
+            nested += 1;
+        }
+        assert_eq!(nested, 2);
         let mut panes = terrain.states.values().enumerate().filter_map(|(id, b)| {
             if !b.glass_pane || b.fluid.kind != 0 {
                 return None;
@@ -972,12 +995,31 @@ mod tests {
                 .as_ref()?
                 .iter()
                 .flat_map(|&i| &terrain.parts[i as usize].quads)
-                .find(|q| q.pane_boundary() == Some((1, 1)))?;
+                .find(|q| q.boundary() == Some((1, 1)))?;
             Some((id as u32, cap.sprite))
         });
         let (first, sprite) = panes.next().unwrap();
         let (other, _) = panes.find(|(_, s)| *s != sprite).unwrap();
-        for upper in [first, other] {
+        let registry = &terrain.raw_catalog.as_ref().unwrap().faces;
+        let changed = terrain
+            .states
+            .values()
+            .enumerate()
+            .find(|(i, b)| {
+                b.glass_pane
+                    && b.fluid.kind == 0
+                    && registry.same_block(first, *i as u32)
+                    && b.fixed_parts != terrain.states.get(first).unwrap().fixed_parts
+            })
+            .unwrap()
+            .0 as u32;
+        let covers_core = |q: &[[f32; 3]; 4]| {
+            q.iter().all(|p| p[1] == 1.)
+                && [0, 2]
+                    .into_iter()
+                    .all(|k| q[0][k].min(q[2][k]) < 0.5 && q[0][k].max(q[2][k]) > 0.5)
+        };
+        for upper in [first, changed, other] {
             let (quads, words, ..) = build(first, upper);
             let caps: Vec<_> = quads
                 .iter()
@@ -987,9 +1029,80 @@ mod tests {
                 .collect();
             if upper == first {
                 assert!(caps.is_empty());
+            } else if upper == changed {
+                // 不同连接状态仅保留未接上的臂，板芯处无界面。
+                assert!(
+                    !caps.is_empty() && caps.iter().all(|&f| f == 16),
+                    "{caps:?}"
+                );
+                assert!(!quads.iter().any(covers_core));
             } else {
-                assert!(caps.len() >= 2 && caps.iter().all(|&f| f == 18), "{caps:?}");
+                assert!(
+                    caps.len() >= 2 && caps.len() % 2 == 0 && caps.iter().all(|&f| f == 18),
+                    "{caps:?}"
+                );
             }
+        }
+        let full = terrain
+            .states
+            .values()
+            .position(|b| b.glass && !b.nested)
+            .unwrap() as u32;
+        for (lower, upper) in [(full, first), (first, full)] {
+            let (quads, words, ..) = build(lower, upper);
+            let mut area = [0.; 3];
+            for (i, q) in quads
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.iter().all(|p| p[1] == 1.))
+            {
+                let [a, b, _, d] = *q;
+                let signed = (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]);
+                let side = if words[1 + i] & (1 << 25) == 0 {
+                    2
+                } else {
+                    usize::from(signed > 0.)
+                };
+                area[side] += signed.abs();
+            }
+            assert!(area[0] > 0.);
+            assert_eq!(area[0], area[1]);
+            assert_eq!(area[0] + area[2], 1.);
+        }
+        // 玻璃截面和水面应无重叠地铺满一格。所有浸水侧壁都有一片反向的水界面。
+        let wet = terrain.states.values().position(|b| b.wet_pane).unwrap();
+        let (quads, words, ..) = build(wet as u32, 0);
+        let mut area = 0.;
+        let mut interfaces = 0;
+        for (i, q) in quads.iter().enumerate() {
+            if q[0][1] > 0. && q.iter().all(|p| p[1] == q[0][1]) {
+                area += ((q[2][0] - q[0][0]) * (q[2][2] - q[0][2])).abs();
+            }
+            if words[i + 1] & (1 << 25) != 0 {
+                let mut other = *q;
+                other.reverse();
+                assert!(quads.contains(&other));
+                interfaces += 1;
+            }
+        }
+        assert_eq!(area, 1.);
+        assert!(interfaces >= 8);
+        // 同款同形的玻璃板即使一侧含水，板芯仍连续。允许水自身的底面存在。
+        let dry = terrain
+            .states
+            .values()
+            .enumerate()
+            .find(|(id, b)| {
+                b.glass_pane
+                    && b.fluid.kind == 0
+                    && registry.same_block(wet as u32, *id as u32)
+                    && b.fixed_parts == terrain.states.get(wet as u32).unwrap().fixed_parts
+            })
+            .unwrap()
+            .0 as u32;
+        for (lower, upper) in [(dry, wet as u32), (wet as u32, dry)] {
+            let (quads, ..) = build(lower, upper);
+            assert!(!quads.iter().any(covers_core));
         }
         let wire = terrain.states.values().position(|b| b.wire).unwrap();
         let (quads, words, ..) = build(wire as u32, 0);
@@ -1019,7 +1132,12 @@ mod tests {
             .collect();
         assert!(glass.len() >= 16, "glass states: {glass:?}");
         let (a, b) = (glass[2], glass[3]);
-        for (x, other, slot, left, right) in [(16, 17, 3, a, b), (1, 0, 0, b, a)] {
+        for (x, other, slot, left, right) in [
+            (16, 17, 3, a, b),
+            (1, 0, 0, b, a),
+            (16, 17, 3, a, a),
+            (1, 0, 0, a, a),
+        ] {
             let mut grid = vec![0u32; 18 * 18 * 18];
             grid[342 + x] = left;
             grid[342 + other] = right;
@@ -1036,6 +1154,11 @@ mod tests {
                     terrain.raw_catalog.as_ref().map(|c| &c.faces),
                 )
                 .unwrap();
+            if left == right {
+                assert_eq!(mesh.cells.len(), 5);
+                assert!(mesh.cells.iter().all(|c| c.rgb_flags & (1 << 25) == 0));
+                continue;
+            }
             assert_eq!(mesh.cells.len(), 6);
             let single: Vec<_> = mesh
                 .cells
@@ -1067,19 +1190,42 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_caps_must_match_uv_and_have_a_sided_replacement() {
+        let make = |rotation| {
+            let mut front = quad(1., 0, 1);
+            let mut other = quad(0.9999375, rotation, 1);
+            front.flags = 4 << 5;
+            other.flags = front.flags | 2;
+            for q in [&mut front, &mut other] {
+                q.tile = None;
+                for point in &mut q.points {
+                    point[0] *= 0.5;
+                }
+            }
+            vec![front, other]
+        };
+        for rotation in [0, 1] {
+            let mut q = make(rotation);
+            crate::interface::remove_extra_caps(&mut q);
+            assert_eq!(q.len(), 1 + rotation);
+            assert_eq!(q.last().unwrap().points[0][2], 0.9999375);
+        }
+    }
+
+    #[test]
     fn pane_caps_require_matching_footprints_and_opposite_winding() {
         let mut front = quad(1., 0, 1);
         let mut back = quad(0., 1, 2);
         front.flags = 16 | (4 << 5);
         back.flags = 16 | (3 << 5);
-        assert_eq!(front.pane_boundary(), Some((3, 2)));
-        assert!(!front.opposite_patch(&back, 3, 2));
+        assert_eq!(front.boundary(), Some((3, 2)));
+        assert!(back.boundary() != Some((2, 2)));
         back.points.reverse();
-        assert!(front.opposite_patch(&back, 3, 2));
+        assert!(back.boundary() == Some((2, 2)));
         back.points[0][0] += 0.0625;
-        assert!(!front.opposite_patch(&back, 3, 2));
+        assert!(back.boundary() != Some((2, 2)));
         front.points[0][2] -= 0.00001;
-        assert!(front.pane_boundary().is_none());
+        assert!(front.boundary().is_none());
     }
 
     #[test]

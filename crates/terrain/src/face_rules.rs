@@ -138,6 +138,11 @@ impl Rules {
     pub(super) fn needs_tint(&self, id: u32) -> bool {
         self.blocks.get(id as usize).is_some_and(|b| b.needs_tint)
     }
+    // family 来自 BuiltInRegistries.BLOCK，不受含水、朝向及连接属性影响。
+    pub(super) fn same_block(&self, a: u32, b: u32) -> bool {
+        matches!((self.blocks.get(a as usize), self.blocks.get(b as usize)),
+            (Some(a), Some(b)) if a.family == b.family)
+    }
     pub(super) fn mask(&self, id: u32, other: u32, cutout: bool) -> Result<u32> {
         let a = self.blocks.get(id as usize).ok_or("unknown face state")?;
         let b = self

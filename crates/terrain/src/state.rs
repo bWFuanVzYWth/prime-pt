@@ -39,6 +39,8 @@ pub(super) struct Block {
     pub emission: u8,
     pub glass: bool,
     pub glass_pane: bool,
+    pub nested: bool,
+    pub wet_pane: bool,
     pub grass_overlay: bool,
     pub wire: bool,
     pub force_cutout: bool,
@@ -91,7 +93,7 @@ impl Block {
             }
         }
         let fluid = fluid::State {
-            air: matches!(name, "air" | "cave_air" | "void_air"),
+            open: 0,
             kind,
             amount,
             solid,
@@ -135,6 +137,8 @@ impl Block {
         Ok(Self {
             emission,
             glass: name == "glass" || name.ends_with("_glass"),
+            wet_pane: false,
+            nested: matches!(name, "honey_block" | "slime_block"),
             glass_pane: name == "glass_pane" || name.ends_with("_glass_pane"),
             thin: leaves
                 || matches!(

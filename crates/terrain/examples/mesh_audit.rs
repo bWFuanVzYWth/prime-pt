@@ -395,6 +395,17 @@ struct Hit {
     flags: u32,
     exit: bool,
 }
+impl Hit {
+    fn position(self, c: Coord) -> [f64; 3] {
+        let mut p = [0.; 3];
+        let axis = self.lane / 8192;
+        let [du, dv] = OFFSETS[(self.lane / 4096) % 2];
+        p[axis] = self.depth;
+        p[(axis + 1) % 3] = (self.lane % 64) as f32 + du;
+        p[(axis + 2) % 3] = (self.lane / 64 % 64) as f32 + dv;
+        world(c, p)
+    }
+}
 fn crossings(c: Coord, quads: &[Quad], words: &[u32], ids: &[u16], atlas: &Atlas, s: &mut Stats) {
     if s.water + s.glass == 0 {
         return;
@@ -469,6 +480,10 @@ fn crossings(c: Coord, quads: &[Quad], words: &[u32], ids: &[u16], atlas: &Atlas
                     (true, true)
                 }
                 _ => {
+                    // 穿过单面介质必须同时命中另一侧。跨区的另一半由相邻批次持有。
+                    if group.len() == 1 && a.flags & MEDIUM != 0 && a.depth > 0. && a.depth < 64. {
+                        s.add("missing_contact", a.id, a.id, a.position(c));
+                    }
                     previous = None;
                     continue;
                 }
@@ -476,18 +491,12 @@ fn crossings(c: Coord, quads: &[Quad], words: &[u32], ids: &[u16], atlas: &Atlas
             if let Some((inside, id)) = previous {
                 s.checked += 1;
                 if inside != inside_before {
-                    let mut p = [0.; 3];
-                    let axis = a.lane / 8192;
-                    let [du, dv] = OFFSETS[(a.lane / 4096) % 2];
-                    p[axis] = a.depth;
-                    p[(axis + 1) % 3] = (a.lane % 64) as f32 + du;
-                    p[(axis + 2) % 3] = (a.lane / 64 % 64) as f32 + dv;
                     let kind = match (atlas.water[id as usize], atlas.water[a.id as usize]) {
                         (true, true) => "water_sequence",
                         (false, false) => "glass_sequence",
                         _ => "mixed_sequence",
                     };
-                    s.add(kind, id, a.id, world(c, p));
+                    s.add(kind, id, a.id, a.position(c));
                 }
             }
             previous = Some((inside_after, a.id));

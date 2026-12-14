@@ -7,6 +7,7 @@ pub use section_file::{SectionExporter, section_path};
 mod export;
 pub use export::ExportResources;
 mod fluid;
+mod interface;
 mod rectangle;
 pub use rectangle::RectanglePacker;
 mod model;
@@ -80,47 +81,6 @@ struct ModelQuad {
     points: [[f32; 5]; 4],
 }
 impl ModelQuad {
-    // 玻璃板顶/底的 cullface 常为 6（不剔除），不能用它判断实际接触面。
-    // 只接受位于格子边界、法线向外的面，内缩面和倾斜模型保持原样。
-    fn pane_boundary(&self) -> Option<(usize, usize)> {
-        if self.flags & 16 == 0 {
-            return None;
-        }
-        let face = ((self.flags >> 5).checked_sub(1)?) as usize;
-        let axis = [1, 1, 2, 2, 0, 0][face];
-        if self.face != 6 && self.face != face as u32
-            || !self.points.iter().all(|p| p[axis] == (face & 1) as f32)
-        {
-            return None;
-        }
-        // 资源包可以覆写着色方向。几何朝向以两个三角形的真实绕序为准。
-        let [a, b, c, d] = self.points;
-        let u = (axis + 1) % 3;
-        let v = (axis + 2) % 3;
-        let sign = if face & 1 != 0 { 1. } else { -1. };
-        [(b, c), (c, d)]
-            .iter()
-            .all(|(p, q)| {
-                sign * ((p[u] - a[u]) * (q[v] - a[v]) - (p[v] - a[v]) * (q[u] - a[u])) > 0.
-            })
-            .then_some((face, axis))
-    }
-
-    fn opposite_patch(&self, other: &Self, face: usize, axis: usize) -> bool {
-        if other.pane_boundary() != Some((face ^ 1, axis)) {
-            return false;
-        }
-        let u = (axis + 1) % 3;
-        let v = (axis + 2) % 3;
-        (0..4).any(|k| {
-            (0..4).all(|i| {
-                let a = self.points[i];
-                let b = other.points[(k + 4 - i) % 4];
-                a[u] == b[u] && a[v] == b[v]
-            })
-        })
-    }
-
     fn is_overlay(&self, block: &state::Block) -> bool {
         block.wire && self.tint == u32::MAX
             || block.grass_overlay
@@ -467,7 +427,11 @@ impl Terrain {
                     points,
                 });
             }
-            self.parts.push(Part::new(model));
+            let mut part = Part::new(model);
+            if self.use_pbr {
+                interface::remove_extra_caps(&mut part.quads);
+            }
+            self.parts.push(part);
         }
         for id in changed {
             let block = self.states.get_mut(id).unwrap();
@@ -482,7 +446,13 @@ impl Terrain {
             }
             block.rules = self.rules.prepare(&block.model, &self.parts);
             block.glass_pane &= self.use_pbr
-                && block.fixed_parts.is_some()
+                && block.fixed_parts.as_ref().is_some_and(|ids| {
+                    ids.iter().all(|&id| {
+                        self.parts.get(id as usize).is_some_and(|p| {
+                            p.quads.iter().all(|q| q.flags & 17 == 16 && q.affine_uv())
+                        })
+                    })
+                })
                 && block.horizontal == 0.
                 && block.vertical == 0.;
             // 只对六个外壁均为完整格子的玻璃建立接触面。资源包的内嵌面和玻璃板
@@ -496,10 +466,43 @@ impl Terrain {
                         p.faces == 63
                             && p.quads.len() == 6
                             && p.quads.iter().all(|q| {
-                                q.tile.is_some_and(|t| t.on_boundary(q.face)) && q.flags & 17 != 0
+                                q.tile.is_some_and(|t| t.on_boundary(q.face))
+                                    && q.flags & 17 != 0
+                                    && q.affine_uv()
                             })
                     })
                 });
+            block.nested &= self.use_pbr && interface::nested_shell(block, &self.parts);
+            block.glass |= block.nested;
+            block.wet_pane = block.glass_pane
+                && block.fluid.kind == 1
+                && interface::vertical_pane(block, &self.parts);
+            // 检查所有模型分支和可能的随机位移。滴水石等交叉片即使平移也
+            // 不会有轴向竞争面，盲目退让会让相邻水块在同一个角产生不同高度。
+            if self.use_pbr {
+                let mut ids = Vec::new();
+                block.model.all_parts(&mut ids);
+                block.fluid.open = 63;
+                for q in ids
+                    .iter()
+                    .filter_map(|&id| self.parts.get(id as usize))
+                    .flat_map(|p| &p.quads)
+                {
+                    for (i, n) in [1, 1, 2, 2, 0, 0].into_iter().enumerate() {
+                        let shift = if n == 1 {
+                            block.vertical
+                        } else {
+                            block.horizontal
+                        };
+                        let depth = q.points[0][n];
+                        if (depth - (i & 1) as f32).abs() <= shift
+                            && q.points.iter().all(|p| p[n] == depth)
+                        {
+                            block.fluid.open &= !(1 << i);
+                        }
+                    }
+                }
+            }
             block.face_cells = rectangle::FaceCells::compile(block, &self.parts);
         }
         let mut faces = r.sub()?;
@@ -621,6 +624,7 @@ impl Terrain {
             ..Default::default()
         };
         let mut parts = Vec::new();
+        let mut cuts = interface::Cuts::default();
         let mut pairs = [(u32::MAX, u32::MAX, 0u32); 256];
         for pos in 0..4096 {
             let at = [pos & 15, pos >> 8, pos >> 4 & 15];
@@ -629,18 +633,20 @@ impl Terrain {
             let id = state(cell);
             let block = self.states.get(id).ok_or("missing block state")?;
             let local = std::array::from_fn(|i| origin[i] + at[i] as f32);
+            let mut wet = None;
             // 六面均连接同一状态的流体时 FluidRenderer 不会产生任何面。
             if block.fluid.kind != 0
-                && [
-                    cell - 324,
-                    cell + 324,
-                    cell - 18,
-                    cell + 18,
-                    cell - 1,
-                    cell + 1,
-                ]
-                .into_iter()
-                .any(|n| state(n) != id)
+                && (block.wet_pane
+                    || [
+                        cell - 324,
+                        cell + 324,
+                        cell - 18,
+                        cell + 18,
+                        cell - 1,
+                        cell + 1,
+                    ]
+                    .into_iter()
+                    .any(|n| state(n) != id))
             {
                 let cells = self.fluid_neighbors(cell, &state)?;
                 let rgb = if block.fluid.kind == 1 {
@@ -648,7 +654,24 @@ impl Terrain {
                 } else {
                     0xffffff
                 };
-                fluid::emit(&cells, local, rgb, block.emission, self.use_pbr, &mut mesh)?;
+                if block.wet_pane {
+                    wet = Some(interface::Wet {
+                        block,
+                        parts: &self.parts,
+                        top: 0.,
+                        bottom: 0.,
+                        rgb,
+                    });
+                }
+                fluid::emit(
+                    &cells,
+                    local,
+                    rgb,
+                    block.emission,
+                    self.use_pbr,
+                    wet.as_mut().map(|w| (w, &mut cuts)),
+                    &mut mesh,
+                )?;
             }
             if matches!(block.model, model::Model::Empty) {
                 continue;
@@ -663,6 +686,7 @@ impl Terrain {
             ];
             let mut mask = 1 << 6;
             let mut contacts = 0;
+            let mut joined = 0;
             for (face, n) in neighbors.into_iter().enumerate() {
                 let other = state(n);
                 let entry = &mut pairs[(id.wrapping_mul(31).wrapping_add(other) & 255) as usize];
@@ -678,12 +702,27 @@ impl Terrain {
                     );
                 }
                 mask |= entry.2 & (1 << face);
-                // 邻域包含 section 外一圈。进入哪一侧，就只用那一侧的介质参数。
-                if block.glass
-                    && mask & (1 << face) != 0
-                    && self.states.get(other).is_some_and(|b| b.glass)
+                // 同一注册方块跨状态、跨区块连续。完整方块直接去内壁，玻璃板
+                // 可能只有部分臂相接，须保留到逐片裁剪。异种玻璃才恢复双向接缝。
+                if (block.glass || block.glass_pane)
+                    && let Some(b) = self.states.get(other)
+                    && (b.glass || b.glass_pane)
                 {
-                    contacts |= 1 << face;
+                    let same = id == other
+                        || self
+                            .raw_catalog
+                            .as_ref()
+                            .is_some_and(|c| c.faces.same_block(id, other));
+                    if same && block.glass && b.glass {
+                        mask &= !(1 << face);
+                        continue;
+                    }
+                    mask |= 1 << face;
+                    if same {
+                        joined |= 1 << face;
+                    } else if block.glass && b.glass {
+                        contacts |= 1 << face;
+                    }
                 }
             }
             if USE_TEMPLATES && let Some(template) = &block.face_cells {
@@ -716,47 +755,42 @@ impl Terrain {
                     if mask & (1 << q.face) == 0 {
                         continue;
                     }
+                    let color = block.tint.color(q.tint, at, &biomes)?;
+                    if let Some(w) = &wet
+                        && w.side(q, offset, color, &mut mesh)
+                    {
+                        continue;
+                    }
                     let mut contact = contacts & (1 << q.face) != 0;
-                    if block.glass_pane
-                        && let Some((face, axis)) = q.pane_boundary()
+                    if block.nested && q.face == 6 {
+                        interface::inner_shell(q, &model.quads, offset, color, &mut mesh);
+                        continue;
+                    }
+                    if !contact
+                        && (block.glass_pane || block.glass)
+                        && let Some((face, axis)) = q.boundary()
                     {
                         let other = self
                             .states
                             .get(state(neighbors[face]))
-                            .ok_or("missing pane neighbor")?;
-                        // 实心邻面直接接收光线，避免薄板端盖和墙在完全相同的 t 竞争。
-                        if other.fluid.cover[face ^ 1] == 1.
-                            && !other.glass
-                            && !other.glass_pane
-                            && block.emission == 0
-                            && q.emission == 0
-                        {
-                            continue;
-                        }
-                        if other.glass_pane
-                            && let Some(back) = other
-                                .fixed_parts
-                                .iter()
-                                .flatten()
-                                .filter_map(|&id| self.parts.get(id as usize))
-                                .flat_map(|p| &p.quads)
-                                .find(|b| q.opposite_patch(b, face, axis))
-                        {
-                            // 每个臂单独匹配；上下两层的连接方向可能不同。
-                            if back.sprite == q.sprite
-                                && q.tint == u32::MAX
-                                && back.tint == u32::MAX
-                                && other.emission == 0
-                                && block.emission == 0
-                                && back.emission == 0
-                                && q.emission == 0
-                            {
-                                continue;
-                            }
-                            contact = true;
+                            .ok_or("missing interface neighbor")?;
+                        match cuts.resolve(
+                            q,
+                            face,
+                            axis,
+                            block,
+                            other,
+                            joined & (1 << face) != 0,
+                            &self.parts,
+                            offset,
+                            color,
+                            &mut mesh,
+                        ) {
+                            interface::Surface::Done => continue,
+                            interface::Surface::Contact => contact = true,
+                            interface::Surface::Exterior => {}
                         }
                     }
-                    let color = block.tint.color(q.tint, at, &biomes)?;
                     let flags = if contact {
                         // 标为单面透射，避免共面出射面随机胜出而错误地进入空气。
                         (q.flags & !1) | 16 | 2

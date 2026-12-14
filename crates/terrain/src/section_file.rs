@@ -6,7 +6,11 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-const FORMAT: &[u8; 8] = b"PTVS\x03\0\0\0";
+const FORMAT: &[u8; 8] = b"PTVS\x05\0\0\0";
+// v4 未保留相接面的方块身份，不能在回放时区分同种接缝和异种接缝。
+const V4: &[u8; 8] = b"PTVS\x04\0\0\0";
+// v3 没有同色接缝与局部切分，旧快照只能按原几何回放。
+const V3: &[u8; 8] = b"PTVS\x03\0\0\0";
 // v2 载荷相同，但旧快照没有玻璃板邻域和水面接缝修正。允许按原指纹回放。
 const PREVIOUS: &[u8; 8] = b"PTVS\x02\0\0\0";
 const LEGACY: &[u8; 8] = b"PTVS\x01\0\0\0";
@@ -106,7 +110,10 @@ impl VirtualSection {
         let mut header = [0; 80];
         file.read_exact(&mut header)?;
         let legacy = &header[..8] == LEGACY;
-        if (!legacy && &header[..8] != PREVIOUS && &header[..8] != FORMAT) || &header[8..40] != key
+        if ![LEGACY, PREVIOUS, V3, V4, FORMAT]
+            .iter()
+            .any(|v| &header[..8] == *v)
+            || &header[8..40] != key
         {
             return Err(io::Error::other("stale virtual section"));
         }
@@ -133,7 +140,7 @@ impl VirtualSection {
         }
         for slot in &mut batch.sections {
             if let super::virtual_section::Section::Geometry(mesh) = slot {
-                if &header[..8] != FORMAT {
+                if legacy || &header[..8] == PREVIOUS {
                     mesh.restore_cutout();
                 }
                 mesh.index_cells();

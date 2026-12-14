@@ -3,7 +3,7 @@
 use super::{Mesh, Result};
 #[derive(Default, Copy, Clone)]
 pub(super) struct State {
-    pub(super) air: bool,
+    pub(super) open: u8,
     pub(super) kind: u32,
     pub(super) amount: u32,
     pub(super) solid: bool,
@@ -98,6 +98,7 @@ pub(super) fn emit(
     rgb: u32,
     emission: u8,
     physical: bool,
+    mut wet: Option<(&mut super::interface::Wet, &mut super::interface::Cuts)>,
     out: &mut Mesh,
 ) -> Result<()> {
     let state = &cells[13];
@@ -147,7 +148,7 @@ pub(super) fn emit(
     // 原版分别内缩顶、底和四壁以避开贴花式深度冲突。介质与空气之间没有
     // 竞争面，必须让各方向共享棱线，否则掠射光线可以绕过折射和出射。
     let inset = |dir: usize| {
-        if physical && kind == 1 && neighbors[dir].air {
+        if physical && kind == 1 && neighbors[dir].open & (1 << (dir ^ 1)) != 0 {
             0.
         } else {
             INSET
@@ -155,6 +156,13 @@ pub(super) fn emit(
     };
     let bottom = if enabled[0] { inset(0) } else { 0. };
 
+    // 只有水平水面可按矩形精确切开。斜水面保留原来的两组三角形。
+    if let Some((w, _)) = &mut wet
+        && heights.iter().all(|&h| h == heights[0])
+    {
+        w.top = heights[0] - if enabled[1] { inset(1) } else { 0. };
+        w.bottom = bottom;
+    }
     let mut emit = |direction: usize, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], which: usize| {
         let material = ((direction as u32 + 1) << 5) | if state.kind == 1 { 16 } else { 0 };
         let [u0, v0, u1, v1] = state.sprites[which];
@@ -167,6 +175,11 @@ pub(super) fn emit(
                 v0 + uv[i][1] * (v1 - v0),
             ]
         });
+        if let Some((w, cuts)) = &mut wet
+            && w.clip(cuts, direction, &points, origin, material, out)
+        {
+            return;
+        }
         if let Some(cell) = super::rectangle::Face::read(&points).and_then(|face| {
             let id = out
                 .fluid_uv
@@ -277,7 +290,7 @@ mod tests {
     #[test]
     fn water_in_air_has_shared_edges_only_in_physical_mode() {
         let mut cells = [State {
-            air: true,
+            open: 63,
             ..State::default()
         }; 27];
         cells[13] = State {
@@ -288,7 +301,7 @@ mod tests {
         };
         for physical in [true, false] {
             let mut mesh = Mesh::default();
-            emit(&cells, [0.; 3], 0xffffff, 0, physical, &mut mesh).unwrap();
+            emit(&cells, [0.; 3], 0xffffff, 0, physical, None, &mut mesh).unwrap();
             let mut batch = crate::VirtualSection::default();
             batch.replace(0, mesh);
             let mut terrain = crate::Terrain::default();
