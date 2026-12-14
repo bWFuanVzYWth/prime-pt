@@ -31,6 +31,7 @@ class PtSettingsTest {
             dlss_mode=ultra_performance
             primary_split=on
             specular_chain=off
+            seamless_glass=off
             exposure_ev=-1.25
             saturation_adjustment=-35
             mesh_budget=1
@@ -39,6 +40,8 @@ class PtSettingsTest {
         assertTrue(s.rayTracedVisibility.get());
         assertFalse(s.offlineSnapshot.get());
         assertFalse(s.dlssRr.get());
+        assertFalse(s.seamlessGlass.get());
+        assertTrue(s.seamlessGlass.fallback());
         assertEquals(4, s.dlssMode.get().sdkValue);
         assertEquals(-1.25f, s.exposureEv());
         assertEquals("-1.25", PtSettings.numberToken(s.exposureSteps.get(), 20));
@@ -82,7 +85,9 @@ class PtSettingsTest {
 
     @Test
     void samplingBitsMatchVoxelPt() throws IOException {
-        assertEquals(2, load("").sampling(true));
+        var defaults = load("");
+        assertEquals(2, defaults.sampling(true));
+        assertTrue(defaults.seamlessGlass.get());
         for (int bits = 0; bits < 4; ++bits) {
             var s = load("primary_split=" + ((bits & 1) != 0 ? "on" : "off") +
                          "\nspecular_chain=" + ((bits & 2) != 0 ? "on" : "off"));
@@ -127,12 +132,13 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(20, count);
+            assertEquals(21, count);
             assertEquals(count + 3, root.getChildren().size());
         }
-        for (var args : List.of("primary_split on", "specular_chain off", "dlss_rr auto",
-                                "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 1",
-                                "mesh_budget 64", "mesh_paused on", "mesh_paused off", "status")) {
+        for (var args : List.of("primary_split on", "specular_chain off", "seamless_glass on",
+                                "seamless_glass off", "dlss_rr auto", "dlss_mode quality",
+                                "exposure_ev -1.25", "mesh_budget 1", "mesh_budget 64",
+                                "mesh_paused on", "mesh_paused off", "status")) {
             var result = dispatcher.parse("pt " + args, null);
             assertFalse(result.getReader().canRead(), args);
             assertNotNull(result.getContext().getCommand(), args);

@@ -389,6 +389,11 @@ impl OffscreenPt {
         self.dispatch.set_pre_trace_enabled(enabled);
     }
 
+    /// 启用玻璃正面中心取色。默认开启，下一次离屏序列从空历史开始。
+    pub fn set_seamless_glass(&mut self, enabled: bool) {
+        self.base.seamless_glass = u32::from(enabled);
+    }
+
     /// 返回底行在前的 RGBA8 显示图像。
     pub fn read_display(&mut self) -> Result<Vec<u8>> {
         Ok(self.dispatch.read_display()?)

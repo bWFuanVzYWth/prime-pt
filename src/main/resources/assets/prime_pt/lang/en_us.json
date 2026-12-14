@@ -40,6 +40,8 @@
   "primept.settings.solar_longitude.tooltip": "Northern Hemisphere seasons start at 0° for spring, 90° for summer, 180° for autumn and 270° for winter.",
   "primept.settings.view_fog": "Aerial Perspective",
   "primept.settings.view_fog.tooltip": "Sample air scattering and sunlight visibility along the view ray for distant haze and shafts of light. Skipped when the camera is underwater.",
+  "primept.settings.seamless_glass": "Seamless Glass",
+  "primept.settings.seamless_glass.tooltip": "Use the color and opacity at the center of the front texture across glass blocks and panes in path tracing. Turn off to retain texture details. Changing this restarts offline accumulation.",
   "primept.settings.exposure_ev": "Exposure Compensation",
   "primept.settings.exposure_ev.tooltip": "Adjust brightness after metering. Each +1 EV doubles exposure. You can still adjust this when metering is frozen in an offline snapshot.",
   "primept.settings.hue_recovery": "Hue Recovery",

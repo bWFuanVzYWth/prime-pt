@@ -160,11 +160,12 @@ pub struct CameraSnapshot {
     exposure_ev: f32,
     realtime_bounces: u32,
     offline_bounces: u32,
+    seamless_glass: u32,
 }
 
 // 与 Java LiveNative 的原生相机缓冲区一致。
 const _: () = {
-    assert!(size_of::<CameraSnapshot>() == 240);
+    assert!(size_of::<CameraSnapshot>() == 248);
     assert!(std::mem::offset_of!(CameraSnapshot, dlss_mode) == 192);
     assert!(std::mem::offset_of!(CameraSnapshot, hue_recovery) == 196);
     assert!(std::mem::offset_of!(CameraSnapshot, saturation_adjustment) == 200);
@@ -177,6 +178,7 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, exposure_ev) == 228);
     assert!(std::mem::offset_of!(CameraSnapshot, realtime_bounces) == 232);
     assert!(std::mem::offset_of!(CameraSnapshot, offline_bounces) == 236);
+    assert!(std::mem::offset_of!(CameraSnapshot, seamless_glass) == 240);
 };
 
 impl CameraSnapshot {
@@ -191,9 +193,10 @@ impl CameraSnapshot {
         self
     }
 
-    /// 光照、相机与视距雾随捕获帧固定。显示调节沿用累积，改变离线上限时由渲染器重启累积。
+    /// 光照、相机与视距雾随捕获帧固定。显示调节沿用累积，改变离线上限或玻璃取色时重启累积。
     pub fn update_snapshot_settings(&mut self, live: &Self) {
         self.offline_bounces = live.offline_bounces;
+        self.seamless_glass = live.seamless_glass;
         self.exposure_ev = live.exposure_ev;
         self.hue_recovery = live.hue_recovery;
         self.saturation_adjustment = live.saturation_adjustment;
@@ -258,6 +261,7 @@ pub struct LiveRenderer {
     rr: bool,
     snapshot: bool,
     max_path_rays: u32,
+    seamless_glass: u32,
     native_installed: bool,
     dlss_mode: laser_engine::streamline::Quality,
     previous_view: Option<(voxel_surface::Camera, [i32; 3])>,
@@ -348,17 +352,17 @@ impl LiveRenderer {
     }
 
     // 离线冷启动等待首批几何时仍在画实时帧。按实际提交模式选择，忽略另一档的调节。
-    fn select_path_rays(&mut self, camera: &CameraSnapshot) -> u32 {
+    fn select_path_settings(&mut self, camera: &CameraSnapshot) {
         let limit = if self.snapshot {
             camera.offline_bounces
         } else {
             camera.realtime_bounces
         };
-        if self.max_path_rays != limit {
+        if self.max_path_rays != limit || self.seamless_glass != camera.seamless_glass {
             self.max_path_rays = limit;
+            self.seamless_glass = camera.seamless_glass;
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
-        limit
     }
 
     /// 在旧地形撤下后安装本代材质键。相同的键表复用现有管线和 SBT。
@@ -612,7 +616,9 @@ impl LiveRenderer {
             p.materials = self.materials;
             p.alias_offset = self.alias_offset;
             p.atlas_ticks = atlas_ticks;
-            p.max_path_rays = self.select_path_rays(camera);
+            self.select_path_settings(camera);
+            p.max_path_rays = self.max_path_rays;
+            p.seamless_glass = self.seamless_glass;
             p.history_frames = if self.rr || snapshot {
                 self.history.accepted_frames()
             } else {
@@ -701,23 +707,56 @@ mod tests {
             snapshot: 1,
             ..Default::default()
         };
-        assert_eq!(renderer.select_path_rays(&live), 16);
+        renderer.select_path_settings(&live);
+        assert_eq!(renderer.max_path_rays, 16);
         renderer.history.accept();
         live.offline_bounces = 256;
-        assert_eq!(renderer.select_path_rays(&live), 16);
+        renderer.select_path_settings(&live);
+        assert_eq!(renderer.max_path_rays, 16);
         assert_eq!(renderer.history.accepted_frames(), 1);
         renderer.snapshot = true;
         let mut frozen = live;
-        assert_eq!(renderer.select_path_rays(&frozen), 256);
+        renderer.select_path_settings(&frozen);
+        assert_eq!(renderer.max_path_rays, 256);
         renderer.history.accept();
         live.realtime_bounces = 8;
         frozen.update_snapshot_settings(&live);
-        assert_eq!(renderer.select_path_rays(&frozen), 256);
+        renderer.select_path_settings(&frozen);
+        assert_eq!(renderer.max_path_rays, 256);
         assert_eq!(renderer.history.accepted_frames(), 1);
         live.offline_bounces = 1;
         frozen.update_snapshot_settings(&live);
-        assert_eq!(renderer.select_path_rays(&frozen), 1);
+        renderer.select_path_settings(&frozen);
+        assert_eq!(renderer.max_path_rays, 1);
         assert_eq!(renderer.history.accepted_frames(), 0);
+    }
+
+    #[test]
+    fn glass_changes_reset_both_reconstruction_and_frozen_accumulation() {
+        let mut renderer = LiveRenderer::default();
+        let mut live = CameraSnapshot {
+            realtime_bounces: 16,
+            offline_bounces: 64,
+            seamless_glass: 1,
+            ..Default::default()
+        };
+        for snapshot in [false, true] {
+            renderer.snapshot = snapshot;
+            let mut camera = live.with_snapshot(snapshot);
+            renderer.select_path_settings(&camera);
+            renderer.history.accept();
+            renderer.select_path_settings(&camera);
+            assert_eq!(renderer.history.accepted_frames(), 1);
+            live.seamless_glass ^= 1;
+            if snapshot {
+                camera.update_snapshot_settings(&live);
+            } else {
+                camera = live;
+            }
+            renderer.select_path_settings(&camera);
+            assert_eq!(renderer.seamless_glass, live.seamless_glass);
+            assert_eq!(renderer.history.accepted_frames(), 0);
+        }
     }
 
     #[test]

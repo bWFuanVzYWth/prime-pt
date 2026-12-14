@@ -55,6 +55,9 @@ struct Args {
     /// Disable the independent camera-ray aerial perspective pass
     #[arg(long)]
     no_view_fog: bool,
+    /// Preserve per-texel stained glass color and opacity, including pane borders
+    #[arg(long)]
+    no_seamless_glass: bool,
     /// Vertical field of view in degrees
     #[arg(long, default_value_t = 55.)]
     fov: f64,
@@ -288,6 +291,7 @@ fn main() -> Result<()> {
     };
     session.set_circular_bloom(!args.no_bloom)?;
     session.set_view_fog(!args.no_view_fog);
+    session.set_seamless_glass(!args.no_seamless_glass);
     let options = SequenceOptions {
         strafe_blocks: args.strafe,
         yaw_degrees: args.yaw,

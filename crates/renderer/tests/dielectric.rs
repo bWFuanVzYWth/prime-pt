@@ -64,6 +64,18 @@ fn render_regions(
     chain: bool,
     max_path_rays: Option<u32>,
 ) -> Result<f32> {
+    Ok(render_rgb(regions, texel, camera, sun, sprite, chain, max_path_rays)?[0])
+}
+
+fn render_rgb(
+    regions: Vec<ReplayRegion>,
+    texel: [u8; 4],
+    camera: [[f32; 4]; 4],
+    sun: [f32; 3],
+    sprite: Option<&str>,
+    chain: bool,
+    max_path_rays: Option<u32>,
+) -> Result<[f32; 3]> {
     let mut packet = Vec::new();
     for word in [1u32, 1, u32::from(sprite.is_some())] {
         packet.extend(word.to_le_bytes());
@@ -107,19 +119,15 @@ fn render_regions(
     )?;
     let data = pt.read_hdr()?;
     pt.close()?;
+    let mut sum = [0.; 3];
     for pixel in data.chunks_exact(16) {
-        assert!(
-            pixel[..12]
-                .chunks_exact(4)
-                .all(|channel| f32::from_ne_bytes(channel.try_into().unwrap()).is_finite()),
-            "non-finite HDR radiance"
-        );
+        for (total, bytes) in sum.iter_mut().zip(pixel[..12].chunks_exact(4)) {
+            let value = f32::from_ne_bytes(bytes.try_into().unwrap());
+            assert!(value.is_finite(), "non-finite HDR radiance");
+            *total += value;
+        }
     }
-    Ok(data
-        .chunks_exact(16)
-        .map(|p| f32::from_ne_bytes(p[..4].try_into().unwrap()))
-        .sum::<f32>()
-        / (48. * 32.))
+    Ok(sum.map(|v| v / (48. * 32.)))
 }
 
 #[test]
@@ -319,6 +327,103 @@ fn glass_interfaces_follow_fresnel_snell_and_beer_lambert() -> Result<()> {
         None,
     )?;
     assert!(light > 0.84 && light < 0.96, "oblique slab: {light}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn stained_glass_filters_thin_panes_and_reflects_only_incident_light() -> Result<()> {
+    let slab = |d: f32, alpha: u8, front_lit: bool, sun: [f32; 3], chain: bool| {
+        let y = if front_lit { -1. - d } else { 1. };
+        let glass = (1 << 28) | 0xffffff;
+        render_rgb(
+            vec![region(closed_slab(y, y + d, 30.), &[glass; 6], vec![], 0.)],
+            [153, 51, 51, alpha],
+            camera(if front_lit { 180. } else { 0. }, false),
+            sun,
+            Some("minecraft:block/red_stained_glass"),
+            chain,
+            None,
+        )
+    };
+    // 从暗侧看均匀天空，只有透射。薄板仍要显色，随厚度增加继续吸收。
+    let sun = [0., 0.88, 0.47497368];
+    let pane = slab(0.125, 102, false, sun, true)?;
+    let block = slab(1., 102, false, sun, true)?;
+    let thick = slab(4., 102, false, sun, true)?;
+    let clear = slab(0.125, 0, false, sun, true)?;
+    // 从亮侧看黑背景，白色镜面项以外的色彩只能来自颜料反射。
+    let front = slab(0.125, 102, true, sun, true)?;
+    let rim = slab(0.125, 163, true, sun, true)?;
+    let dark = slab(0.125, 102, true, [0., -1., 0.], false)?;
+    eprintln!("pane={pane:?} block={block:?} thick={thick:?} clear={clear:?}");
+    eprintln!("front={front:?} rim={rim:?} dark={dark:?}");
+    assert!(pane[0] > 1.25 * pane[1] && pane[0] < clear[0]);
+    for i in 0..3 {
+        assert!((clear[i] / 0.12 - 12. / 13.).abs() < 0.015);
+        assert!(pane[i] > block[i] && block[i] > thick[i] && thick[i] > 0.);
+    }
+    assert!(front[0] > 3. * front[1] && rim[0] > 1.5 * front[0]);
+    assert_eq!(dark, [0.; 3]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn seamless_glass_uses_face_center_on_both_sides_and_across_pane_edges() -> Result<()> {
+    // 窄边先登记，正面由资源包覆盖。两者的中心分别是 (3, 1) 和 (1, 1)。
+    let mut packet = Vec::new();
+    for word in [4u32, 2, 2] {
+        packet.extend(word.to_le_bytes());
+    }
+    for (x, width, name) in [
+        (3, 1, "minecraft:block/red_stained_glass_pane_top"),
+        (0, 3, "minecraft:block/red_stained_glass#optical"),
+    ] {
+        for word in [x, 0u32, width, 2, name.len() as u32] {
+            packet.extend(word.to_le_bytes());
+        }
+        packet.extend(name.bytes());
+    }
+    packet.extend([1u32, 1, 0].into_iter().flat_map(u32::to_le_bytes));
+    let atlas = mers::material_resources(&packet)?;
+    let render = |x: u32| -> Result<_> {
+        let mut plate = region(closed_slab(1., 1.125, 30.), &[0x10ffffff; 6], vec![], 0.);
+        for uv in plate.attributes[7..].chunks_exact_mut(2) {
+            uv.copy_from_slice(&[((x as f32 + 0.5) / 4.).to_bits(), 0.75f32.to_bits()]);
+        }
+        let mut pixels = [[0, 255, 0, 255]; 8];
+        pixels[4..].copy_from_slice(&[
+            [153, 51, 51, 163],
+            [153, 51, 51, 102],
+            [51, 51, 153, 102],
+            [142, 47, 47, 230],
+        ]);
+        let scene = ReplayScene {
+            world_y: None,
+            sun: [0., 0.6, -0.8],
+            camera: camera(0., false),
+            extent: [32, 16],
+            atlas_size: [4, 2],
+            atlas: pixels.concat(),
+            regions: vec![plate],
+        };
+        let mut pt = OffscreenPt::new(scene, &atlas, true)?;
+        let frames = NonZeroU32::new(32).unwrap();
+        pt.render_frames(Default::default(), frames)?;
+        let uniform = pt.read_hdr()?;
+        pt.set_seamless_glass(false);
+        pt.render_frames(Default::default(), frames)?;
+        let textured = pt.read_hdr()?;
+        pt.close()?;
+        Ok((uniform, textured))
+    };
+    let (center, original) = render(1)?;
+    for x in [0, 2, 3] {
+        let (uniform, textured) = render(x)?;
+        assert!(uniform == center, "seamless mismatch at texel {x}");
+        assert!(textured != original, "missing texture detail at texel {x}");
+    }
     Ok(())
 }
 

@@ -64,7 +64,7 @@ public final class PtSettings {
     final Control<DlssMode> dlssMode;
     final Control<Boolean> primarySplit, specularChain;
     final Control<Integer> realtimeBounces, offlineBounces;
-    final Control<Boolean> omm, ser, meshPaused, viewFog, bloom;
+    final Control<Boolean> omm, ser, meshPaused, viewFog, seamlessGlass, bloom;
     final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
         saturationAdjustment;
     final List<Section> sections;
@@ -110,6 +110,7 @@ public final class PtSettings {
         latitude = number("latitude", -90, 90, 30, 1, v -> v + "°");
         solarLongitude = number("solar_longitude", 0, 359, 0, 1, v -> v + "°");
         viewFog = toggle("view_fog", true, null);
+        seamlessGlass = toggle("seamless_glass", true, null);
         exposureSteps =
             number("exposure_ev", -4, 4, 0, STEPS_PER_EV,
                    v -> String.format(Locale.ROOT, "%+.2f EV", (float)v / STEPS_PER_EV));
@@ -125,7 +126,8 @@ public final class PtSettings {
                                             List.of(realtimeBounces), List.of(offlineBounces))),
             new Section("performance",
                         List.of(List.of(omm, ser), List.of(meshBudget), List.of(meshPaused))),
-            new Section("lighting", List.of(List.of(latitude, solarLongitude), List.of(viewFog))),
+            new Section("lighting", List.of(List.of(latitude, solarLongitude),
+                                            List.of(viewFog, seamlessGlass))),
             new Section("display",
                         List.of(List.of(exposureSteps), List.of(hueRecovery, saturationAdjustment),
                                 List.of(bloom))));

@@ -40,6 +40,8 @@
   "primept.settings.solar_longitude.tooltip": "北半球的春分、夏至、秋分、冬至分别对应 0°、90°、180°、270°。",
   "primept.settings.view_fog": "大气透视",
   "primept.settings.view_fog.tooltip": "沿视线采样空气散射和日光遮挡，产生远景薄雾和体积光。相机在水下时跳过此效果。",
+  "primept.settings.seamless_glass": "无缝玻璃",
+  "primept.settings.seamless_glass.tooltip": "路径追踪时，整块玻璃和玻璃板统一使用正面纹理中心的颜色和透明度，隐藏边框。关闭后保留纹理细节。切换时重新累积离线快照。",
   "primept.settings.exposure_ev": "曝光补偿",
   "primept.settings.exposure_ev.tooltip": "在自动测光后调节画面亮度。每增加 1 EV，曝光倍率翻倍。离线快照冻结测光后仍可调整。",
   "primept.settings.hue_recovery": "色相恢复",

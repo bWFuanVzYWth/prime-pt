@@ -10,6 +10,8 @@ fn medium(name: &str) -> Option<Medium> {
         .strip_prefix("minecraft:block/")?;
     if matches!(block, "water_still" | "water_flow" | "water_overlay") {
         Some(Medium::Water)
+    } else if block.ends_with("_stained_glass") || block.ends_with("_stained_glass_pane_top") {
+        Some(Medium::StainedGlass)
     } else if block.ends_with("glass") || block.ends_with("glass_pane_top") {
         Some(Medium::Glass)
     } else {
@@ -33,18 +35,39 @@ fn sheet(input: &mut &[u8], blocks: bool) -> Result<Sheet> {
         return Err("invalid sprite count".into());
     }
     let mut sprites = Vec::with_capacity(count);
+    let mut glass = Vec::new();
     for _ in 0..count {
         let rect = [word(input)?, word(input)?, word(input)?, word(input)?];
         let n = word(input)? as usize;
         let name = std::str::from_utf8(input.split_off(..n).ok_or("truncated sprite name")?)?;
+        let medium = if blocks { medium(name) } else { None };
+        if matches!(medium, Some(Medium::Glass | Medium::StainedGlass)) {
+            glass.push((name.trim_end_matches("#optical"), sprites.len()));
+        }
         sprites.push(Sprite {
             rect,
-            medium: if blocks { medium(name) } else { None },
+            medium,
             preset: INDEX
                 .binary_search_by_key(&name, |v| v.0)
                 .ok()
                 .map(|i| INDEX[i].1),
         });
+    }
+    // 玻璃板的窄边有独立精灵。图集顺序和资源包覆盖情况均不影响配对。
+    for &(name, i) in &glass {
+        let Some(face) = name.strip_suffix("_pane_top") else {
+            continue;
+        };
+        if let Some(&(_, j)) = glass.iter().find(|&&(id, _)| id == face) {
+            let [x, y, w, h] = sprites[j].rect;
+            sprites[i].medium = Some(Medium::GlassEdge {
+                face_center: [
+                    x.checked_add(w / 2).ok_or("invalid glass x")?,
+                    y.checked_add(h / 2).ok_or("invalid glass y")?,
+                ],
+                stained: sprites[j].medium == Some(Medium::StainedGlass),
+            });
+        }
     }
     Ok(Sheet { size, sprites })
 }
@@ -67,6 +90,28 @@ pub fn material_resources(mut packet: &[u8]) -> Result<Atlas> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_stained_glass_uses_pigment() {
+        for name in [
+            "red_stained_glass",
+            "light_blue_stained_glass_pane_top",
+            "white_stained_glass#optical",
+            "black_stained_glass_pane_top#optical",
+        ] {
+            assert_eq!(
+                medium(&format!("minecraft:block/{name}")),
+                Some(Medium::StainedGlass)
+            );
+        }
+        for name in ["glass", "tinted_glass", "glass_pane_top#optical"] {
+            assert_eq!(
+                medium(&format!("minecraft:block/{name}")),
+                Some(Medium::Glass)
+            );
+        }
+        assert_eq!(medium("minecraft:block/red_terracotta"), None);
+    }
+
     #[test]
     fn item_quad_light_bounds_use_the_item_atlas_and_include_masked_emission() {
         let name = b"minecraft:item/blaze_rod";

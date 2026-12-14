@@ -386,6 +386,7 @@ public final class ClientSession {
             camera.putInt(settings.viewFog.get() ? 1 : 0);
             camera.putInt(liveMode == Mode.OFFLINE ? 1 : 0).putFloat(settings.exposureEv());
             camera.putInt(settings.realtimeBounces.get()).putInt(settings.offlineBounces.get());
+            camera.putInt(settings.seamlessGlass.get() ? 1 : 0);
             var liveAtlases = new VulkanGpuTextureView[] {
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),
