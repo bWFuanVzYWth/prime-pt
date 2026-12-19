@@ -87,16 +87,20 @@ struct Args {
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain","bounces"])]
+    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain"])]
     vcm: bool,
-    /// Light paths per iteration
+    /// Light paths per iteration (default: maximum supported)
     #[cfg(feature = "vcm")]
-    #[arg(long, requires = "vcm", default_value_t = 524288)]
-    vcm_photons: u32,
-    /// Independent camera paths per iteration, multiple of 16 (0 disables guiding)
+    #[arg(long, requires = "vcm")]
+    vcm_photons: Option<u32>,
+    /// Independent camera paths per iteration, default 1 per 32 light paths, rounded up to 16 (0 disables guiding)
     #[cfg(feature = "vcm")]
-    #[arg(long, requires = "vcm", default_value_t = 0)]
-    vcm_probes: u32,
+    #[arg(long, requires = "vcm")]
+    vcm_probes: Option<u32>,
+    /// Use fixed glass and water IOR for VCM comparisons
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm")]
+    no_dispersion: bool,
     /// Write merge diagnostics instead of radiance (EXR R sun count, G lamp count, B hit fraction)
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
@@ -119,7 +123,7 @@ struct Args {
     /// Untimed steady-load warmup before each batch; does not contribute to exported images.
     #[arg(long, default_value_t = 0, requires = "batch")]
     batch_warmup: u32,
-    /// Maximum rays per PT path including the camera ray (default 64, or 16 with DLSS RR)
+    /// Path depth limit (PT 64 camera rays, RR 16, VCM 256 scattering events)
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
     bounces: Option<u32>,
     #[arg(long,default_value_t=SequenceOptions::default().roulette_start,value_parser=clap::value_parser!(u32).range(1..=256))]
@@ -268,11 +272,7 @@ fn main() -> Result<()> {
     } else {
         #[cfg(feature = "vcm")]
         if args.vcm {
-            eprintln!(
-                "VCM light paths={}, camera probes={}",
-                args.vcm_photons, args.vcm_probes
-            );
-            OffscreenPt::new_vcm(
+            let mut session = OffscreenPt::new_vcm(
                 scene,
                 &atlas,
                 args.validate,
@@ -282,7 +282,9 @@ fn main() -> Result<()> {
                     counts: args.vcm_stats,
                     caustics: args.vcm_caustics,
                 },
-            )?
+            )?;
+            session.set_vcm_dispersion(!args.no_dispersion);
+            session
         } else {
             OffscreenPt::new(scene, &atlas, args.validate)?
         }

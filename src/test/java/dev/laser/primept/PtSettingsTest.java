@@ -84,6 +84,15 @@ class PtSettingsTest {
     }
 
     @Test
+    void experimentalRendererIsPersistentButDoesNotStartASnapshot() throws IOException {
+        assertFalse(load("").offlineVcm.get());
+        assertFalse(load("offline_renderer=unknown").offlineVcm.get());
+        var settings = load("offline_renderer=vcm\nmode=offline\n");
+        assertTrue(settings.offlineVcm.get());
+        assertFalse(settings.offline());
+    }
+
+    @Test
     void samplingBitsMatchVoxelPt() throws IOException {
         var defaults = load("");
         assertEquals(2, defaults.sampling(true));
@@ -132,13 +141,14 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(21, count);
+            assertEquals(22, count);
             assertEquals(count + 3, root.getChildren().size());
         }
-        for (var args : List.of("primary_split on", "specular_chain off", "seamless_glass on",
-                                "seamless_glass off", "dlss_rr auto", "dlss_mode quality",
-                                "exposure_ev -1.25", "mesh_budget 1", "mesh_budget 64",
-                                "mesh_paused on", "mesh_paused off", "status")) {
+        for (var args :
+             List.of("offline_renderer pt", "offline_renderer vcm", "primary_split on",
+                     "specular_chain off", "seamless_glass on", "seamless_glass off",
+                     "dlss_rr auto", "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 1",
+                     "mesh_budget 64", "mesh_paused on", "mesh_paused off", "status")) {
             var result = dispatcher.parse("pt " + args, null);
             assertFalse(result.getReader().canRead(), args);
             assertNotNull(result.getContext().getCommand(), args);

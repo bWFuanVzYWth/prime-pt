@@ -60,7 +60,7 @@ public final class PtSettings {
         }
     }
 
-    final Control<Boolean> pathTracing, offlineSnapshot, dlssRr, rayTracedVisibility;
+    final Control<Boolean> pathTracing, offlineSnapshot, offlineVcm, dlssRr, rayTracedVisibility;
     final Control<DlssMode> dlssMode;
     final Control<Boolean> primarySplit, specularChain;
     final Control<Integer> realtimeBounces, offlineBounces;
@@ -93,6 +93,7 @@ public final class PtSettings {
         rayTracedVisibility = toggle("ray_traced_visibility", false, this::selectionChanged);
         offlineSnapshot =
             binary(SNAPSHOT_MODE, false, "offline", "realtime", this::selectionChanged);
+        offlineVcm = binary("offline_renderer", false, "vcm", "pt", null);
         dlssRr = binary("dlss_rr", true, "auto", "off", this::selectionChanged);
         dlssMode =
             choice("dlss_mode", DlssMode.PERFORMANCE, List.of(DlssMode.values()), DlssMode::token,
@@ -121,7 +122,8 @@ public final class PtSettings {
 
         sections = List.of(
             new Section("rendering", List.of(List.of(pathTracing, rayTracedVisibility),
-                                             List.of(offlineSnapshot, dlssRr), List.of(dlssMode))),
+                                             List.of(offlineSnapshot, dlssRr), List.of(dlssMode),
+                                             List.of(offlineVcm))),
             new Section("sampling", List.of(List.of(primarySplit, specularChain),
                                             List.of(realtimeBounces), List.of(offlineBounces))),
             new Section("performance",

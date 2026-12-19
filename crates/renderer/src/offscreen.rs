@@ -67,35 +67,8 @@ pub struct OffscreenPt {
     vcm: Option<VcmParams>,
 }
 
-/// 不影响缓存和抽样的离屏输出筛选。两个标志可以组合。
 #[cfg(feature = "vcm")]
-#[derive(Clone, Copy, Default)]
-pub struct VcmDiagnostics {
-    /// RGB 分别输出太阳、局部灯合并次数和路径命中率。
-    pub counts: bool,
-    /// 只输出光侧经至少一次纯离散散射后直接合并的贡献，排除连接与相机直达光。
-    pub caustics: bool,
-}
-
-#[cfg(feature = "vcm")]
-pub(super) struct VcmSetup {
-    pub cache: vcm::Cache,
-    pub params: VcmParams,
-    pub bytes: u64,
-}
-
-/// 与 materials.slang 的 OFFLINE_PHOTONS 布局一致。
-#[cfg(feature = "vcm")]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-pub(super) struct VcmParams {
-    iteration: vcm::Iteration,
-    center: [f32; 3],
-    pub probe_count: u32,
-    extent: [f32; 3],
-    diagnostics: u32,
-    scene: voxel_pt::Params,
-}
+use super::photon::{Budget, VcmDiagnostics, VcmParams};
 
 #[derive(Clone, Copy)]
 enum Length {
@@ -145,65 +118,39 @@ impl OffscreenPt {
         )
     }
 
-    /// 创建静态 VCM 实验会话。探测条数设为零时使用原始相机中心提议。
+    /// 创建静态 VCM 实验会话。缺省光路数按设备上限分配，缺省探测数按 1:32 配置。探测条数设为零时使用原始相机中心提议。
     /// 探测与视距雾共用前置 pass，此模式只计算表面传输和环境光。
     #[cfg(feature = "vcm")]
     pub fn new_vcm(
         capture: ReplayScene,
         atlas: &voxel_material::Atlas,
         validate: bool,
-        paths: u32,
-        probes: u32,
+        paths: impl Into<Option<u32>>,
+        probes: impl Into<Option<u32>>,
         diagnostics: VcmDiagnostics,
     ) -> Result<Self> {
-        if probes > paths || probes % 16 != 0 {
-            return Err(
-                "VCM probes must be a multiple of 16 and at most the light path count".into(),
-            );
-        }
-        let vertices = capture.regions.iter().flat_map(|region| {
-            region
-                .positions
-                .iter()
-                .flatten()
-                .map(move |point| std::array::from_fn(|i| point[i] + region.offset[i]))
-        });
-        let cache = vcm::Cache::new(paths, vcm::DEFAULT_PATH_VERTICES, vertices)?;
-        // 连接区存法线与 IOR，另给每槽留两个 float4 的材质，每条探测路径一个 float4。
-        let bytes = cache.workspace_bytes()
-            + 32 * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES)
-            + 16 * u64::from(probes);
-        if bytes > u64::from(u32::MAX) {
-            return Err("VCM material and probe storage exceeds shader address range".into());
-        }
-        let [lo, hi] = cache.bounds().map(Vec3::from_array);
-        let mut iteration = cache.iteration();
-        let [eye, forward, _, up] = capture.camera.map(|x| Vec4::from_array(x).truncate());
-        iteration.set_pixel_radius(
-            eye.to_array(),
-            forward.to_array(),
-            2. * up.length() / capture.extent[1] as f32,
-        )?;
-        let params = VcmParams {
-            iteration,
-            center: ((hi + lo) * 0.5).to_array(),
-            probe_count: probes,
-            extent: ((hi - lo) * 0.5).to_array(),
-            diagnostics: u32::from(diagnostics.counts) | (u32::from(diagnostics.caustics) << 1),
-            scene: bytemuck::Zeroable::zeroed(),
+        let budget = Budget {
+            paths: paths.into(),
+            probes: probes.into(),
         };
-        let setup = VcmSetup {
-            cache,
-            params,
-            bytes,
-        };
-        Self::create(
+        let mut params = None;
+        let mut session = Self::create(
             capture,
             atlas,
             validate,
             false,
-            Some(replay::ReplayShaders::Vcm(&setup)),
-        )
+            Some(replay::ReplayShaders::Vcm(budget, diagnostics, &mut params)),
+        )?;
+        session.vcm = params;
+        Ok(session)
+    }
+
+    /// 离屏对照可关闭 VCM 的 Cauchy 色散。PT 始终使用固定折射率。
+    #[cfg(feature = "vcm")]
+    pub fn set_vcm_dispersion(&mut self, enabled: bool) {
+        if let Some(p) = &mut self.vcm {
+            p.set_dispersion(enabled);
+        }
     }
 
     /// 创建使用 DLSS RR 性能档的离屏 PT 会话。
@@ -252,10 +199,7 @@ impl OffscreenPt {
             temporal: FrameHistory::default(),
             rr,
             #[cfg(feature = "vcm")]
-            vcm: match shaders {
-                Some(replay::ReplayShaders::Vcm(setup)) => Some(setup.params),
-                _ => None,
-            },
+            vcm: None,
         })
     }
 
@@ -288,8 +232,7 @@ impl OffscreenPt {
         }
         #[cfg(feature = "vcm")]
         if let Some(mut params) = self.vcm {
-            params.iteration.frame = [p.frame, vcm::MAX_BOUNCES, 0, p.seed];
-            params.scene = *p;
+            params.sample(*p);
             return self.submit_sample(bytemuck::bytes_of(&params));
         }
         p.prepare_fog(&mut self.dispatch)?;
@@ -324,6 +267,15 @@ impl OffscreenPt {
     }
 
     fn sequence(&mut self, options: SequenceOptions, length: Length) -> Result<RenderStats> {
+        #[cfg(feature = "vcm")]
+        let options = if self.vcm.is_some() && options.max_path_rays.is_none() {
+            SequenceOptions {
+                max_path_rays: Some(vcm::MAX_BOUNCES),
+                ..options
+            }
+        } else {
+            options
+        };
         let limit =
             options
                 .max_path_rays

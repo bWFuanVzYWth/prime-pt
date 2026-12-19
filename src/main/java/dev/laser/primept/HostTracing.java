@@ -23,6 +23,7 @@ public final class HostTracing {
         boolean coreSync =
             physical.vkPhysicalDeviceProperties().apiVersion() >= VK13.VK_API_VERSION_1_3;
         boolean useRr = coreSync && RR_EXTENSIONS.stream().allMatch(physical::hasDeviceExtension);
+        boolean useQuery = physical.hasDeviceExtension(KHRRayQuery.VK_KHR_RAY_QUERY_EXTENSION_NAME);
         boolean useOmm =
             physical.hasDeviceExtension(
                 EXTOpacityMicromap.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) &&
@@ -40,6 +41,9 @@ public final class HostTracing {
                                .pNext(bda)
                                .pNext(accel)
                                .pNext(rt);
+            var query = VkPhysicalDeviceRayQueryFeaturesKHR.calloc(stack).sType$Default();
+            if (useQuery)
+                features.pNext(query);
             var omm = VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(stack).sType$Default();
             if (useOmm)
                 features.pNext(omm);
@@ -55,6 +59,7 @@ public final class HostTracing {
                     bda.timelineSemaphore() &&
                     features.features().shaderStorageImageExtendedFormats() &&
                     features.features().shaderStorageImageWriteWithoutFormat();
+            useQuery = useQuery && query.rayQuery();
             useOmm = useOmm && omm.micromap();
             useSer = useSer && ser.rayTracingInvocationReorder() &&
                      reorders(physical.vkPhysicalDevice(), stack);
@@ -65,6 +70,12 @@ public final class HostTracing {
         var extensions = new HashSet<>(original.extensions());
         extensions.addAll(EXTENSIONS);
         var features = new HashSet<>(original.features());
+        if (useQuery) {
+            extensions.add(KHRRayQuery.VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            features.add(
+                new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceRayQueryFeaturesKHR.class),
+                                  "rayQuery", VkPhysicalDeviceRayQueryFeaturesKHR.RAYQUERY));
+        }
         if (useRr) {
             extensions.addAll(RR_EXTENSIONS);
             features.add(new VulkanFeature(VulkanFeatureSets.VK10_FEATURES_STRUCT,

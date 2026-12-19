@@ -23,6 +23,7 @@ final class LiveNative implements AutoCloseable {
     private final MethodHandle saveExr, traceExtent;
     final boolean physical;
     final boolean rr;
+    final boolean rayQuery;
     final boolean omm;
     final boolean ser;
     final int sampling;
@@ -31,6 +32,7 @@ final class LiveNative implements AutoCloseable {
                boolean omm, boolean ser, boolean rr, int sampling) throws Throwable {
         this.omm = omm;
         this.rr = rr;
+        this.rayQuery = device.vkDevice().getCapabilities().VK_KHR_ray_query;
         this.physical = !vanillaRt;
         this.ser = ser;
         this.sampling = sampling;
@@ -51,7 +53,7 @@ final class LiveNative implements AutoCloseable {
             var bind = linker.downcallHandle(
                 library.findOrThrow("prime_device"),
                 FunctionDescriptor.of(ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT,
-                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+                                      JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
             presets =
                 linker.downcallHandle(library.findOrThrow("prime_presets"),
                                       FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -85,15 +87,15 @@ final class LiveNative implements AutoCloseable {
                                           FunctionDescriptor.ofVoid(ADDRESS));
             camera = buffer(248);
             origin = buffer(24);
-            app = (MemorySegment)bind.invokeExact(device.instance().vkInstance().address(),
-                                                  device.vkDevice().getPhysicalDevice().address(),
-                                                  device.vkDevice().address(),
-                                                  device.graphicsQueue().vkQueue().address(),
-                                                  device.graphicsQueue().queueFamilyIndex(),
-                                                  vanillaRt ? 1
-                                                  : rr      ? 2
-                                                            : 0,
-                                                  omm ? 1 : 0, ser ? 1 : 0, sampling);
+            app = (MemorySegment)bind.invokeExact(
+                device.instance().vkInstance().address(),
+                device.vkDevice().getPhysicalDevice().address(), device.vkDevice().address(),
+                device.graphicsQueue().vkQueue().address(),
+                device.graphicsQueue().queueFamilyIndex(),
+                vanillaRt ? 1
+                : rr      ? 2
+                          : 0,
+                omm ? 1 : 0, ser ? 1 : 0, sampling, rayQuery ? 1 : 0);
             if (app.address() == 0)
                 throw new IllegalStateException("Cannot create ray tracing pipeline");
 

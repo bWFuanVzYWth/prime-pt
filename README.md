@@ -74,6 +74,10 @@ Prime PT 是 Minecraft Java 版的客户端模组，用路径追踪实时计算�
 3. 等噪点减少，按需调整**曝光补偿**，再按 **F2**。调整窗口大小、离线反弹上限或无缝玻璃会重新累积。
 4. 选回**实时**或输入 `/pt mode realtime`。**快照只固定画面，游戏仍可能在继续运行**，请留意周围的危险。
 
+**实验性 VCM** 在视频设置中把**离线渲染器**从 PT 改为 VCM，或输入 `/pt offline_renderer vcm`。再用 `/pt mode offline` 冻结画面。快照期间可用 `/pt offline_renderer pt` 切回 PT，同一机位从头累积。渲染器偏好会保存，切换世界仍回到实时模式。
+
+VCM 适合观察折射焦散，每轮共用一个波长，低采样时可能整幅偏色。默认按设备上限分配光子工作区，可能额外占用数 GiB 显存。没有光线查询支持时沿用离线 PT，用 `/pt status` 查看。具体算法和限制见[离线渲染器说明](docs/rendering.md#实验性离线-vcm)。
+
 打开这个实例的 `screenshots` 文件夹，同一张截图会有两个同名文件。
 
 - **PNG** 是游戏正常保存的截图。只想发给朋友就用它。
@@ -213,6 +217,7 @@ explorer.exe .\build\libs
 | 路径追踪 | `path_tracing` | `on` | `on` / `off` |
 | 光追可见性 | `ray_traced_visibility` | `off` | `on` / `off`，关闭路径追踪后生效 |
 | 路径追踪模式 | `mode` | `realtime` | `realtime` / `offline` |
+| 离线渲染器 | `offline_renderer` | `pt` | `pt` / `vcm`（实验性） |
 | DLSS 光线重建 | `dlss_rr` | `auto` | `auto` / `off` |
 | DLSS 模式 | `dlss_mode` | `performance` | `dlaa` / `quality` / `balanced` / `performance` / `ultra_performance` |
 | 首表面路径分裂 | `primary_split` | `off` | `on` / `off`，仅实时 |

@@ -27,9 +27,11 @@ pub use laser_engine::vulkan::{
 };
 use laser_engine::vulkan::{RayDispatch, TriangleScene};
 #[cfg(feature = "vcm")]
-pub use offscreen::VcmDiagnostics;
+mod photon;
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenPt, SequenceOptions};
+#[cfg(feature = "vcm")]
+pub use photon::VcmDiagnostics;
 #[cfg(feature = "offscreen")]
 pub use replay::{
     RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
@@ -166,6 +168,7 @@ pub struct CameraSnapshot {
     realtime_bounces: u32,
     offline_bounces: u32,
     seamless_glass: u32,
+    offline_vcm: u32,
 }
 
 // 与 Java LiveNative 的原生相机缓冲区一致。
@@ -184,6 +187,7 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, realtime_bounces) == 232);
     assert!(std::mem::offset_of!(CameraSnapshot, offline_bounces) == 236);
     assert!(std::mem::offset_of!(CameraSnapshot, seamless_glass) == 240);
+    assert!(std::mem::offset_of!(CameraSnapshot, offline_vcm) == 244);
 };
 
 impl CameraSnapshot {
@@ -198,8 +202,9 @@ impl CameraSnapshot {
         self
     }
 
-    /// 光照、相机与视距雾随捕获帧固定。显示调节沿用累积，改变离线上限或玻璃取色时重启累积。
+    /// 光照、相机与视距雾随捕获帧固定。显示调节沿用累积，改变积分器、离线上限或玻璃取色时重启累积。
     pub fn update_snapshot_settings(&mut self, live: &Self) {
+        self.offline_vcm = live.offline_vcm;
         self.offline_bounces = live.offline_bounces;
         self.seamless_glass = live.seamless_glass;
         self.exposure_ev = live.exposure_ev;
@@ -265,6 +270,10 @@ pub struct LiveRenderer {
     sampling: SamplingStrategies,
     rr: bool,
     snapshot: bool,
+    #[cfg(feature = "vcm")]
+    vcm: Option<photon::VcmParams>,
+    #[cfg(feature = "vcm")]
+    terrain_bounds: [[f32; 3]; 2],
     max_path_rays: u32,
     seamless_glass: u32,
     native_installed: bool,
@@ -422,6 +431,10 @@ impl LiveRenderer {
         self.alias_offset = 0;
         self.presets = None;
         self.dispatch = Some(dispatch);
+        #[cfg(feature = "vcm")]
+        {
+            self.vcm = None;
+        }
         self.snapshot = false;
         self.native_installed = false;
         self.invalidate_history(GlobalReset::SceneDomainReplaced);
@@ -540,6 +553,23 @@ impl LiveRenderer {
         save_exr(self.dispatch()?, path)
     }
 
+    /// 捕获时传入场景原点相对坐标中的可见地形范围。每个区域边长 64 格。
+    pub fn snapshot_terrain(&mut self, offsets: impl Iterator<Item = [f32; 3]>) {
+        #[cfg(feature = "vcm")]
+        {
+            let mut bounds = [[0.0f32; 3]; 2];
+            for offset in offsets {
+                for i in 0..3 {
+                    bounds[0][i] = bounds[0][i].min(offset[i]);
+                    bounds[1][i] = bounds[1][i].max(offset[i] + 64.);
+                }
+            }
+            self.terrain_bounds = bounds;
+        }
+        #[cfg(not(feature = "vcm"))]
+        let _ = offsets;
+    }
+
     /// 通过 GPU 复制将显示结果写入宿主颜色附件。
     /// # Safety
     /// 颜色、深度和图集须满足 RayDispatch::submit_to_image_with_depth 的宿主图像契约。
@@ -567,14 +597,28 @@ impl LiveRenderer {
             };
         };
         let snapshot = camera.snapshot_requested() && self.mode == Renderer::RealtimePt;
-        let resume_rr = self.rr && self.snapshot && !snapshot;
+        let resume_realtime = self.snapshot && !snapshot;
+        #[cfg(feature = "vcm")]
+        let query = snapshot && camera.offline_vcm != 0;
+        #[cfg(feature = "vcm")]
+        if self.vcm.is_some() && !query {
+            self.dispatch()?.end_query_pipeline()?;
+            self.vcm = None;
+            self.invalidate_history(GlobalReset::RenderDomainChanged);
+        }
         self.select_snapshot(snapshot)?;
+        #[cfg(feature = "vcm")]
+        if query && self.vcm.is_none() {
+            self.begin_vcm(basis[0])?;
+            self.invalidate_history(GlobalReset::RenderDomainChanged);
+        }
         let resized = self.dispatch()?.extent() != (width as usize, height as usize);
         if resized {
             self.dispatch()?.resize(PhysicalSize::new(width, height))?;
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
-        if (resized || resume_rr) && !(self.rr && snapshot) && width != 0 && height != 0 {
+        // 查询管线独占绑定 10。离线切回实时后按当前尺寸恢复双路径工作区。
+        if (resized || resume_realtime) && !snapshot && width != 0 && height != 0 {
             self.frame_mode().prepare_extent(self.dispatch()?)?;
         }
         if self.rr && !snapshot {
@@ -659,18 +703,31 @@ impl LiveRenderer {
                     self.draw_times[2] = rr.elapsed().as_nanos() as u64;
                 }
             }
-            self.dispatch()?.set_pre_trace_enabled(camera.view_fog != 0);
-            p.prepare_fog(self.dispatch()?)?;
+            #[cfg(feature = "vcm")]
+            let use_fog_pass = self.vcm.is_none();
+            #[cfg(not(feature = "vcm"))]
+            let use_fog_pass = true;
+            if use_fog_pass {
+                self.dispatch()?.set_pre_trace_enabled(camera.view_fog != 0);
+                p.prepare_fog(self.dispatch()?)?;
+            }
         }
         #[cfg(feature = "upload-bench")]
         let submit = std::time::Instant::now();
+        let bytes = uniforms.bytes();
+        #[cfg(feature = "vcm")]
+        let bytes = if let (Some(params), Uniforms::Path(scene)) = (&mut self.vcm, &uniforms) {
+            params.project(basis, height.max(1))?;
+            params.sample(*scene);
+            bytemuck::bytes_of(params)
+        } else {
+            bytes
+        };
         let status = unsafe {
-            self.dispatch()?.submit_to_atlases(
-                uniforms.bytes(),
-                target,
-                atlas,
-                Some((depth, 1.0)),
-            )?
+            self.dispatch
+                .as_mut()
+                .expect("prepared dispatch")
+                .submit_to_atlases(bytes, target, atlas, Some((depth, 1.0)))?
         };
         #[cfg(feature = "upload-bench")]
         {
@@ -706,6 +763,26 @@ fn save_exr(dispatch: &mut RayDispatch, path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_integrators_preserves_the_frozen_camera() {
+        let live = CameraSnapshot {
+            offline_vcm: 1,
+            position: [5.; 3],
+            ..Default::default()
+        };
+        assert_eq!(live.with_snapshot(true).offline_vcm, 1);
+        assert!(!live.with_snapshot(false).snapshot_requested());
+        let mut frozen = CameraSnapshot {
+            snapshot: 1,
+            position: [1.; 3],
+            ..Default::default()
+        };
+        frozen.update_snapshot_settings(&live);
+        assert!(frozen.snapshot_requested());
+        assert_eq!(frozen.offline_vcm, 1);
+        assert_eq!(frozen.position, [1.; 3]);
+    }
 
     #[test]
     fn path_limit_tracks_rendered_mode_and_resets_only_affected_history() {

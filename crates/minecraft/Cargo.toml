@@ -16,4 +16,4 @@ shader_build.workspace = true
 
 [dependencies]
 prime_pt = { path = "../prime_pt" }
-prime_renderer = { default-features = false, path = "../renderer" }
+prime_renderer = { default-features = false, features = ["vcm"], path = "../renderer" }

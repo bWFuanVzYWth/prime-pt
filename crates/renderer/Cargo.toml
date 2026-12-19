@@ -6,7 +6,7 @@ edition.workspace = true
 [features]
 default = ["offscreen"]
 offscreen = ["laser_engine/vulkan-standalone"]
-vcm = ["offscreen", "dep:vcm", "voxel_pt/vcm"]
+vcm = ["dep:vcm", "voxel_pt/vcm"]
 upload-bench = ["voxel_surface/upload-bench"]
 
 [dependencies]
@@ -55,7 +55,7 @@ required-features = ["offscreen"]
 
 [[test]]
 name = "vcm_planes"
-required-features = ["vcm"]
+required-features = ["vcm", "offscreen"]
 
 [[test]]
 name = "view_fog"

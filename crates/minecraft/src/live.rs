@@ -24,6 +24,7 @@ pub unsafe extern "C" fn prime_device(
     omm: i32,
     ser: i32,
     sampling: u32,
+    ray_query: i32,
 ) -> *mut App {
     let Some(sampling) = SamplingStrategies::from_bits(sampling) else {
         eprintln!("prime_pt: unknown sampling strategy");
@@ -37,6 +38,7 @@ pub unsafe extern "C" fn prime_device(
         family,
         opacity_micromap: omm != 0,
         shader_reorder: ser != 0,
+        ray_query: ray_query != 0,
     };
     let result = match renderer {
         0 | 2 => unsafe { App::new(host, prime_pt::Renderer::RealtimePt, sampling) },

@@ -146,13 +146,16 @@ pub fn render_accumulated(
 }
 
 /// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
-#[derive(Clone, Copy)]
 pub(super) enum ReplayShaders<'a> {
     Sampling(&'a super::SamplingStrategies),
     #[cfg(test)]
     Profile(&'a [u8], [&'a [u8]; 3]),
     #[cfg(feature = "vcm")]
-    Vcm(&'a super::offscreen::VcmSetup),
+    Vcm(
+        super::photon::Budget,
+        super::VcmDiagnostics,
+        &'a mut Option<super::photon::VcmParams>,
+    ),
 }
 
 pub(super) fn prepare(
@@ -181,50 +184,54 @@ pub(super) fn prepare(
     }
     keys.sort_unstable();
     keys.dedup();
-    let constants = match custom {
+    let constants = match &custom {
         #[cfg(feature = "vcm")]
-        Some(ReplayShaders::Vcm(_)) => keys
+        Some(ReplayShaders::Vcm(..)) => keys
             .iter()
             .copied()
             .map(super::DecodeKey::constants)
             .collect(),
         _ => mode.hit_constants(&keys),
     };
-    let sampling = match custom {
+    let sampling = match &custom {
         Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
         _ => None,
     };
     let view_fog = mode == Renderer::RealtimePt && capture.world_y.is_some();
     #[cfg(feature = "vcm")]
-    let view_fog = view_fog && !matches!(custom, Some(ReplayShaders::Vcm(_)));
+    let view_fog = view_fog && !matches!(custom, Some(ReplayShaders::Vcm(..)));
     let mut dispatch = match custom {
         #[cfg(feature = "vcm")]
-        Some(ReplayShaders::Vcm(setup)) => {
-            let (program, camera, any_hit, probe) = voxel_pt::vcm_program();
-            let probe_stages = [probe, program.miss, program.closest_hit];
-            let variants = program
-                .with_hit_constants(&constants)
-                .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS);
-            let mut variants = setup.cache.configure(variants, &camera);
-            let probes = setup.params.probe_count;
-            if probes > 0 {
-                let width = probes.min(1024);
-                variants = variants
-                    .with_pre_trace_pass(Some(probe_stages))
-                    .with_pre_trace_extent(width, probes.div_ceil(width));
-            }
-            let mut gpu = Box::new(RayDispatch::new_instanced(
-                None,
+        Some(ReplayShaders::Vcm(budget, diagnostics, result)) => {
+            let vertices = capture.regions.iter().flat_map(|region| {
+                region
+                    .positions
+                    .iter()
+                    .flatten()
+                    .map(move |point| std::array::from_fn(|i| point[i] + region.offset[i]))
+            });
+            let mut bytes = 0;
+            let mut gpu = Box::new(RayDispatch::new_instanced_query(
                 PhysicalSize::new(width, height),
                 validate,
                 empty_scene(),
-                &[],
-                variants,
-                Some(any_hit),
-                size_of_val(&setup.params),
+                size_of::<super::photon::VcmParams>(),
                 mode.output(false),
+                voxel_pt::vcm_program().0.debug_info,
+                |limits| {
+                    let setup =
+                        super::photon::VcmSetup::new(limits, budget, diagnostics, vertices)?;
+                    bytes = setup.bytes;
+                    *result = Some(setup.params);
+                    let (variants, any_hit) = setup.program(&constants);
+                    Ok((variants, Some(any_hit)))
+                },
             )?);
-            gpu.allocate_shader_history(setup.bytes)?;
+            result
+                .as_mut()
+                .expect("VCM setup")
+                .project(capture.camera, height)?;
+            gpu.allocate_shader_history(bytes)?;
             gpu
         }
         _ => Box::new(RayDispatch::new_instanced_with_features(

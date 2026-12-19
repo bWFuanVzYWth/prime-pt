@@ -128,6 +128,17 @@ fn config() -> Config {
 }
 
 impl World {
+    pub(super) fn snapshot_terrain(&mut self) {
+        let origin = self.origin;
+        self.renderer
+            .snapshot_terrain(self.regions.visible().filter_map(|(_, chunk, region)| {
+                region.geometry.as_ref()?;
+                Some(std::array::from_fn(|i| {
+                    (chunk.coord[i] * 64 - i64::from(origin[i]) * 16) as f32
+                }))
+            }));
+    }
+
     pub(super) fn has_coverage(&self) -> bool {
         self.regions.visible().next().is_some()
     }

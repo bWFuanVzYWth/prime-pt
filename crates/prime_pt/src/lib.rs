@@ -267,6 +267,8 @@ impl App {
         // 首次从 RR 切入时还需要本代材质键。快照期间保留未派发的批次，恢复实时后再交给工作线程。
         if !camera.snapshot_requested() {
             self.world.dispatch_captures()?;
+        } else {
+            self.world.snapshot_terrain();
         }
         let status = unsafe {
             self.world.renderer.draw(
