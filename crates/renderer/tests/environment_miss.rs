@@ -35,6 +35,7 @@ fn compile(source: &str, suffix: &str, with_miss: bool) -> Result<Vec<u8>> {
     for directory in [
         ".",
         voxel_pt::SHADER_DIR,
+        voxel_pt::MATERIAL_SHADER_DIR,
         offline_pt::SHADER_DIR,
         voxel_surface::SHADER_DIR,
         voxel_material::SHADER_DIR,

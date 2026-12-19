@@ -1,0 +1,2 @@
+[env]
+LASER_VOXEL_MATERIAL_DIR = { value = "crates/mers/shaders", relative = true, force = true }

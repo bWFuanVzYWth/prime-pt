@@ -8,6 +8,11 @@ mod offscreen;
 #[cfg(all(test, windows, feature = "offscreen"))]
 mod projection_tests;
 use laser_engine::streamline::Application;
+// 从工作区外调用 Cargo 时可能漏读 .cargo/config.toml，禁止静默使用引擎默认材质。
+const _: &str = env!(
+    "LASER_VOXEL_MATERIAL_DIR",
+    "build from the Prime PT workspace or set LASER_VOXEL_MATERIAL_DIR to crates/mers/shaders"
+);
 const APPLICATION: Application<'static> = Application {
     engine_version: c"prime_pt",
     project_id: c"29d665c9-1f37-4e82-bd7b-5a17aac30bcd",

@@ -333,12 +333,12 @@ fn glass_interfaces_follow_fresnel_snell_and_beer_lambert() -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
 fn stained_glass_filters_thin_panes_and_reflects_only_incident_light() -> Result<()> {
-    let slab = |d: f32, alpha: u8, front_lit: bool, sun: [f32; 3], chain: bool| {
+    let slab = |d: f32, rgba: [u8; 4], front_lit: bool, sun: [f32; 3], chain: bool| {
         let y = if front_lit { -1. - d } else { 1. };
         let glass = (1 << 28) | 0xffffff;
         render_rgb(
             vec![region(closed_slab(y, y + d, 30.), &[glass; 6], vec![], 0.)],
-            [153, 51, 51, alpha],
+            rgba,
             camera(if front_lit { 180. } else { 0. }, false),
             sun,
             Some("minecraft:block/red_stained_glass"),
@@ -348,17 +348,22 @@ fn stained_glass_filters_thin_panes_and_reflects_only_incident_light() -> Result
     };
     // 从暗侧看均匀天空，只有透射。薄板仍要显色，随厚度增加继续吸收。
     let sun = [0., 0.88, 0.47497368];
-    let pane = slab(0.125, 102, false, sun, true)?;
-    let block = slab(1., 102, false, sun, true)?;
-    let thick = slab(4., 102, false, sun, true)?;
-    let clear = slab(0.125, 0, false, sun, true)?;
+    let red = [153, 51, 51, 102];
+    let grey = slab(0.125, [153, 153, 153, 102], false, sun, true)?;
+    let pane = slab(0.125, red, false, sun, true)?;
+    let block = slab(1., red, false, sun, true)?;
+    let thick = slab(4., red, false, sun, true)?;
+    let clear = slab(0.125, [153, 51, 51, 0], false, sun, true)?;
     // 从亮侧看黑背景，白色镜面项以外的色彩只能来自颜料反射。
-    let front = slab(0.125, 102, true, sun, true)?;
-    let rim = slab(0.125, 163, true, sun, true)?;
-    let dark = slab(0.125, 102, true, [0., -1., 0.], false)?;
-    eprintln!("pane={pane:?} block={block:?} thick={thick:?} clear={clear:?}");
+    let front = slab(0.125, red, true, sun, true)?;
+    let rim = slab(0.125, [153, 51, 51, 163], true, sun, true)?;
+    let dark = slab(0.125, red, true, [0., -1., 0.], false)?;
+    eprintln!("pane={pane:?} grey={grey:?} block={block:?} thick={thick:?} clear={clear:?}");
     eprintln!("front={front:?} rim={rim:?} dark={dark:?}");
-    assert!(pane[0] > 1.25 * pane[1] && pane[0] < clear[0]);
+    // 原混色的薄板红绿比约 1.41。增强相对吸收时，同峰值的灰板应保持中性且红通道接近。
+    assert!(pane[0] > 1.65 * pane[1].max(pane[2]) && pane[0] < clear[0]);
+    assert!((pane[0] / grey[0] - 1.).abs() < 0.05);
+    assert!(grey.iter().all(|c| (c / grey[0] - 1.).abs() < 0.015));
     for i in 0..3 {
         assert!((clear[i] / 0.12 - 12. / 13.).abs() < 0.015);
         assert!(pane[i] > block[i] && block[i] > thick[i] && thick[i] > 0.);
