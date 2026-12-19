@@ -184,15 +184,7 @@ pub(super) fn prepare(
     }
     keys.sort_unstable();
     keys.dedup();
-    let constants = match &custom {
-        #[cfg(feature = "vcm")]
-        Some(ReplayShaders::Vcm(..)) => keys
-            .iter()
-            .copied()
-            .map(super::DecodeKey::constants)
-            .collect(),
-        _ => mode.hit_constants(&keys),
-    };
+    let constants = mode.hit_constants(&keys);
     let sampling = match &custom {
         Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
         _ => None,
@@ -217,13 +209,15 @@ pub(super) fn prepare(
                 empty_scene(),
                 size_of::<super::photon::VcmParams>(),
                 mode.output(false),
-                voxel_pt::vcm_program().0.debug_info,
-                |limits| {
+                voxel_pt::vcm_program(RayFeatures::default()).0.debug_info,
+                requested,
+                |features, limits| {
+                    eprintln!("VCM SER={}", features.shader_reorder);
                     let setup =
                         super::photon::VcmSetup::new(limits, budget, diagnostics, vertices)?;
                     bytes = setup.bytes;
                     *result = Some(setup.params);
-                    let (variants, any_hit) = setup.program(&constants);
+                    let (variants, any_hit) = setup.program(&constants, features);
                     Ok((variants, Some(any_hit)))
                 },
             )?);

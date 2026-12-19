@@ -93,6 +93,17 @@ class PtSettingsTest {
     }
 
     @Test
+    void lightPathStepsUseCountsInCommandsAndStorage() throws IOException {
+        for (int n = 8; n <= 23; n++) {
+            int paths = 1 << n;
+            assertEquals(paths, load("vcm_paths=" + paths + "\n").vcmPaths());
+        }
+        for (String invalid : List.of("0", "255", "257", "16777216", "abc"))
+            assertEquals(1 << 23, load("vcm_paths=" + invalid + "\n").vcmPaths());
+        assertEquals(1 << 23, load("").vcmPaths());
+    }
+
+    @Test
     void samplingBitsMatchVoxelPt() throws IOException {
         var defaults = load("");
         assertEquals(2, defaults.sampling(true));
@@ -134,6 +145,7 @@ class PtSettingsTest {
                         assertNotNull(command.getCommand(), key);
                         for (var arg : command.getChildren()) {
                             if (arg instanceof com.mojang.brigadier.tree.LiteralCommandNode<?> &&
+                                !control.key().equals("vcm_paths") &&
                                 !List.of("on", "off").contains(arg.getName()))
                                 assertTrue(translations.has("primept.value." + arg.getName()),
                                            arg.getName());
@@ -141,11 +153,12 @@ class PtSettingsTest {
                     }
                 }
             }
-            assertEquals(22, count);
+            assertEquals(23, count);
             assertEquals(count + 3, root.getChildren().size());
         }
         for (var args :
-             List.of("offline_renderer pt", "offline_renderer vcm", "primary_split on",
+             List.of("vcm_paths 256", "vcm_paths 524288", "vcm_paths 8388608",
+                     "offline_renderer pt", "offline_renderer vcm", "primary_split on",
                      "specular_chain off", "seamless_glass on", "seamless_glass off",
                      "dlss_rr auto", "dlss_mode quality", "exposure_ev -1.25", "mesh_budget 1",
                      "mesh_budget 64", "mesh_paused on", "mesh_paused off", "status")) {

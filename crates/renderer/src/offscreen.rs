@@ -65,6 +65,8 @@ pub struct OffscreenPt {
     rr: bool,
     #[cfg(feature = "vcm")]
     vcm: Option<VcmParams>,
+    #[cfg(feature = "vcm")]
+    profile: bool,
 }
 
 #[cfg(feature = "vcm")]
@@ -200,6 +202,8 @@ impl OffscreenPt {
             rr,
             #[cfg(feature = "vcm")]
             vcm: None,
+            #[cfg(feature = "vcm")]
+            profile: false,
         })
     }
 
@@ -237,6 +241,17 @@ impl OffscreenPt {
         }
         p.prepare_fog(&mut self.dispatch)?;
         self.submit_sample(bytemuck::bytes_of(p))
+    }
+
+    /// 采集每帧的发射、建索引和相机阶段 GPU 时间，预热帧不计入。
+    #[cfg(feature = "vcm")]
+    pub fn set_vcm_profile(&mut self, enabled: bool) -> Result<()> {
+        if enabled && self.vcm.is_none() {
+            return Err("profiling requires VCM".into());
+        }
+        self.dispatch.set_stage_timing(enabled)?;
+        self.profile = enabled;
+        Ok(())
     }
 
     fn submit_sample(&mut self, bytes: &[u8]) -> Result<()> {
@@ -319,6 +334,16 @@ impl OffscreenPt {
             p.frame = frame;
             let step = Instant::now();
             self.sample(&mut p)?;
+            #[cfg(feature = "vcm")]
+            if self.profile {
+                let t = self.dispatch.read_stage_timing()?;
+                println!(
+                    "vcm_gpu_ms {:.6} {:.6} {:.6}",
+                    t.first_ray_pass.as_secs_f64() * 1000.,
+                    t.ray_index_build.as_secs_f64() * 1000.,
+                    t.following_ray_passes.as_secs_f64() * 1000.
+                );
+            }
             let samples = frame.checked_add(1).ok_or("sample count exhausted")?;
             let elapsed = start.elapsed();
             if last {

@@ -22,9 +22,10 @@ pub(super) struct Face {
     pub(super) uv: [u32; 9],
 }
 impl Face {
+    const BOUNDARY_DIR: [u8; 6] = [3, 2, 5, 4, 1, 0];
     // Minecraft 的面序是 -Y,+Y,-Z,+Z,-X,+X；矩形按 X,Y,Z 正向在前。
     pub(super) fn on_boundary(self, face: u32) -> bool {
-        face < 6 && self.dir == [3, 2, 5, 4, 1, 0][face as usize] && self.depth == (face & 1) as f32
+        face < 6 && self.dir == Self::BOUNDARY_DIR[face as usize] && self.depth == (face & 1) as f32
     }
 
     pub(super) fn read(points: &[[f32; 5]; 4]) -> Option<Self> {
@@ -412,6 +413,9 @@ pub(super) const OVERLAY: u32 = 1 << 27;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(super) struct Cell {
     pub(super) emission: u8,
+    // v6 按槽另存变长整数列，旧快照保持原几何。参与相等性和排序，不能跨介质合面。
+    #[serde(skip)]
+    pub(super) light_medium: u32,
     rule: u32,
     detail: Option<(u32, [u32; 2], u32)>,
     sprite: [u32; 2],
@@ -531,12 +535,18 @@ impl FaceCells {
         }
         Some(Box::new(Self(variant(&block.model, block, parts)?)))
     }
-    pub(super) fn emit(&self, origin: [f32; 3], mask: u32, out: &mut Vec<Cell>) {
+    pub(super) fn emit(&self, origin: [f32; 3], mask: u32, media: [u32; 6], out: &mut Vec<Cell>) {
         let mut visible = mask & 63;
         while visible != 0 {
             let face = visible.trailing_zeros() as usize;
             visible &= visible - 1;
             let mut cell = self.0[face];
+            if media[face] != 0
+                && cell.dir == Face::BOUNDARY_DIR[face]
+                && f32::from_bits(cell.plane) == (face & 1) as f32
+            {
+                cell.light_medium = media[face];
+            }
             let [n, u, v] = axes(cell.dir);
             cell.plane = (origin[n] + f32::from_bits(cell.plane)).to_bits();
             cell.seed_layer = origin[n] as i32;
@@ -562,6 +572,7 @@ impl Face {
             return None;
         }
         Some(Cell {
+            light_medium: 0,
             emission: 0,
             detail: None,
             rule,
@@ -885,7 +896,7 @@ fn emit_rectangle(
         address,
         u32::from(x[1] - x[0]),
         u32::from(y[1] - y[0]),
-        u as u32,
+        u as u32 | (cell.light_medium << 2),
         v as u32,
         seed[0] as u32,
         seed[1] as u32,
@@ -900,6 +911,7 @@ mod tests {
     #[test]
     fn old_glass_contacts_split_before_merging() {
         let tile = |dir, x, y| Cell {
+            light_medium: 0,
             emission: 0,
             rule: 0,
             detail: None,
@@ -1131,6 +1143,43 @@ mod tests {
             .filter_map(|(id, b)| b.glass.then_some(id as u32))
             .collect();
         assert!(glass.len() >= 16, "glass states: {glass:?}");
+        // 灯位于虚拟 section 边界，另一端在正 X 邻区。模板和普通建网都必须
+        // 在合面前区分紧贴玻璃和暴露于空气的发光面。
+        let lamp = terrain
+            .states
+            .values()
+            .position(|b| b.emission > 0 && b.face_cells.is_some())
+            .unwrap() as u32;
+        let mut grid = vec![0u32; 18 * 18 * 18];
+        grid[342 + 16] = lamp;
+        grid[342 + 17] = glass[2];
+        let sample = || crate::Snapshot {
+            cutout_leaves: true,
+            absolute: [48, 0, 0],
+            grid: bytemuck::cast_slice(&grid),
+            biomes: crate::tint::BiomeLayers::read(&mut crate::Reader(&[0; 8])).unwrap(),
+        };
+        let rules = terrain.raw_catalog.as_ref().map(|c| &c.faces);
+        let expected = terrain
+            .states
+            .get(glass[2])
+            .unwrap()
+            .light_media
+            .as_ref()
+            .unwrap()[5];
+        assert_ne!(expected, 0);
+        for mesh in [
+            terrain.section::<true>(sample(), 3, rules).unwrap(),
+            terrain.section::<false>(sample(), 3, rules).unwrap(),
+        ] {
+            let contacts: Vec<_> = mesh
+                .cells
+                .iter()
+                .filter(|c| c.light_medium != 0)
+                .map(|c| (c.dir, c.light_medium))
+                .collect();
+            assert_eq!(contacts, [(0, expected)]);
+        }
         let (a, b) = (glass[2], glass[3]);
         for (x, other, slot, left, right) in [
             (16, 17, 3, a, b),

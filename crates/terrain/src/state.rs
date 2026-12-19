@@ -38,6 +38,8 @@ impl States {
 pub(super) struct Block {
     pub emission: u8,
     pub glass: bool,
+    /// 整格玻璃各外壁的光学目录采样点，按相邻发光面的朝向索引。
+    pub light_media: Option<Box<[u32; 6]>>,
     pub glass_pane: bool,
     pub nested: bool,
     pub wet_pane: bool,
@@ -136,6 +138,7 @@ impl Block {
         });
         Ok(Self {
             emission,
+            light_media: None,
             glass: name == "glass" || name.ends_with("_glass"),
             wet_pane: false,
             nested: matches!(name, "honey_block" | "slime_block"),

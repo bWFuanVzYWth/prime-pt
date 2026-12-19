@@ -472,6 +472,23 @@ impl Terrain {
                             })
                     })
                 });
+            // 完整玻璃紧贴灯时，没有额外的空气界面。目录只建一次，按灯面的
+            // 朝向索引对面的玻璃中心。与介质目录相同，每轴保留 14 位纹素坐标。
+            if block.glass
+                && let Some([id]) = block.fixed_parts.as_deref()
+            {
+                let mut media = [0; 6];
+                for q in &self.parts[*id as usize].quads {
+                    let [x, y] = std::array::from_fn(|i| {
+                        let uv = q.points.iter().map(|p| p[3 + i]).sum::<f32>() * 0.25;
+                        (uv * self.rules.atlas_size[i] as f32) as u32
+                    });
+                    if x < 16384 && y < 16384 {
+                        media[(q.face ^ 1) as usize] = (1 << 28) | (y << 14) | x;
+                    }
+                }
+                block.light_media = Some(Box::new(media));
+            }
             block.nested &= self.use_pbr && interface::nested_shell(block, &self.parts);
             block.glass |= block.nested;
             block.wet_pane = block.glass_pane
@@ -625,7 +642,7 @@ impl Terrain {
         };
         let mut parts = Vec::new();
         let mut cuts = interface::Cuts::default();
-        let mut pairs = [(u32::MAX, u32::MAX, 0u32); 256];
+        let mut pairs = [(u32::MAX, u32::MAX, 0u32, None); 256];
         for pos in 0..4096 {
             let at = [pos & 15, pos >> 8, pos >> 4 & 15];
             let [x, y, z] = at;
@@ -686,6 +703,7 @@ impl Terrain {
             ];
             let mut mask = 1 << 6;
             let mut contacts = 0;
+            let mut light_media = [0; 6];
             let mut joined = 0;
             for (face, n) in neighbors.into_iter().enumerate() {
                 let other = state(n);
@@ -699,9 +717,15 @@ impl Terrain {
                         } else {
                             *self.faces.get(&(id, other)).ok_or("missing face rule")?
                         },
+                        self.states
+                            .get(other)
+                            .and_then(|b| b.light_media.as_deref()),
                     );
                 }
                 mask |= entry.2 & (1 << face);
+                if let Some(media) = entry.3 {
+                    light_media[face] = media[face];
+                }
                 // 同一注册方块跨状态、跨区块连续。完整方块直接去内壁，玻璃板
                 // 可能只有部分臂相接，须保留到逐片裁剪。异种玻璃才恢复双向接缝。
                 if (block.glass || block.glass_pane)
@@ -726,7 +750,7 @@ impl Terrain {
                 }
             }
             if USE_TEMPLATES && let Some(template) = &block.face_cells {
-                template.emit(local, mask, &mut mesh.cells);
+                template.emit(local, mask, light_media, &mut mesh.cells);
                 continue;
             }
             let world = std::array::from_fn(|i| absolute[i] + at[i] as i32);
@@ -840,8 +864,11 @@ impl Terrain {
                             )
                         })
                     {
-                        mesh.cells
-                            .push(cell.with_emission(block.emission.max(q.emission)));
+                        let mut cell = cell.with_emission(block.emission.max(q.emission));
+                        if q.tile.is_some_and(|f| f.on_boundary(q.face)) && shift == [0.; 3] {
+                            cell.light_medium = light_media[q.face as usize];
+                        }
+                        mesh.cells.push(cell);
                     } else {
                         let (flags, indices) =
                             opacity::surface_coverage(flags, model.raw_opacity.get(index).copied());

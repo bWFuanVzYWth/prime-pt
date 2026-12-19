@@ -63,7 +63,7 @@ public final class PtSettings {
     final Control<Boolean> pathTracing, offlineSnapshot, offlineVcm, dlssRr, rayTracedVisibility;
     final Control<DlssMode> dlssMode;
     final Control<Boolean> primarySplit, specularChain;
-    final Control<Integer> realtimeBounces, offlineBounces;
+    final Control<Integer> realtimeBounces, offlineBounces, vcmPathExponent;
     final Control<Boolean> omm, ser, meshPaused, viewFog, seamlessGlass, bloom;
     final Control<Integer> meshBudget, latitude, solarLongitude, exposureSteps, hueRecovery,
         saturationAdjustment;
@@ -94,6 +94,7 @@ public final class PtSettings {
         offlineSnapshot =
             binary(SNAPSHOT_MODE, false, "offline", "realtime", this::selectionChanged);
         offlineVcm = binary("offline_renderer", false, "vcm", "pt", null);
+        vcmPathExponent = lightPaths();
         dlssRr = binary("dlss_rr", true, "auto", "off", this::selectionChanged);
         dlssMode =
             choice("dlss_mode", DlssMode.PERFORMANCE, List.of(DlssMode.values()), DlssMode::token,
@@ -123,7 +124,7 @@ public final class PtSettings {
         sections = List.of(
             new Section("rendering", List.of(List.of(pathTracing, rayTracedVisibility),
                                              List.of(offlineSnapshot, dlssRr), List.of(dlssMode),
-                                             List.of(offlineVcm))),
+                                             List.of(offlineVcm), List.of(vcmPathExponent))),
             new Section("sampling", List.of(List.of(primarySplit, specularChain),
                                             List.of(realtimeBounces), List.of(offlineBounces))),
             new Section("performance",
@@ -242,6 +243,35 @@ public final class PtSettings {
     }
 
     // 仅滑条在内部使用整数档。配置和命令始终使用面向用户的单位。
+    int vcmPaths() {
+        return 1 << vcmPathExponent.get();
+    }
+
+    private Control<Integer> lightPaths() {
+        String key = "vcm_paths";
+        int min = 8, max = 23;
+        var levels = java.util.stream.IntStream.rangeClosed(min, max).boxed().toList();
+        Function<Integer, String> token = n -> Integer.toString(1 << n);
+        String stored = saved.getProperty(key, token.apply(max));
+        int initial =
+            levels.stream().filter(n -> token.apply(n).equals(stored)).findFirst().orElse(max);
+        if (!token.apply(initial).equals(stored)) {
+            saved.remove(key);
+            LOG.warn("Invalid {} value: {}", key, stored);
+        }
+        var option = new OptionInstance<Integer>(
+            "primept.settings." + key, OptionInstance.cachedConstantTooltip(tooltip(key, "524288")),
+            (caption, n)
+                -> Component.translatable("options.generic_value", caption,
+                                          String.format(Locale.ROOT, "%,d (2^%d)", 1 << n, n)),
+            new OptionInstance.IntRange(min, max, false), initial, n -> {
+                saved.setProperty(key, token.apply(n));
+                save();
+            });
+        return new Control<>(key, option, max,
+                             () -> PtCommands.choices(key, option, levels, token));
+    }
+
     private Control<Integer> number(String key, int min, int max, int fallback, int scale,
                                     Function<Integer, String> format) {
         int initial = fallback * scale;

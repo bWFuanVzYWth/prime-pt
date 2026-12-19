@@ -14,6 +14,8 @@
   "primept.settings.mode.tooltip": "实时模式跟随相机和世界变化。离线快照固定画面与实时测光，按原分辨率累积，忽略光线重建和泛光。切换世界后恢复实时模式。",
   "primept.settings.dlss_rr": "DLSS 光线重建",
   "primept.settings.dlss_rr.tooltip": "自动模式会在实时路径追踪中启用 DLSS 光线重建。关闭或不可用时以原分辨率渲染。",
+  "primept.settings.vcm_paths": "VCM 每轮光路上限",
+  "primept.settings.vcm_paths.tooltip": "只影响离线 VCM。按设备预算取不超过此值的最高二次幂。每升一档，光路数和主要显存开销翻倍。调整后在当前快照上重新累积。",
   "primept.settings.offline_renderer": "离线渲染器",
   "primept.settings.offline_renderer.tooltip": "实验性 VCM 通过顶点连接与光子合并计算焦散。初期有彩色噪声，默认按设备上限分配，可能占用数 GiB 显存。关闭大气透视和镜面链。设备不支持光线查询时使用 PT。切换后在当前快照上重新累积。",
   "primept.settings.dlss_mode": "DLSS 模式",

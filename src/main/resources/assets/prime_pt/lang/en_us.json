@@ -14,6 +14,8 @@
   "primept.settings.mode.tooltip": "Real-time mode follows the camera and world. Offline snapshots freeze the scene and metering and accumulate at native resolution without DLSS RR or bloom. Changing worlds restores real-time mode.",
   "primept.settings.dlss_rr": "DLSS RR",
   "primept.settings.dlss_rr.tooltip": "Auto uses DLSS Ray Reconstruction for real-time path tracing when supported. If off or unavailable, rendering uses native resolution.",
+  "primept.settings.vcm_paths": "VCM Light Paths per Iteration",
+  "primept.settings.vcm_paths.tooltip": "Offline VCM only. Uses the largest power of two within the selected limit and device budget. Each step doubles the path count and main storage cost. Restarts accumulation on the current snapshot.",
   "primept.settings.offline_renderer": "Offline Renderer",
   "primept.settings.offline_renderer.tooltip": "VCM is experimental. It connects paths and merges photons for caustics. Expect early color noise. The maximum photon budget can use several GiB of VRAM. No view fog or specular chain. Requires ray queries, otherwise uses PT. Switching restarts accumulation.",
   "primept.settings.dlss_mode": "DLSS Mode",

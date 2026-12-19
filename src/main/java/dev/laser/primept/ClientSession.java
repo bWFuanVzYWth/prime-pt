@@ -164,14 +164,14 @@ public final class ClientSession {
             boolean offline = liveMode == Mode.OFFLINE;
             String integrator = !offline                     ? ""
                                 : !settings.offlineVcm.get() ? " renderer=pt"
-                                : session.rayQuery ? " renderer=vcm"
-                                                   : " renderer=pt vcm=ray_query_unavailable";
+                                : session.rayQuery
+                                    ? " renderer=vcm vcm_paths_limit=" + settings.vcmPaths()
+                                    : " renderer=pt vcm=ray_query_unavailable";
             int spp = !offline && (session.sampling & PtSettings.PRIMARY_SPLIT) != 0 ? 2 : 1;
             int bounces = offline ? settings.offlineBounces.get() : settings.realtimeBounces.get();
             String samples = session.physical ? " spp=" + spp + " bounces=" + bounces : "";
             return display + " " + liveMode + " trace=" + session.traceSize() + " dlss_rr=" + rr +
-                integrator + samples + " omm=" + session.omm + " ser=" +
-                (session.ser && !(offline && settings.offlineVcm.get() && session.rayQuery)) + mesh;
+                integrator + samples + " omm=" + session.omm + " ser=" + session.ser + mesh;
         });
     }
 
@@ -392,7 +392,7 @@ public final class ClientSession {
             camera.putInt(liveMode == Mode.OFFLINE ? 1 : 0).putFloat(settings.exposureEv());
             camera.putInt(settings.realtimeBounces.get()).putInt(settings.offlineBounces.get());
             camera.putInt(settings.seamlessGlass.get() ? 1 : 0);
-            camera.putInt(settings.offlineVcm.get() && gpu.rayQuery ? 1 : 0);
+            camera.putInt(settings.offlineVcm.get() && gpu.rayQuery ? settings.vcmPaths() : 0);
             var liveAtlases = new VulkanGpuTextureView[] {
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS),
                 atlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_PARTICLES),

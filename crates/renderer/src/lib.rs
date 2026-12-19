@@ -168,7 +168,8 @@ pub struct CameraSnapshot {
     realtime_bounces: u32,
     offline_bounces: u32,
     seamless_glass: u32,
-    offline_vcm: u32,
+    // 0 选择 PT，非零为游戏允许的 VCM 每轮光路数上限。
+    vcm_path_limit: u32,
 }
 
 // 与 Java LiveNative 的原生相机缓冲区一致。
@@ -187,7 +188,7 @@ const _: () = {
     assert!(std::mem::offset_of!(CameraSnapshot, realtime_bounces) == 232);
     assert!(std::mem::offset_of!(CameraSnapshot, offline_bounces) == 236);
     assert!(std::mem::offset_of!(CameraSnapshot, seamless_glass) == 240);
-    assert!(std::mem::offset_of!(CameraSnapshot, offline_vcm) == 244);
+    assert!(std::mem::offset_of!(CameraSnapshot, vcm_path_limit) == 244);
 };
 
 impl CameraSnapshot {
@@ -204,7 +205,7 @@ impl CameraSnapshot {
 
     /// 光照、相机与视距雾随捕获帧固定。显示调节沿用累积，改变积分器、离线上限或玻璃取色时重启累积。
     pub fn update_snapshot_settings(&mut self, live: &Self) {
-        self.offline_vcm = live.offline_vcm;
+        self.vcm_path_limit = live.vcm_path_limit;
         self.offline_bounces = live.offline_bounces;
         self.seamless_glass = live.seamless_glass;
         self.exposure_ev = live.exposure_ev;
@@ -271,7 +272,8 @@ pub struct LiveRenderer {
     rr: bool,
     snapshot: bool,
     #[cfg(feature = "vcm")]
-    vcm: Option<photon::VcmParams>,
+    // 记录请求档位，实际容量受设备限制。预算变化不应在累积中途自动重配。
+    vcm: Option<(u32, photon::VcmParams)>,
     #[cfg(feature = "vcm")]
     terrain_bounds: [[f32; 3]; 2],
     max_path_rays: u32,
@@ -599,7 +601,7 @@ impl LiveRenderer {
         let snapshot = camera.snapshot_requested() && self.mode == Renderer::RealtimePt;
         let resume_realtime = self.snapshot && !snapshot;
         #[cfg(feature = "vcm")]
-        let query = snapshot && camera.offline_vcm != 0;
+        let query = snapshot && camera.vcm_path_limit != 0;
         #[cfg(feature = "vcm")]
         if self.vcm.is_some() && !query {
             self.dispatch()?.end_query_pipeline()?;
@@ -608,8 +610,13 @@ impl LiveRenderer {
         }
         self.select_snapshot(snapshot)?;
         #[cfg(feature = "vcm")]
-        if query && self.vcm.is_none() {
-            self.begin_vcm(basis[0])?;
+        if query
+            && self
+                .vcm
+                .as_ref()
+                .is_none_or(|(limit, _)| *limit != camera.vcm_path_limit)
+        {
+            self.configure_vcm(basis[0], camera.vcm_path_limit)?;
             self.invalidate_history(GlobalReset::RenderDomainChanged);
         }
         let resized = self.dispatch()?.extent() != (width as usize, height as usize);
@@ -716,7 +723,7 @@ impl LiveRenderer {
         let submit = std::time::Instant::now();
         let bytes = uniforms.bytes();
         #[cfg(feature = "vcm")]
-        let bytes = if let (Some(params), Uniforms::Path(scene)) = (&mut self.vcm, &uniforms) {
+        let bytes = if let (Some((_, params)), Uniforms::Path(scene)) = (&mut self.vcm, &uniforms) {
             params.project(basis, height.max(1))?;
             params.sample(*scene);
             bytemuck::bytes_of(params)
@@ -767,11 +774,11 @@ mod tests {
     #[test]
     fn switching_integrators_preserves_the_frozen_camera() {
         let live = CameraSnapshot {
-            offline_vcm: 1,
+            vcm_path_limit: 1 << 19,
             position: [5.; 3],
             ..Default::default()
         };
-        assert_eq!(live.with_snapshot(true).offline_vcm, 1);
+        assert_eq!(live.with_snapshot(true).vcm_path_limit, 1 << 19);
         assert!(!live.with_snapshot(false).snapshot_requested());
         let mut frozen = CameraSnapshot {
             snapshot: 1,
@@ -780,7 +787,7 @@ mod tests {
         };
         frozen.update_snapshot_settings(&live);
         assert!(frozen.snapshot_requested());
-        assert_eq!(frozen.offline_vcm, 1);
+        assert_eq!(frozen.vcm_path_limit, 1 << 19);
         assert_eq!(frozen.position, [1.; 3]);
     }
 

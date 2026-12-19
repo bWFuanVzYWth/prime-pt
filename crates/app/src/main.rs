@@ -89,6 +89,10 @@ struct Args {
     #[cfg(feature = "vcm")]
     #[arg(long, conflicts_with_all=["dlss_rr","specular_chain"])]
     vcm: bool,
+    /// Print per-frame GPU milliseconds for light tracing, index build and camera pass
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm")]
+    vcm_profile: bool,
     /// Light paths per iteration (default: maximum supported)
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
@@ -283,6 +287,7 @@ fn main() -> Result<()> {
                     caustics: args.vcm_caustics,
                 },
             )?;
+            session.set_vcm_profile(args.vcm_profile)?;
             session.set_vcm_dispersion(!args.no_dispersion);
             session
         } else {

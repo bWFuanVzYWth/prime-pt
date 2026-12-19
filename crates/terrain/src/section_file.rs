@@ -6,7 +6,9 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-const FORMAT: &[u8; 8] = b"PTVS\x05\0\0\0";
+const FORMAT: &[u8; 8] = b"PTVS\x06\0\0\0";
+// v5 及以前没有发光面外侧介质，按旧版空气起步。
+const V5: &[u8; 8] = b"PTVS\x05\0\0\0";
 // v4 未保留相接面的方块身份，不能在回放时区分同种接缝和异种接缝。
 const V4: &[u8; 8] = b"PTVS\x04\0\0\0";
 // v3 没有同色接缝与局部切分，旧快照只能按原几何回放。
@@ -89,6 +91,15 @@ impl VirtualSection {
                 .serialize_into(&mut raw, slot)
                 .map_err(io::Error::other)?;
         }
+        for slot in &self.sections {
+            if let super::virtual_section::Section::Geometry(mesh) = slot {
+                for cell in &mesh.cells {
+                    bincode::options()
+                        .serialize_into(&mut raw, &cell.light_medium)
+                        .map_err(io::Error::other)?;
+                }
+            }
+        }
         if raw.len() > MAX_BYTES {
             return Err(io::Error::other("virtual section too large"));
         }
@@ -110,7 +121,7 @@ impl VirtualSection {
         let mut header = [0; 80];
         file.read_exact(&mut header)?;
         let legacy = &header[..8] == LEGACY;
-        if ![LEGACY, PREVIOUS, V3, V4, FORMAT]
+        if ![LEGACY, PREVIOUS, V3, V4, V5, FORMAT]
             .iter()
             .any(|v| &header[..8] == *v)
             || &header[8..40] != key
@@ -142,6 +153,13 @@ impl VirtualSection {
             if let super::virtual_section::Section::Geometry(mesh) = slot {
                 if legacy || &header[..8] == PREVIOUS {
                     mesh.restore_cutout();
+                }
+                if &header[..8] == FORMAT {
+                    for cell in &mut mesh.cells {
+                        cell.light_medium = bincode::options()
+                            .deserialize_from(&mut input)
+                            .map_err(io::Error::other)?;
+                    }
                 }
                 mesh.index_cells();
             }

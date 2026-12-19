@@ -9,15 +9,44 @@ pub(super) struct Budget {
     pub probes: Option<u32>,
 }
 
+// offline_vcm 的追加材质列存 RGB 与粗糙度。光路保留槽数在着色器中固定展开。
+const MATERIAL_BYTES: u64 = 16;
+const _: () = assert!(vcm::DEFAULT_PATH_VERTICES == 4);
+
 // 每 32 条光路一条探测路径，探测数组向上补齐到完整的 16 点组。
 impl Budget {
+    // 游戏菜单只提供 2 的幂次档。先规划再分配，离屏基准仍可指定精确数量。
+    fn game_plan(
+        requested: u32,
+        storage: u64,
+        invocations: u32,
+        fits: impl Fn(u32, u64) -> bool,
+    ) -> vulkan::Result<(u32, u32)> {
+        if !(256..=1 << 23).contains(&requested) || !requested.is_power_of_two() {
+            return Err(Error::InvalidInput("invalid VCM light path tier"));
+        }
+        let mut paths = requested;
+        while paths >= 256 {
+            let budget = Self {
+                paths: Some(paths),
+                probes: None,
+            };
+            if let Ok(plan) = budget.plan(storage, invocations, &fits) {
+                return Ok(plan);
+            }
+            paths >>= 1;
+        }
+        Err(Error::InvalidInput("insufficient VCM workspace"))
+    }
+
     fn plan(
         self,
         storage: u64,
         invocations: u32,
         fits: impl Fn(u32, u64) -> bool,
     ) -> vulkan::Result<(u32, u32)> {
-        let stride = (vcm::Cache::SLOT_BYTES + 32) * u64::from(vcm::DEFAULT_PATH_VERTICES);
+        let stride =
+            (vcm::Cache::SLOT_BYTES + MATERIAL_BYTES) * u64::from(vcm::DEFAULT_PATH_VERTICES);
         let probes = |paths: u32| self.probes.unwrap_or_else(|| paths.div_ceil(512) * 16);
         // 两个入口按每行至多 1024 个线程派发。
         let dispatch_limit = if invocations < 1024 {
@@ -97,6 +126,21 @@ pub(super) struct VcmParams {
 }
 
 impl VcmSetup {
+    fn live(
+        limits: QueryLimits<'_>,
+        requested: u32,
+        bounds: [[f32; 3]; 2],
+    ) -> vulkan::Result<Self> {
+        let plan = Budget::game_plan(
+            requested,
+            limits.storage_bytes,
+            limits.invocations,
+            |count, bytes| limits.fits(count, bytes),
+        )?;
+        Self::from_plan(plan, VcmDiagnostics::default(), bounds)
+    }
+
+    #[cfg(feature = "offscreen")]
     pub(super) fn new(
         limits: QueryLimits<'_>,
         budget: Budget,
@@ -107,10 +151,18 @@ impl VcmSetup {
             budget.plan(limits.storage_bytes, limits.invocations, |count, bytes| {
                 limits.fits(count, bytes)
             })?;
+        Self::from_plan((paths, probes), diagnostics, vertices)
+    }
+
+    fn from_plan(
+        (paths, probes): (u32, u32),
+        diagnostics: VcmDiagnostics,
+        vertices: impl IntoIterator<Item = [f32; 3]>,
+    ) -> vulkan::Result<Self> {
         let cache = vcm::Cache::new(paths, vcm::DEFAULT_PATH_VERTICES, vertices)?;
-        // 连接区存法线与 IOR，另给每槽留两个 float4 的材质，每条探测路径一个 float4。
+        // 连接区存法线与 IOR，另给每槽留一个 float4 的材质，每条探测路径一个 float4。
         let bytes = cache.workspace_bytes()
-            + 32 * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES)
+            + MATERIAL_BYTES * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES)
             + 16 * u64::from(probes);
         eprintln!("VCM: {paths} light paths, {probes} camera probes, {bytes} workspace bytes");
         let [lo, hi] = cache.bounds().map(Vec3::from_array);
@@ -132,8 +184,9 @@ impl VcmSetup {
     pub(super) fn program<'a>(
         &self,
         constants: &'a [[u32; 4]],
+        features: vulkan::RayFeatures,
     ) -> (RayProgramVariants<'a>, &'static [u8]) {
-        let (program, camera, any_hit, probe) = voxel_pt::vcm_program();
+        let (program, camera, any_hit, probe) = voxel_pt::vcm_program(features);
         let probe_stages = [probe, program.miss, program.closest_hit];
         let variants = program
             .with_hit_constants(constants)
@@ -173,39 +226,45 @@ impl VcmParams {
 }
 
 impl super::LiveRenderer {
-    pub(super) fn begin_vcm(&mut self, eye: [f32; 4]) -> Result<()> {
+    pub(super) fn configure_vcm(&mut self, eye: [f32; 4], requested: u32) -> Result<()> {
         // 太阳发射平面覆盖已发布地形，在相机周围给动态模型留出空间。
         let [lo, hi] = self.terrain_bounds;
         let bounds = [
             std::array::from_fn(|i| lo[i].min(eye[i]) - 64.),
             std::array::from_fn(|i| hi[i].max(eye[i]) + 64.),
         ];
-        let setup = VcmSetup::new(
-            self.dispatch()?.query_limits()?,
-            Budget::default(),
-            VcmDiagnostics::default(),
-            bounds,
-        )?;
-        let constants: Vec<_> = self
-            .hit_keys
-            .iter()
-            .copied()
-            .map(super::DecodeKey::constants)
-            .collect();
-        let (program, any_hit) = setup.program(&constants);
+        let host = self.host.ok_or("missing host device")?;
+        let features = vulkan::RayFeatures {
+            opacity_micromap: host.opacity_micromap,
+            shader_reorder: host.shader_reorder,
+        };
+        let setup = if self.vcm.is_some() {
+            self.dispatch()?.complete_frame()?;
+            self.vcm = None;
+            self.dispatch()?.resize_query_workspace(|limits| {
+                let setup = VcmSetup::live(limits, requested, bounds)?;
+                let (layout, _) = setup.program(&[], features);
+                Ok((layout, setup.bytes, setup))
+            })?
+        } else {
+            let setup = VcmSetup::live(self.dispatch()?.query_limits()?, requested, bounds)?;
+            let constants = voxel_pt::Stages::hit_constants(&self.hit_keys);
+            let (program, any_hit) = setup.program(&constants, features);
+            self.dispatch()?.begin_query_pipeline(
+                program,
+                Some(any_hit),
+                laser_engine::drt::DisplayTransform::PrimeDrt,
+                size_of::<VcmParams>(),
+                setup.bytes,
+            )?;
+            setup
+        };
         let gpu = self.dispatch()?;
-        gpu.begin_query_pipeline(
-            program,
-            Some(any_hit),
-            laser_engine::drt::DisplayTransform::PrimeDrt,
-            size_of::<VcmParams>(),
-            setup.bytes,
-        )?;
         eprintln!(
-            "VCM snapshot: {} MiB workspace + RTNN",
+            "VCM snapshot: limit={requested}, {} MiB workspace + RTNN, {features:?}",
             (setup.bytes + gpu.aabb_query_bytes()) >> 20
         );
-        self.vcm = Some(setup.params);
+        self.vcm = Some((requested, setup.params));
         Ok(())
     }
 }
@@ -215,11 +274,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_tiers_respect_storage_dispatch_and_acceleration_budget() {
+        let plan = |cap, bytes, dispatch, slots| {
+            Budget::game_plan(cap, bytes, dispatch, |n, b| n <= slots && b <= bytes)
+        };
+        let all = u32::MAX;
+        for n in 8..=23 {
+            let count = 1 << n;
+            let probes = (count / 32).max(16);
+            let bytes = 480 * u64::from(count) + 16 * u64::from(probes);
+            assert_eq!(plan(count, bytes, all, all).unwrap(), (count, probes));
+            if n > 8 {
+                assert_eq!(plan(count, bytes - 1, all, all).unwrap().0, count / 2);
+                assert_eq!(plan(count, bytes, count - 1, all).unwrap().0, count / 2);
+                assert_eq!(plan(count, bytes, all, 4 * count - 1).unwrap().0, count / 2);
+            }
+        }
+        assert!(plan(256, 0, all, all).is_err());
+        assert!(plan(257, 1 << 30, all, all).is_err());
+    }
+
+    #[test]
     fn automatic_budget_includes_materials_and_last_probe_group() {
         let max = u64::from(u32::MAX);
         let fits = |_: u32, bytes: u64| bytes <= max;
         let plan = Budget::default().plan(max, u32::MAX, fits).unwrap();
-        assert_eq!(plan, (7_450_073, 232_816));
+        assert_eq!(plan, (8_938_537, 279_344));
         assert!(
             Budget {
                 paths: Some(plan.0 + 1),
@@ -235,7 +315,7 @@ mod tests {
             }
             .plan(max, u32::MAX, fits)
             .unwrap(),
-            (7_456_540, 0)
+            (8_947_848, 0)
         );
     }
 
