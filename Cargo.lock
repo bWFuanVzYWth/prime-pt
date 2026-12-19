@@ -1129,6 +1129,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "laser_gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "vstd",
+]
+
+[[package]]
 name = "laser_vulkan"
 version = "0.1.0"
 dependencies = [
@@ -1136,8 +1144,10 @@ dependencies = [
  "atmosphere",
  "bytemuck",
  "circular_bloom",
+ "color",
  "drt",
  "half",
+ "laser_gpu",
  "light_tree",
  "pipeline_build",
  "scopeguard",

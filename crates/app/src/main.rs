@@ -80,9 +80,9 @@ struct Args {
         requires = "dlss_rr"
     )]
     yaw: f32,
-    /// Sobol power-of-two group size (0 is an alias for 1)
-    #[arg(long, default_value_t = SequenceOptions::default().sample_group)]
-    sample_group: u32,
+    /// Override progressive accumulation or frame-wise RR with a Sobol group (power of two, 0 aliases 1)
+    #[arg(long)]
+    sample_group: Option<u32>,
     #[arg(long, default_value_t = 0)]
     seed: u32,
     /// Static VCM experiment (single wavelength, no view fog)

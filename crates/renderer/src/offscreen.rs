@@ -13,7 +13,8 @@ use std::{
 /// 每次 render 从空历史开始。轨迹起点相对终点沿相机右侧平移，并绕世界 Y 轴偏航。
 #[derive(Clone, Copy)]
 pub struct SequenceOptions {
-    pub sample_group: u32,
+    /// 缺省时静态累积逐像素渐进，RR 使用组长一。显式 0 与 1 都表示逐帧扰乱。
+    pub sample_group: Option<u32>,
     pub seed: u32,
     /// PT 每条主路径的射线数上限（含相机）。缺省时离线累积用 64，RR 使用实时默认值。
     pub max_path_rays: Option<u32>,
@@ -25,7 +26,7 @@ pub struct SequenceOptions {
 impl Default for SequenceOptions {
     fn default() -> Self {
         Self {
-            sample_group: 256,
+            sample_group: None,
             seed: 0,
             max_path_rays: None,
             roulette_start: 2,
@@ -329,7 +330,9 @@ impl OffscreenPt {
                 .unwrap_or(if self.rr { self.base.max_path_rays } else { 64 });
         if !(1..=256).contains(&limit)
             || !(1..=256).contains(&options.roulette_start)
-            || (options.sample_group != 0 && !options.sample_group.is_power_of_two())
+            || options
+                .sample_group
+                .is_some_and(|n| n != 0 && !n.is_power_of_two())
             || !options.strafe_blocks.is_finite()
             || !options.yaw_degrees.is_finite()
         {
@@ -339,8 +342,9 @@ impl OffscreenPt {
             return Err("moving camera requires DLSS RR".into());
         }
         let mut p = self.base;
-        // 旧序列用零表示逐帧独立。组长一在每帧更换 Sobol 扰乱种子。
-        p.sample_group = options.sample_group.max(1);
+        p.sample_group = options
+            .sample_group
+            .map_or(u32::from(self.rr), |n| n.max(1));
         p.seed = options.seed;
         p.max_path_rays = limit;
         p.roulette_start = options.roulette_start;

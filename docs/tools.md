@@ -101,7 +101,9 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 - `--sun X,Y,Z` 指定太阳方向，或用 `--solar-ticks 6000 --solar-latitude 30 --solar-longitude 90` 生成夏至正午方向。
 - [常规离屏 PT](../crates/renderer/src/offscreen.rs) 关闭不透明度微贴图（OMM），请求启用着色器执行重排（SER）。以启动日志 `Ray tracing features` 为准。
 
-加上 `--dlss-rr --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。运动序列需要 RR，普通累积只接受静态机位。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。`--sample-group` 指定正的二次幂 Sobol 组长。旧配置的 0 映射为组长 1，每帧更换扰乱种子。Realtime PT 默认使用组长 256，从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
+加上 `--dlss-rr --strafe 1 --yaw 4` 可渲染运动相机。起点沿终点相机右轴偏移 1 格，并绕世界 Y 轴偏航 4°，最后一帧精确落在指定机位。运动序列需要 RR，普通累积只接受静态机位。游戏根据当前相机所在流体选择初始介质，离屏水下机位使用 `--underwater`。每个离屏序列在预热结束后显式重置历史。`--frames 32` 可替代时间预算，以 32 个等距机位复现同一路径。
+
+省略 `--sample-group` 时，静态 PT 和 VCM 的相机路径逐像素渐进，RR 使用组长 1 按帧扰乱。显式指定正的二次幂可对照旧版的像素分组，0 仍等效于 1。VCM 的共享波长、探测和发射不受这个覆盖项影响。Rust 的 `SequenceOptions.sample_group` 相应改成 `Option<u32>`，缺省用 `None`，指定组长用 `Some(n)`。Realtime PT 从第 2 次反弹起执行平方根俄罗斯轮盘赌。`--seed` 和 `--roulette-start` 控制扰乱种子和起赌深度。
 
 比较两种采样策略时，可以用 `--batch-ms 250,500 --batch-seeds 1,2,3 --batch-warmup 32 --output output/baseline` 复用场景和管线，预热后分别按两个时间预算、三个种子渲染。等样本数对照可把 `--batch-ms 250,500` 换成 `--batch-spp 16,32`。批处理把 `--output` 解释为目录，每组输出一份 EXR。比较不同策略时请使用不同目录。批处理不能和 `--dlss-rr` 或 `--frames` 组合。
 

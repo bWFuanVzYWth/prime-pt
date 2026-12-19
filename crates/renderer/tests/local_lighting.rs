@@ -267,7 +267,7 @@ fn one_sample_sums_local_and_solar_lighting() -> Result<()> {
         let mut pt = prime_renderer::OffscreenPt::new(scene, &atlas, true)?;
         pt.render_frames(
             prime_renderer::SequenceOptions {
-                sample_group: group,
+                sample_group: Some(group),
                 ..Default::default()
             },
             1u32.try_into()?,

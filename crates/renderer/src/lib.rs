@@ -624,6 +624,10 @@ impl LiveRenderer {
             } else {
                 0
             };
+            if snapshot {
+                p.sample_group = 0;
+                p.frame = p.history_frames;
+            }
             self.dispatch()?.freeze_exposure(snapshot);
             #[cfg(feature = "upload-bench")]
             {
