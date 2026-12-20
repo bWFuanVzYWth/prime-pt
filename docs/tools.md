@@ -109,7 +109,7 @@ cargo run --release -p app -- "output/virtual-sections/采葛LLYSH终" --width 3
 
 ### 静态 VCM
 
-游戏构建包含[实验性 VCM](rendering.md#实验性离线-vcm)，离屏 `app` 需打开 `vcm` feature。两者默认开启色散。游戏按 `vcm_paths` 上限选择二次幂档位，离屏默认使用设备允许的最大路径数，`--vcm-photons` 仍可指定精确条数。下面的命令显式指定小预算，便于与旧版对照。离屏 `--bounces` 默认 256，`--no-dispersion` 可关闭 VCM 色散。
+游戏构建包含[实验性 VCM](rendering.md#实验性离线-vcm)，离屏 `app` 需打开 `vcm` feature。两者默认开启色散。游戏按 `vcm_paths` 上限选择二次幂档位，离屏默认使用设备允许的最大路径数，`--vcm-photons` 仍可指定精确条数。下面的命令显式指定小预算，便于与旧版对照。离屏 `--bounces` 默认 256，`--no-dispersion` 可关闭离屏 PT 或 VCM 的色散。
 
 ```powershell
 cargo build --release -p app --features vcm

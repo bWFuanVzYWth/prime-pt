@@ -136,9 +136,8 @@ struct Args {
     #[cfg(feature = "vcm")]
     #[arg(long, requires="vcm", conflicts_with_all=["vcm_stats","vcm_caustics"],value_parser = parse_vcm_term)]
     vcm_term: Option<prime_renderer::VcmTerm>,
-    /// Use fixed glass and water IOR for VCM comparisons
-    #[cfg(feature = "vcm")]
-    #[arg(long, requires = "vcm")]
+    /// Use fixed glass and water IOR for offline PT or VCM comparisons
+    #[arg(long, conflicts_with = "dlss_rr")]
     no_dispersion: bool,
     /// Write merge diagnostics instead of radiance (EXR R sun count, G lamp count, B hit fraction)
     #[cfg(feature = "vcm")]
@@ -303,7 +302,13 @@ fn main() -> Result<()> {
     let vcm = args.vcm;
     #[cfg(not(feature = "vcm"))]
     let vcm = false;
-    let mut session = if args.specular_chain && !vcm {
+    let mut session = if !args.dlss_rr && !vcm && !args.no_dispersion {
+        let mut sampling = prime_renderer::SamplingStrategies::default();
+        if args.specular_chain {
+            sampling = sampling.with_specular_chain();
+        }
+        OffscreenPt::dispersive(scene, &atlas, args.validate, sampling)?
+    } else if args.specular_chain && !vcm {
         OffscreenPt::with_sampling(
             scene,
             &atlas,

@@ -306,7 +306,8 @@ impl super::LiveRenderer {
                 Ok((layout, setup.bytes, setup))
             })?
         } else {
-            let setup = VcmSetup::live(self.dispatch()?.query_limits()?, requested, bounds)?;
+            let setup =
+                VcmSetup::live(self.dispatch()?.prepare_query_limits()?, requested, bounds)?;
             let constants = voxel_pt::Stages::hit_constants(&self.hit_keys);
             let (program, any_hit) = setup.program(&constants, features);
             self.dispatch()?.begin_query_pipeline(

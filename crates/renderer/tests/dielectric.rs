@@ -67,15 +67,7 @@ fn render_regions(
     Ok(render_rgb(regions, texel, camera, sun, sprite, chain, max_path_rays)?[0])
 }
 
-fn render_rgb(
-    regions: Vec<ReplayRegion>,
-    texel: [u8; 4],
-    camera: [[f32; 4]; 4],
-    sun: [f32; 3],
-    sprite: Option<&str>,
-    chain: bool,
-    max_path_rays: Option<u32>,
-) -> Result<[f32; 3]> {
+fn test_atlas(sprite: Option<&str>) -> Result<voxel_material::Atlas> {
     let mut packet = Vec::new();
     for word in [1u32, 1, u32::from(sprite.is_some())] {
         packet.extend(word.to_le_bytes());
@@ -89,7 +81,19 @@ fn render_rgb(
     for word in [1u32, 1, 0] {
         packet.extend(word.to_le_bytes());
     }
-    let atlas = mers::material_resources(&packet)?;
+    Ok(mers::material_resources(&packet)?)
+}
+
+fn render_rgb(
+    regions: Vec<ReplayRegion>,
+    texel: [u8; 4],
+    camera: [[f32; 4]; 4],
+    sun: [f32; 3],
+    sprite: Option<&str>,
+    chain: bool,
+    max_path_rays: Option<u32>,
+) -> Result<[f32; 3]> {
+    let atlas = test_atlas(sprite)?;
     let scene = ReplayScene {
         world_y: None,
         sun,
@@ -554,5 +558,66 @@ fn reflected_glass_contact_crosses_instance_coordinates_once() -> Result<()> {
     )?;
     eprintln!("cross-instance gap TIR radiance {value:.6}");
     assert!((value - 0.96 / 2.25).abs() < 0.015);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn dispersion_keeps_glass_contact_and_underwater_start() -> Result<()> {
+    let glass = (1 << 28) | 0xffffff;
+    let contact = glass | (1 << 25);
+    let atlas = test_atlas(None)?;
+    // 垂直入射，再以 60° 撞击玻璃接缝。所有可见波长都应全反射，
+    // 接缝后方的灯不应漏入。两次求出的折射率相差一 ULP 也不能改变接缝身份。
+    let tilted = plane(2., 0., 0.45, false).map(|[x, y, z]| [x, y + x * 3f32.sqrt(), z]);
+    let mut back = tilted;
+    back.reverse();
+    let render = |region, underwater| -> Result<f32> {
+        let scene = ReplayScene {
+            world_y: None,
+            sun: [0., -1., 0.],
+            camera: camera(0., underwater),
+            extent: [49, 33],
+            atlas_size: [1, 1],
+            atlas: vec![255; 4],
+            regions: vec![region],
+        };
+        let mut pt = OffscreenPt::dispersive(scene, &atlas, true, SamplingStrategies::default())?;
+        pt.render_frames(
+            SequenceOptions {
+                max_path_rays: Some(3),
+                roulette_start: 256,
+                ..Default::default()
+            },
+            NonZeroU32::new(16).unwrap(),
+        )?;
+        let data = pt.read_hdr()?;
+        pt.close()?;
+        let red = data
+            .chunks_exact(16)
+            .map(|p| f32::from_ne_bytes(p[..4].try_into().unwrap()));
+        Ok(red.sum::<f32>() / (49. * 33.))
+    };
+    for (x, expected) in [(0., 0.), (3f32.sqrt() / 4., 0.96 / 2.25)] {
+        let fixture = region(
+            vec![
+                plane(1., 0., 30., false),
+                tilted,
+                back,
+                plane(2.25, x, 0.05, false),
+            ],
+            &[glass, contact, contact, 0xffffff],
+            vec![0., 0., 0., 1.],
+            0.,
+        );
+        let value = render(fixture, false)?;
+        assert!(
+            (value - expected).abs() < if x == 0. { 1e-6 } else { 0.02 },
+            "contact {x} {value}"
+        );
+    }
+    let lamp = region(vec![plane(5., 0., 30., false)], &[0xffffff], vec![1.], 0.);
+    let red = render(lamp, true)?;
+    assert!((red - 0.177).abs() < 0.006, "water {red}");
     Ok(())
 }

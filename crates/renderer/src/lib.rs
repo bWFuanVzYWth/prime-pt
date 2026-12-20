@@ -333,35 +333,29 @@ impl LiveRenderer {
         self.mode
     }
 
-    // 离线只使用单样本全分辨率累积。RR 的导引、雾和显示入口依赖输入尺寸和 film 格式，
-    // 首次切换才为同一套材质键创建原生管线。原生分辨率的首表面路径分裂管线可直接使用单路径入口。
+    // 离线按全分辨率累积，共用实时场景的材质键。第一次切换时才创建色散管线。
     fn select_snapshot(&mut self, snapshot: bool) -> Result<()> {
         if snapshot == self.snapshot {
             return Ok(());
         }
-        if self.rr {
-            if !self.native_installed {
-                let host = self.host.ok_or("missing host device")?;
-                let features = RayFeatures {
-                    opacity_micromap: host.opacity_micromap,
-                    shader_reorder: host.shader_reorder,
-                };
-                let constants = self.mode.hit_constants(&self.hit_keys);
-                let sampling = self.sampling.constants();
-                let mut stages = self.mode.stages(features, FrameMode::Single, false, true);
-                stages.program.specialization = &sampling;
-                let (program, any_hit) = stages.specialize(&constants);
-                self.dispatch()?.install_native_pipeline(
-                    program,
-                    any_hit,
-                    laser_engine::drt::DisplayTransform::PrimeDrt,
-                )?;
-                self.native_installed = true;
-            }
-            self.dispatch()?.set_native_pipeline(snapshot)?;
-        } else if self.sampling.primary_split() {
-            self.dispatch()?.set_single_pass(snapshot)?;
+        if !self.native_installed {
+            let host = self.host.ok_or("missing host device")?;
+            let features = RayFeatures {
+                opacity_micromap: host.opacity_micromap,
+                shader_reorder: host.shader_reorder,
+            };
+            let constants = self.mode.hit_constants(&self.hit_keys);
+            let sampling = self.sampling.constants();
+            let (program, any_hit) =
+                voxel_pt::Stages::offline(features, &sampling, &constants, true);
+            self.dispatch()?.install_native_pipeline(
+                program,
+                any_hit,
+                laser_engine::drt::DisplayTransform::PrimeDrt,
+            )?;
+            self.native_installed = true;
         }
+        self.dispatch()?.set_native_pipeline(snapshot)?;
         self.snapshot = snapshot;
         self.invalidate_history(GlobalReset::RenderDomainChanged);
         Ok(())
@@ -402,15 +396,11 @@ impl LiveRenderer {
             shader_reorder: host.shader_reorder,
         };
         let sampling = self.sampling.constants();
-        let (variants, any_hit) = if !self.rr && self.frame_mode() == FrameMode::PrimarySplit {
-            voxel_pt::Stages::interactive(features, false, &sampling, &constants)
-        } else {
-            let mut stages = self.mode.stages(features, self.frame_mode(), self.rr, true);
-            if self.mode == Renderer::RealtimePt {
-                stages.program.specialization = &sampling;
-            }
-            stages.specialize(&constants)
-        };
+        let mut stages = self.mode.stages(features, self.frame_mode(), self.rr, true);
+        if self.mode == Renderer::RealtimePt {
+            stages.program.specialization = &sampling;
+        }
+        let (variants, any_hit) = stages.specialize(&constants);
         let mut dispatch = unsafe {
             RayDispatch::new_borrowed(
                 host,

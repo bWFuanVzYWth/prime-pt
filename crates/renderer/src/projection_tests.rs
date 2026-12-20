@@ -150,6 +150,64 @@ fn fixture(planes: &[(f32, bool, u32)], camera: Camera, extent: [u32; 2]) -> Rep
     }
 }
 
+// 原生实时与离线的 film 格式相同，仍须切换管线，并在重入或改尺寸后重绑临时区。
+#[test]
+#[ignore = "requires Vulkan ray tracing"]
+fn native_snapshot_roundtrip() -> Result<()> {
+    let size = [97, 53];
+    let camera = audit_camera(size, [0., 0.], 0., 0.2);
+    let mut scene = fixture(
+        &[(1., false, GLASS), (2., true, GLASS), (4., false, WALL)],
+        camera,
+        size,
+    );
+    scene.sun = [0., -1., 0.];
+    let atlas = material_fixture()?;
+    let region = &mut scene.regions[0];
+    region.emission = vec![0., 0., 1.];
+    let keys = geometry::material_keys(
+        region.positions.len(),
+        &region.attributes,
+        Some(&atlas),
+        &region.emission,
+    )?;
+    let mode = Renderer::RealtimePt;
+    let keys = mode.hit_constants(&keys);
+    let features = RayFeatures::default();
+    let (mut gpu, Uniforms::Path(p)) = replay::prepare(
+        mode,
+        scene,
+        size,
+        true,
+        features,
+        Some(&atlas),
+        [0; 2],
+        false,
+        None,
+    )?
+    else {
+        unreachable!()
+    };
+    let (program, hit) = voxel_pt::Stages::offline(features, &[0], &keys, false);
+    gpu.install_native_pipeline(program, hit, laser_engine::drt::DisplayTransform::PrimeDrt)?;
+    let mut images = Vec::new();
+    for offline in [false, true, false, true] {
+        gpu.set_native_pipeline(offline)?;
+        gpu.submit(bytemuck::bytes_of(&p))?;
+        gpu.wait_for_frame()?;
+        images.push(gpu.read_hdr()?);
+    }
+    assert!(images[0] == images[2]);
+    assert!(images[1] == images[3]);
+    assert!(images[0] != images[1]);
+    gpu.resize(winit::dpi::PhysicalSize::new(85, 47))?;
+    gpu.submit(bytemuck::bytes_of(&p))?;
+    gpu.wait_for_frame()?;
+    assert_eq!(gpu.read_hdr()?.len(), 85 * 47 * 16);
+    gpu.close()?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires Vulkan RT and DLSS RR"]
 fn hardware_rr_projection_accuracy() -> Result<()> {

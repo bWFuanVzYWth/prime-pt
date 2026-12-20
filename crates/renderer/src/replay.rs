@@ -148,6 +148,7 @@ pub fn render_accumulated(
 /// 离屏变体仅借用至管线创建结束；环境 miss 必须与 raygen 的波长包配置一致。
 pub(super) enum ReplayShaders<'a> {
     Sampling(&'a super::SamplingStrategies),
+    Dispersion(&'a super::SamplingStrategies),
     #[cfg(test)]
     Profile(&'a [u8], [&'a [u8]; 3]),
     #[cfg(feature = "vcm")]
@@ -186,9 +187,12 @@ pub(super) fn prepare(
     keys.dedup();
     let constants = mode.hit_constants(&keys);
     let sampling = match &custom {
-        Some(ReplayShaders::Sampling(strategy)) => Some(strategy.constants()),
+        Some(ReplayShaders::Sampling(strategy) | ReplayShaders::Dispersion(strategy)) => {
+            Some(strategy.constants())
+        }
         _ => None,
     };
+    let dispersion = matches!(custom, Some(ReplayShaders::Dispersion(_)));
     let view_fog = mode == Renderer::RealtimePt && capture.world_y.is_some();
     #[cfg(feature = "vcm")]
     let view_fog = view_fog && !matches!(custom, Some(ReplayShaders::Vcm(..)));
@@ -255,6 +259,14 @@ pub(super) fn prepare(
                     "Ray tracing features: OMM={}, SER={}",
                     enabled.opacity_micromap, enabled.shader_reorder
                 );
+                if dispersion {
+                    return voxel_pt::Stages::offline(
+                        enabled,
+                        sampling.as_ref().unwrap(),
+                        &constants,
+                        view_fog,
+                    );
+                }
                 let mut stages = mode.stages(enabled, voxel_pt::FrameMode::Single, rr, view_fog);
                 if let Some(values) = &sampling {
                     stages.program.specialization = values;

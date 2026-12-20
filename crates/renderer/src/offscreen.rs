@@ -120,6 +120,25 @@ impl OffscreenPt {
         )
     }
 
+    /// 与游戏离线快照相同的四波长前缀和独立色散后缀。
+    pub fn dispersive(
+        capture: ReplayScene,
+        atlas: &voxel_material::Atlas,
+        validate: bool,
+        sampling: super::SamplingStrategies,
+    ) -> Result<Self> {
+        if sampling.primary_split() {
+            return Err("primary_split requires the real-time two-pass pipeline".into());
+        }
+        Self::create(
+            capture,
+            atlas,
+            validate,
+            false,
+            Some(replay::ReplayShaders::Dispersion(&sampling)),
+        )
+    }
+
     /// 创建静态 VCM 实验会话。缺省光路数按设备上限分配。
     /// 波长数和诊断输出在此处确定相机程序，变更它们须新建会话。
     /// 此模式只计算表面传输和环境光。
