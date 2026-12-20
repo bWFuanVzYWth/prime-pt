@@ -1,4 +1,4 @@
-"""在 Prime PT 导出的地形中比较 VCM 的相机中心发射和独立探测引导。"""
+"""对导出的地形做 VCM 合并统计、固定轮数和等时误差回放。"""
 import argparse
 import csv
 from pathlib import Path
@@ -28,21 +28,20 @@ def render(args, view, directory):
               "--width", 640, "--height", 360, "--eye", eye, "--target", target,
               "--radius", radius, "--fov", fov, "--no-bloom", "--no-view-fog"]
     for mode in ("stats", "spp", "ms", "ref"):
-        for probes in (0, args.probes):
-            folder = directory / f"{mode}{probes}"
-            folder.mkdir(parents=True, exist_ok=True)
-            cmd = common + ["--vcm-probes", probes]
-            if mode == "stats":
-                cmd += ["--vcm-stats", "--frames", 16, "--output", folder / "stats.exr"]
-            else:
-                seeds = str(138265 + int(probes != 0)) if mode == "ref" else ",".join(map(str, SEEDS))
-                cmd += ["--batch-seeds", seeds, "--output", folder]
-                cmd += ["--batch-ms", 2000] if mode == "ms" else ["--batch-spp", 512 if mode == "ref" else 64]
-            command = list(map(str, cmd))
-            print(view, mode, probes, flush=True)
-            with (folder / "run.log").open("w", encoding="utf8") as log:
-                print(subprocess.list2cmdline(command), file=log, flush=True)
-                subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+        folder = directory / mode
+        folder.mkdir(parents=True, exist_ok=True)
+        cmd = common + ["--output", folder / "stats.exr" if mode == "stats" else folder]
+        if mode == "stats":
+            cmd += ["--vcm-stats", "--frames", 16]
+        else:
+            seeds = "138265,138266" if mode == "ref" else ",".join(map(str, SEEDS))
+            cmd += ["--batch-seeds", seeds]
+            cmd += ["--batch-ms", 2000] if mode == "ms" else ["--batch-spp", 512 if mode == "ref" else 64]
+        command = list(map(str, cmd))
+        print(view, mode, flush=True)
+        with (folder / "run.log").open("w", encoding="utf8") as log:
+            print(subprocess.list2cmdline(command), file=log, flush=True)
+            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
 def read(path):
@@ -77,48 +76,43 @@ def metrics(ref, rgb):
                 y_low_power=low_power, y_bias=err.mean(), ref_y=scale)
 
 
-def analyze(view, directory, probes):
-    """每个种子独立计算。参考合并两种提议各 512 spp，使用独立种子。"""
-    ref = (read(directory / "ref0/512-138265.exr")
-           + read(directory / f"ref{probes}/512-138266.exr")) / 2
+def analyze(view, directory):
+    """每个种子独立计算，参考图平均两个独立的 512 spp 批次。"""
+    ref = (read(directory / "ref/512-138265.exr") + read(directory / "ref/512-138266.exr")) / 2
     ref = ref.astype("f")
     OpenEXR.File({}, {"RGB": ref}).write(str(directory / "ref.exr"))
     ref = ref.astype(np.float64)
-    for count in (0, probes):
-        sun, lamp, hit = read(directory / f"stats{count}/stats.exr").mean(axis=(0, 1))
-        for mode in ("spp", "ms"):
-            folder = directory / f"{mode}{count}"
-            lines = (folder / "run.log").read_text("utf8").splitlines()
-            samples = [s.split(",") for s in lines if s.startswith(("batch_result,", "budget_result,"))]
-            if [int(s[1]) for s in samples] != list(SEEDS):
-                raise ValueError(f"Incomplete batch in {folder}")
-            for data in samples:
-                seed, spp, ms = int(data[1]), int(data[-3]), float(data[-2])
-                prefix = "64" if mode == "spp" else "ms2000"
-                rgb = read(folder / f"{prefix}-{seed}.exr")
-                yield dict(view=view, mode=mode, probes=count, seed=seed, spp=spp, ms=ms,
-                           ms_frame=ms / spp, sun_merges=sun, lamp_merges=lamp, hit=hit,
-                           **metrics(ref, rgb))
+    sun, lamp, hit = read(directory / "stats/stats.exr").mean(axis=(0, 1))
+    for mode in ("spp", "ms"):
+        folder = directory / mode
+        lines = (folder / "run.log").read_text("utf8").splitlines()
+        samples = [s.split(",") for s in lines if s.startswith(("batch_result,", "budget_result,"))]
+        if [int(s[1]) for s in samples] != list(SEEDS):
+            raise ValueError(f"Incomplete batch in {folder}")
+        for data in samples:
+            seed, spp, ms = int(data[1]), int(data[-3]), float(data[-2])
+            prefix = "64" if mode == "spp" else "ms2000"
+            rgb = read(folder / f"{prefix}-{seed}.exr")
+            yield dict(view=view, mode=mode, seed=seed, spp=spp, ms=ms,
+                       ms_frame=ms / spp, sun_merges=sun, lamp_merges=lamp, hit=hit,
+                       **metrics(ref, rgb))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/release/app.exe")
     parser.add_argument("--cache", type=Path, default=ROOT / "output/virtual-sections")
-    parser.add_argument("--out", type=Path, default=ROOT / "output/vcm-camera-guiding")
+    parser.add_argument("--out", type=Path, default=ROOT / "output/vcm-scenes")
     parser.add_argument("--views", nargs="+", choices=VIEWS, default=list(VIEWS))
     parser.add_argument("--paths", type=int, default=524288)
-    parser.add_argument("--probes", type=int, default=16384)
     parser.add_argument("--analyze-only", action="store_true")
     args = parser.parse_args()
-    if not 0 < args.probes <= args.paths or args.probes % 16:
-        parser.error("Expected a positive multiple of 16 probes within the path budget")
     rows = []
     for view in args.views:
         folder = args.out / view
         if not args.analyze_only:
             render(args, view, folder)
-        rows.extend(analyze(view, folder, args.probes))
+        rows.extend(analyze(view, folder))
     with (args.out / "results.csv").open("w", newline="", encoding="utf8") as file:
         writer = csv.DictWriter(file, fieldnames=rows[0].keys())
         writer.writeheader()

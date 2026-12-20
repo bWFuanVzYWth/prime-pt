@@ -108,7 +108,7 @@ struct Args {
     sample_group: Option<u32>,
     #[arg(long, default_value_t = 0)]
     seed: u32,
-    /// Static VCM (four wavelength strata with dispersion, no view fog)
+    /// Static VCM (single wavelength by default with dispersion, no view fog)
     #[cfg(feature = "vcm")]
     #[arg(long, conflicts_with = "dlss_rr")]
     vcm: bool,
@@ -120,10 +120,6 @@ struct Args {
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
     vcm_photons: Option<u32>,
-    /// Independent camera paths per iteration, default 1 per 32 light paths, rounded up to 16 (0 disables guiding)
-    #[cfg(feature = "vcm")]
-    #[arg(long, requires = "vcm")]
-    vcm_probes: Option<u32>,
     /// Explicitly select the default single wavelength per iteration
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
@@ -324,7 +320,6 @@ fn main() -> Result<()> {
                 &atlas,
                 args.validate,
                 args.vcm_photons,
-                args.vcm_probes,
                 prime_renderer::VcmDiagnostics {
                     counts: args.vcm_stats,
                     caustics: args.vcm_caustics,

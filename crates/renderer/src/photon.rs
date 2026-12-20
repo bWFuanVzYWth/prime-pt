@@ -6,14 +6,12 @@ use laser_engine::vulkan::{self, Error, QueryLimits, RayProgramVariants};
 #[derive(Default, Clone, Copy)]
 pub(super) struct Budget {
     pub paths: Option<u32>,
-    pub probes: Option<u32>,
 }
 
 // offline_vcm 的追加材质列存 RGB 与粗糙度。光路保留槽数在着色器中固定展开。
 const MATERIAL_BYTES: u64 = 16;
 const _: () = assert!(vcm::DEFAULT_PATH_VERTICES == 4);
 
-// 每 32 条光路一条探测路径，探测数组向上补齐到完整的 16 点组。
 impl Budget {
     // 游戏菜单只提供 2 的幂次档。先规划再分配，离屏基准仍可指定精确数量。
     fn game_plan(
@@ -21,16 +19,13 @@ impl Budget {
         storage: u64,
         invocations: u32,
         fits: impl Fn(u32, u64) -> bool,
-    ) -> vulkan::Result<(u32, u32)> {
+    ) -> vulkan::Result<u32> {
         if !(256..=1 << 23).contains(&requested) || !requested.is_power_of_two() {
             return Err(Error::InvalidInput("invalid VCM light path tier"));
         }
         let mut paths = requested;
         while paths >= 256 {
-            let budget = Self {
-                paths: Some(paths),
-                probes: None,
-            };
+            let budget = Self { paths: Some(paths) };
             if let Ok(plan) = budget.plan(storage, invocations, &fits) {
                 return Ok(plan);
             }
@@ -44,11 +39,10 @@ impl Budget {
         storage: u64,
         invocations: u32,
         fits: impl Fn(u32, u64) -> bool,
-    ) -> vulkan::Result<(u32, u32)> {
+    ) -> vulkan::Result<u32> {
         let stride =
             (vcm::Cache::SLOT_BYTES + MATERIAL_BYTES) * u64::from(vcm::DEFAULT_PATH_VERTICES);
-        let probes = |paths: u32| self.probes.unwrap_or_else(|| paths.div_ceil(512) * 16);
-        // 两个入口按每行至多 1024 个线程派发。
+        // 发射入口按每行至多 1024 个线程派发。
         let dispatch_limit = if invocations < 1024 {
             invocations
         } else {
@@ -56,13 +50,8 @@ impl Budget {
         };
         let max = (storage.min(u64::from(u32::MAX)) / stride) as u32;
         let max = max.min(dispatch_limit);
-        let valid = |n: u32| {
-            n <= max
-                && fits(
-                    n * vcm::DEFAULT_PATH_VERTICES,
-                    stride * u64::from(n) + 16 * u64::from(probes(n)),
-                )
-        };
+        let valid =
+            |n: u32| n <= max && fits(n * vcm::DEFAULT_PATH_VERTICES, stride * u64::from(n));
         let paths = if let Some(n) = self.paths {
             if n < 256 || !valid(n) {
                 return Err(Error::InvalidInput(
@@ -88,13 +77,7 @@ impl Budget {
         if paths < 256 {
             return Err(Error::InvalidInput("insufficient VCM workspace"));
         }
-        let probes = probes(paths);
-        if probes > paths || !probes.is_multiple_of(16) {
-            return Err(Error::InvalidInput(
-                "VCM probes must be a multiple of 16 and at most the light path count",
-            ));
-        }
-        Ok((paths, probes))
+        Ok(paths)
     }
 }
 
@@ -166,7 +149,7 @@ pub(super) struct VcmSetup {
 pub(super) struct VcmParams {
     iteration: vcm::Iteration,
     center: [f32; 3],
-    probe_count: u32,
+    _padding: u32,
     extent: [f32; 3],
     diagnostics: u32,
     scene: voxel_pt::Params,
@@ -206,12 +189,11 @@ impl VcmSetup {
         } else {
             0
         };
-        let (paths, probes) =
-            budget.plan(limits.storage_bytes, limits.invocations, |count, bytes| {
-                let total = bytes + extra;
-                total <= u64::from(u32::MAX) && limits.fits(count, total)
-            })?;
-        let mut setup = Self::from_plan((paths, probes), diagnostics, vertices)?;
+        let paths = budget.plan(limits.storage_bytes, limits.invocations, |count, bytes| {
+            let total = bytes + extra;
+            total <= u64::from(u32::MAX) && limits.fits(count, total)
+        })?;
+        let mut setup = Self::from_plan(paths, diagnostics, vertices)?;
         if diagnostics.layered {
             setup.layers = Some(size);
             setup.bytes += extra;
@@ -221,21 +203,20 @@ impl VcmSetup {
     }
 
     fn from_plan(
-        (paths, probes): (u32, u32),
+        paths: u32,
         diagnostics: VcmDiagnostics,
         vertices: impl IntoIterator<Item = [f32; 3]>,
     ) -> vulkan::Result<Self> {
         let cache = vcm::Cache::new(paths, vcm::DEFAULT_PATH_VERTICES, vertices)?;
-        // 连接区存法线与 IOR，另给每槽留一个 float4 的材质，每条探测路径一个 float4。
+        // 连接区存法线与 IOR，另给每槽留一个 float4 的材质。
         let bytes = cache.workspace_bytes()
-            + MATERIAL_BYTES * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES)
-            + 16 * u64::from(probes);
-        eprintln!("VCM: {paths} light paths, {probes} camera probes, {bytes} workspace bytes");
+            + MATERIAL_BYTES * u64::from(paths) * u64::from(vcm::DEFAULT_PATH_VERTICES);
+        eprintln!("VCM: {paths} light paths, {bytes} workspace bytes");
         let [lo, hi] = cache.bounds().map(Vec3::from_array);
         let params = VcmParams {
             iteration: cache.iteration(),
             center: ((hi + lo) * 0.5).to_array(),
-            probe_count: probes,
+            _padding: 0,
             extent: ((hi - lo) * 0.5).to_array(),
             diagnostics: diagnostics.flags(),
             scene: bytemuck::Zeroable::zeroed(),
@@ -253,24 +234,16 @@ impl VcmSetup {
         constants: &'a [[u32; 4]],
         features: vulkan::RayFeatures,
     ) -> (RayProgramVariants<'a>, &'static [u8]) {
-        let (program, camera, any_hit, probe) = voxel_pt::vcm_program(features);
+        let (program, camera, any_hit) = voxel_pt::vcm_program(features);
         let camera = if self.params.mono_radiance() {
             voxel_pt::vcm_mono_camera(features)
         } else {
             camera
         };
-        let probe_stages = [probe, program.miss, program.closest_hit];
         let variants = program
             .with_hit_constants(constants)
             .specialize_any_hit_prefix(super::DecodeKey::UV_CONSTANTS);
         let mut variants = self.cache.configure(variants, camera);
-        let probes = self.params.probe_count;
-        if probes > 0 {
-            let width = probes.min(1024);
-            variants = variants
-                .with_pre_trace_pass(Some(probe_stages))
-                .with_pre_trace_extent(width, probes.div_ceil(width));
-        }
         if let Some([w, h]) = self.layers {
             variants = variants.with_sized_ray_passes(
                 voxel_pt::vcm_layered_camera(features),
@@ -362,7 +335,8 @@ mod tests {
     #[test]
     fn snapshots_keep_the_full_light_budget_in_one_wavelength() {
         let setup =
-            VcmSetup::from_plan((256, 0), VcmDiagnostics::default(), [[-1.; 3], [1.; 3]]).unwrap();
+            VcmSetup::from_plan(256, VcmDiagnostics::default(), [[-1.; 3], [1.; 3]]).unwrap();
+        assert_eq!(setup.bytes, 256 * 480);
         let mut p = setup.params;
         assert_eq!(p.diagnostics, 1 << 3);
         p.set_chain(true);
@@ -401,13 +375,12 @@ mod tests {
         let all = u32::MAX;
         for n in 8..=23 {
             let count = 1 << n;
-            let probes = (count / 32).max(16);
-            let bytes = 480 * u64::from(count) + 16 * u64::from(probes);
-            assert_eq!(plan(count, bytes, all, all).unwrap(), (count, probes));
+            let bytes = 480 * u64::from(count);
+            assert_eq!(plan(count, bytes, all, all).unwrap(), count);
             if n > 8 {
-                assert_eq!(plan(count, bytes - 1, all, all).unwrap().0, count / 2);
-                assert_eq!(plan(count, bytes, count - 1, all).unwrap().0, count / 2);
-                assert_eq!(plan(count, bytes, all, 4 * count - 1).unwrap().0, count / 2);
+                assert_eq!(plan(count, bytes - 1, all, all).unwrap(), count / 2);
+                assert_eq!(plan(count, bytes, count - 1, all).unwrap(), count / 2);
+                assert_eq!(plan(count, bytes, all, 4 * count - 1).unwrap(), count / 2);
             }
         }
         assert!(plan(256, 0, all, all).is_err());
@@ -415,40 +388,28 @@ mod tests {
     }
 
     #[test]
-    fn automatic_budget_includes_materials_and_last_probe_group() {
+    fn automatic_budget_includes_materials() {
         let max = u64::from(u32::MAX);
         let fits = |_: u32, bytes: u64| bytes <= max;
         let plan = Budget::default().plan(max, u32::MAX, fits).unwrap();
-        assert_eq!(plan, (8_938_537, 279_344));
+        assert_eq!(plan, 8_947_848);
         assert!(
             Budget {
-                paths: Some(plan.0 + 1),
-                probes: None
+                paths: Some(plan + 1)
             }
             .plan(max, u32::MAX, fits)
             .is_err()
-        );
-        assert_eq!(
-            Budget {
-                paths: None,
-                probes: Some(0)
-            }
-            .plan(max, u32::MAX, fits)
-            .unwrap(),
-            (8_947_848, 0)
         );
     }
 
     #[test]
     fn respects_padded_dispatch_and_query_limits_without_truncating_explicit_counts() {
         let limit = |slots: u32, _| slots <= 4 * 1500;
-        let plan = |paths, probes, threads| Budget { paths, probes }.plan(1 << 30, threads, limit);
-        assert_eq!(plan(None, None, 2047).unwrap(), (1024, 32));
-        assert_eq!(plan(None, None, 2048).unwrap(), (1500, 48));
-        assert_eq!(plan(Some(513), None, 1024).unwrap(), (513, 32));
-        assert!(plan(Some(1501), None, 2048).is_err());
-        assert!(plan(None, Some(17), 2048).is_err());
-        assert!(plan(Some(256), Some(272), 2048).is_err());
-        assert!(plan(None, None, 255).is_err());
+        let plan = |paths, threads| Budget { paths }.plan(1 << 30, threads, limit);
+        assert_eq!(plan(None, 2047).unwrap(), 1024);
+        assert_eq!(plan(None, 2048).unwrap(), 1500);
+        assert_eq!(plan(Some(513), 1024).unwrap(), 513);
+        assert!(plan(Some(1501), 2048).is_err());
+        assert!(plan(None, 255).is_err());
     }
 }

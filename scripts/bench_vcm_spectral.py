@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from bench_vcm_probes import ROOT, Y, read, rmse
+from bench_vcm_scenes import ROOT, Y, read, rmse
 
 VIEWS = {
     "fiber": ("vcm-room", "23.375,82.85616,56.631", "23.3751,72.85616,56.631", 100, 70,

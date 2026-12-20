@@ -7,7 +7,7 @@ import subprocess
 import numpy as np
 
 from bench_vcm_crystals import VIEWS as CRYSTALS
-from bench_vcm_probes import ROOT, SEEDS, VIEWS, Y, metrics, read
+from bench_vcm_scenes import ROOT, SEEDS, VIEWS, Y, metrics, read
 
 
 def scene(cache, view):

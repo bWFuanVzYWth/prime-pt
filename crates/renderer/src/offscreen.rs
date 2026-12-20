@@ -120,21 +120,19 @@ impl OffscreenPt {
         )
     }
 
-    /// 创建静态 VCM 实验会话。缺省光路数按设备上限分配，缺省探测数按 1:32 配置。探测条数设为零时使用原始相机中心提议。
+    /// 创建静态 VCM 实验会话。缺省光路数按设备上限分配。
     /// 波长数和诊断输出在此处确定相机程序，变更它们须新建会话。
-    /// 探测与视距雾共用前置 pass，此模式只计算表面传输和环境光。
+    /// 此模式只计算表面传输和环境光。
     #[cfg(feature = "vcm")]
     pub fn new_vcm(
         capture: ReplayScene,
         atlas: &voxel_material::Atlas,
         validate: bool,
         paths: impl Into<Option<u32>>,
-        probes: impl Into<Option<u32>>,
         diagnostics: VcmDiagnostics,
     ) -> Result<Self> {
         let budget = Budget {
             paths: paths.into(),
-            probes: probes.into(),
         };
         let mut params = None;
         let mut session = Self::create(

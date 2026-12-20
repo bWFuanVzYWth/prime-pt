@@ -5,10 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from bench_vcm_probes import ROOT, Y, read, rmse
+from bench_vcm_scenes import ROOT, Y, read, rmse
 from bench_vcm_spectral import SEEDS, VIEWS
 
-# 每档只改变总光路数和光谱组织。实景档额外恢复游戏的探测数规则。
+# 每档只改变总光路数和光谱组织。
 CASES = {
     "budget": "q19 m17 m19 q17 q15 m15 m13 q13 q21 m21 q23 m23",
     "matched": "q19 m17",
@@ -58,8 +58,6 @@ def sample(args, view, case, variant, ref):
         cmd.append("--vcm-four-wave")
     elif case != "one4k":
         cmd.append("--vcm-single-wave")
-    if case in ("budget", "matched"):
-        cmd += ["--vcm-probes", 2048]
     if case == "matched":
         cmd += ["--batch-spp", 256 // waves]
     else:

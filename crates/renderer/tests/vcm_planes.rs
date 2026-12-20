@@ -37,7 +37,6 @@ fn merges(receiver: [[f32; 3]; 4], paths: u32, four: bool, layered: bool) -> Res
         &atlas,
         true,
         paths,
-        0,
         VcmDiagnostics {
             counts: true,
             layered,
@@ -78,7 +77,7 @@ fn photon_merging_distinguishes_coplanar_faces_from_thin_steps() -> Result<()> {
 #[test]
 #[ignore = "requires Vulkan ray tracing"]
 fn wavelength_bands_match_single_wave_path_counts() -> Result<()> {
-    // 无介质、无引导、白色平面。给定路径号，光子位置与波长无关。
+    // 无介质的白色平面。给定路径号，光子位置与波长无关。
     // 余数分配到前三层，平均合并数必须等于独立的两次单波长测量的加权和。
     let plane = floor(0., 1., 0.);
     let a = merges(plane, 4096, false, false)?;
