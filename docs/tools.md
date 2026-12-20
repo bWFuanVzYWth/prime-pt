@@ -21,7 +21,7 @@
 .\gradlew.bat runClient
 ```
 
-`publish` 可选，将同一 JAR 和 Maven 元数据写入本地 `build/repository`，坐标为 `dev.laser:prime-pt:0.1.0`。`runClient` 已配置游戏参数 `--graphicsBackend VULKAN` 和 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
+`publish` 可选，将同一 JAR 和 Maven 元数据写入本地 `build/repository`，坐标为 `dev.laser:prime-pt:0.1.1`。`runClient` 已配置游戏参数 `--graphicsBackend VULKAN` 和 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
 
 `runClient` 从发布 JAR 加载模组并进入主菜单。测试环境的设置、日志和存档保存在本目录的 `run` 下。可以在游戏中创建存档，或将包含 `level.dat` 的存档目录复制到 `run/saves`。已有测试存档时可直接进入世界。
 

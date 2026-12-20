@@ -26,7 +26,7 @@ Prime PT 是 Minecraft Java 版的客户端模组，用路径追踪实时计算�
 
 ### 安装到客户端
 
-1. 打开 [Prime PT 发布页](https://github.com/bWFuanVzYWth/prime-pt/releases)，选择适用于 Minecraft **26.3** 的版本。展开 **Assets**，下载以 `.jar` 结尾的文件，例如 `prime-pt-0.1.0.jar`。`Source code` 是源码压缩包。如果还没有发布 JAR，可以按下文[自己构建](#从源码构建)。
+1. 打开 [Prime PT 发布页](https://github.com/bWFuanVzYWth/prime-pt/releases)，选择适用于 Minecraft **26.3** 的版本。展开 **Assets**，下载以 `.jar` 结尾的文件，例如 `prime-pt-0.1.1.jar`。`Source code` 是源码压缩包。如果还没有发布 JAR，可以按下文[自己构建](#从源码构建)。
 2. 在启动器里为 **26.3** 创建一个 Fabric 实例。实例指启动器中的一套游戏配置。使用官方启动器时，可用 [Fabric 安装器](https://fabricmc.net/use/installer/)，选择客户端、游戏版本和 Loader 版本，安装后在启动器中选中刚创建的 Fabric 配置。建议首次只装 Prime PT，方便排查问题。
 3. 先启动一次这个实例，到主菜单后退出。在启动器中打开它的**游戏目录**。如果用官方启动器且没改过目录，按 `Win + R`，输入 `%APPDATA%\.minecraft` 后回车。开启了版本隔离时，请从启动器打开对应实例的目录。
 4. 找到 `mods` 文件夹，没有就新建一个。把下载的 **JAR 原样放进去**，更新时移走旧版本。无需解压、双击或另外复制 DLL。当前包已包含所需的 Fabric 资源加载模块。单独使用 Prime PT 时无需额外安装 Fabric API。也可以对照 [Fabric 的模组安装说明](https://docs.fabricmc.net/players/installing-mods) 检查目录。
@@ -87,7 +87,7 @@ VCM 适合观察折射焦散，每轮全帧共享一个波长，默认启用色�
 
 ## 常见问题
 
-**没有 Prime PT 设置，也用不了 `/pt`。** 先检查启动的是不是装了模组的 Fabric 26.3 实例。确认该实例的 `mods` 里只有一份 Prime PT，文件后缀是 `.jar`。使用默认目录时，完整路径类似 `%APPDATA%\.minecraft\mods\prime-pt-0.1.0.jar`。
+**没有 Prime PT 设置，也用不了 `/pt`。** 先检查启动的是不是装了模组的 Fabric 26.3 实例。确认该实例的 `mods` 里只有一份 Prime PT，文件后缀是 `.jar`。使用默认目录时，完整路径类似 `%APPDATA%\.minecraft\mods\prime-pt-0.1.1.jar`。
 
 **能看到设置，`/pt status` 却显示 `VANILLA`。** 看 `reason=` 后面的单词。
 
@@ -192,7 +192,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\laser-engine\crates\s
 explorer.exe .\build\libs
 ```
 
-本版本的成品是 **`prime-pt-0.1.0.jar`**。复制到游戏实例的 `mods` 文件夹，按[安装步骤](#安装到客户端)启动即可。想在独立的测试目录试跑，可执行 `.\gradlew.bat runClient`。它使用 `prime-pt\run` 下的设置和存档。
+本版本的成品是 **`prime-pt-0.1.1.jar`**。复制到游戏实例的 `mods` 文件夹，按[安装步骤](#安装到客户端)启动即可。想在独立的测试目录试跑，可执行 `.\gradlew.bat runClient`。它使用 `prime-pt\run` 下的设置和存档。
 
 以后更新源码时，记得同时更新配套的引擎。打开 PowerShell，重新设置第三步中的两个 `$env:` 变量。若第四步的 SDK 版本有变动，先重跑安装脚本。最后再运行 `.\gradlew.bat build`。已有的依赖和编译结果会自动复用。
 
