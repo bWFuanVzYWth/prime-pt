@@ -124,7 +124,9 @@ target/release/app.exe "output/virtual-sections/采葛LLYSH终" --vcm --vcm-phot
 
 局部灯在单个目标点查灯树，保留每盏灯的非零选择概率，方向等权混合余弦分布与目标圆锥。相机端用配对光路编号恢复同一条件下的发射密度，光子合并沿用各自光路的 MIS 前缀。镜面链末端命中太阳时，保留更早的连续顶点产生的连接和合并竞争项。纯镜面相机路径的太阳命中仍取完整权重。
 
-加 `--vcm-profile` 逐轮输出 `vcm_gpu_ms`，三列分别为发射、RTNN 构建和相机阶段的 GPU 毫秒数。预热、相机探测、显示及主机等待不在三列之内。比较性能时同时指定光路数和探测数，否则容量变化会影响工作量。地形导出 v6 记录紧贴灯面的整格玻璃。旧快照可回放，但不含这列，检查此类焦散须重新导出。
+离屏 VCM 可加 `--vcm-layered`。相机按四个波长层并行追踪，随后在 GPU 逐像素归并一次，光源路径预算和色散模型不变。与 `--vcm-single-wave` 互斥。每像素额外需要 16 字节，合并计数诊断需要 32 字节，规划光源路径预算时已计入。游戏默认调度保持不变。
+
+加 `--vcm-profile` 逐轮输出 `vcm_gpu_ms`，三列分别为发射、RTNN 构建和相机阶段（含分层归并）的 GPU 毫秒数。预热、相机探测、显示及主机等待不在三列之内。比较性能时同时指定光路数和探测数，否则容量变化会影响工作量。地形导出 v6 记录紧贴灯面的整格玻璃。旧快照可回放，但不含这列，检查此类焦散须重新导出。
 
 加 `--vcm-stats` 可将线性 EXR 的 R、G 分别改为每条相机路径通过几何与 BSDF 检查的太阳、局部灯合并次数，B 为至少合并一次的相机路径比例。计数包含直接照明，不能单独衡量焦散质量。
 
@@ -142,6 +144,21 @@ target/release/app.exe "output/virtual-sections/采葛LLYSH终" --vcm --vcm-phot
 | 7,450,073 | 232,816 | 33.84% | 123.00 |
 
 同一机位关闭计数，使用 `--batch-ms 4000 --batch-seeds 39133,981241,433853`。两档均开启默认比例的探测。小预算得到 252–254 spp，最大预算得到 31–32 spp。逐通道计算三个种子的样本方差，再取全图均值的平方根，线性 RGB 从 0.249 降至 0.147。亮度 Y 从 0.0945 到 0.0944，按各档平均亮度归一化的 `log1p(max(Y, 0) / mean(Y))` 从 0.120 升至 0.147。这组数据只说明同机位的短时波动，未测量对无偏参考的误差。光子数增加后每轮有更多合并机会，但固定时间内用于相机和共享波长的轮数更少。
+
+#### 波长、镜面链和高亮诊断
+
+VCM 默认每轮全帧共享一个波长，保留色散，下一轮重新采样。离屏工具用 `--specular-chain` 开启阳光镜面链，游戏沿用镜面链开关。`--vcm-single-wave` 显式选择默认值。`--vcm-four-wave` 用四个波长串行对照，`--vcm-layered` 直接选择四层并行。两种对照都将总光路预算分给四层。`--no-dispersion` 独立控制是否固定折射率。轮数按亚像素样本计数，四波长模式每轮每像素追踪四条相机路径，合并次数和命中率按四路取平均。
+
+`--vcm-term` 可单独输出一项线性 EXR。同一相机、种子和固定轮数下，`environment`（环境与叠加）、`emitter`（直接命中灯面）、`lamp`、`sun`、`connection`、`sun-merge`、`lamp-merge`、`chain` 八项之和应与整图一致，允许浮点累积差异。太阳合并又可拆为 `sun-first`（首落点）、`sun-caustic`（此前全是离散事件）、`sun-indirect`（此前至少一次连续事件）。后三项只用于拆解 `sun-merge`。分项保留竞争权重，计时用完整渲染。
+
+```powershell
+python -B scripts/bench_vcm_spectral.py --views fiber street sun
+python -B scripts/bench_vcm_spectral.py --analyze-only
+```
+
+脚本需要 numpy、OpenEXR 和对应地形导出，默认目录依次为 `vcm-room`、`GNLXC_main_v1.0.1`、`光影测试`。支持 `--cache`、`--paths`、`--ms` 和 `--out`。复现设置及数据见[四波长 VCM 实测](vcm-spectral.md)。
+
+运行 `python -B scripts/bench_vcm_budget.py --cases one4k` 可生成光导和街景的单波长 4K 参考图，扫描每轮光路预算并输出等时 RMSE 和彩噪。加 `--analyze-only` 可复用已有结果。见[4K 单波长等时测试](vcm-spectral.md#4k-单波长等时测试)。
 
 #### 固定工作量下的 VCM 优化
 

@@ -31,7 +31,7 @@ mod photon;
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenPt, SequenceOptions};
 #[cfg(feature = "vcm")]
-pub use photon::VcmDiagnostics;
+pub use photon::{VcmDiagnostics, VcmTerm};
 #[cfg(feature = "offscreen")]
 pub use replay::{
     RenderStats, ReplayRegion, ReplayScene, render_accumulated, replay, replay_with_presets,
@@ -725,6 +725,7 @@ impl LiveRenderer {
         #[cfg(feature = "vcm")]
         let bytes = if let (Some((_, params)), Uniforms::Path(scene)) = (&mut self.vcm, &uniforms) {
             params.project(basis, height.max(1))?;
+            params.set_chain(self.sampling.constants()[0] != 0);
             params.sample(*scene);
             bytemuck::bytes_of(params)
         } else {

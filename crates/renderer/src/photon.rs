@@ -98,19 +98,66 @@ impl Budget {
     }
 }
 
-/// 不影响缓存和抽样的离屏输出筛选。两个标志可以组合。
+/// 离屏辐射分项。数值与 offline_vcm.slang 的输出选择一致。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug)]
+pub enum VcmTerm {
+    Environment = 1,
+    Emitter,
+    Lamp,
+    Sun,
+    Connection,
+    SunMerge,
+    LampMerge,
+    Chain,
+    /// 以下三项进一步拆解 SunMerge，不能再次叠加到总图。
+    SunFirst,
+    SunCaustic,
+    SunIndirect,
+}
+
+/// 离屏输出筛选与派发选项。光路采样和合并规则不变。
 #[derive(Clone, Copy, Default)]
 pub struct VcmDiagnostics {
     /// RGB 分别输出太阳、局部灯合并次数和路径命中率。
     pub counts: bool,
     /// 只输出光侧经至少一次纯离散散射后直接合并的贡献，排除连接与相机直达光。
     pub caustics: bool,
+    /// 以四层并行追踪相机路径，再在 GPU 归并。每像素额外占用 16 字节，计数模式为 32 字节。
+    pub layered: bool,
+    /// 将总预算分给四个波长。分层派发自动启用此选项。
+    pub four_waves: bool,
+    /// 仅输出一个辐射分项，保留全部竞争策略的 MIS 权重。
+    pub term: Option<VcmTerm>,
+    /// 启用日盘镜面链采样。
+    pub specular_chain: bool,
+}
+
+const SINGLE_WAVE: u32 = 1 << 3;
+const FIXED_IOR: u32 = 1 << 2;
+const CHAIN: u32 = 1 << 4;
+
+impl VcmDiagnostics {
+    fn flags(self) -> u32 {
+        let mut flags = u32::from(self.counts) | (u32::from(self.caustics) << 1);
+        if !self.four_waves && !self.layered {
+            flags |= SINGLE_WAVE;
+        }
+        if self.specular_chain {
+            flags |= CHAIN;
+        }
+        if let Some(term) = self.term {
+            flags |= (term as u32) << 8;
+        }
+        flags
+    }
 }
 
 pub(super) struct VcmSetup {
     cache: vcm::Cache,
     pub params: VcmParams,
     pub bytes: u64,
+    layers: Option<[u32; 2]>,
 }
 
 /// 与 materials.slang 的 OFFLINE_PHOTONS 布局一致。
@@ -146,12 +193,31 @@ impl VcmSetup {
         budget: Budget,
         diagnostics: VcmDiagnostics,
         vertices: impl IntoIterator<Item = [f32; 3]>,
+        size: [u32; 2],
     ) -> vulkan::Result<Self> {
+        let extra = if diagnostics.layered {
+            let pixels = u64::from(size[0]) * u64::from(size[1]);
+            if pixels > u64::from(limits.invocations) / 4 {
+                return Err(Error::InvalidInput(
+                    "VCM camera layers exceed ray dispatch limit",
+                ));
+            }
+            pixels * if diagnostics.counts { 32 } else { 16 }
+        } else {
+            0
+        };
         let (paths, probes) =
             budget.plan(limits.storage_bytes, limits.invocations, |count, bytes| {
-                limits.fits(count, bytes)
+                let total = bytes + extra;
+                total <= u64::from(u32::MAX) && limits.fits(count, total)
             })?;
-        Self::from_plan((paths, probes), diagnostics, vertices)
+        let mut setup = Self::from_plan((paths, probes), diagnostics, vertices)?;
+        if diagnostics.layered {
+            setup.layers = Some(size);
+            setup.bytes += extra;
+            eprintln!("VCM camera layers: {extra} additional bytes");
+        }
+        Ok(setup)
     }
 
     fn from_plan(
@@ -171,10 +237,11 @@ impl VcmSetup {
             center: ((hi + lo) * 0.5).to_array(),
             probe_count: probes,
             extent: ((hi - lo) * 0.5).to_array(),
-            diagnostics: u32::from(diagnostics.counts) | (u32::from(diagnostics.caustics) << 1),
+            diagnostics: diagnostics.flags(),
             scene: bytemuck::Zeroable::zeroed(),
         };
         Ok(Self {
+            layers: None,
             cache,
             params,
             bytes,
@@ -187,6 +254,11 @@ impl VcmSetup {
         features: vulkan::RayFeatures,
     ) -> (RayProgramVariants<'a>, &'static [u8]) {
         let (program, camera, any_hit, probe) = voxel_pt::vcm_program(features);
+        let camera = if self.params.mono_radiance() {
+            voxel_pt::vcm_mono_camera(features)
+        } else {
+            camera
+        };
         let probe_stages = [probe, program.miss, program.closest_hit];
         let variants = program
             .with_hit_constants(constants)
@@ -199,10 +271,21 @@ impl VcmSetup {
                 .with_pre_trace_pass(Some(probe_stages))
                 .with_pre_trace_extent(width, probes.div_ceil(width));
         }
+        if let Some([w, h]) = self.layers {
+            variants = variants.with_sized_ray_passes(
+                voxel_pt::vcm_layered_camera(features),
+                [[w, h, 4], [w, h, 1]],
+            );
+        }
         (variants, any_hit)
     }
 }
 impl VcmParams {
+    // 创建管线后只有这两位仍可变化。未知标志也交给通用相机。
+    fn mono_radiance(&self) -> bool {
+        self.diagnostics & !(FIXED_IOR | CHAIN) == SINGLE_WAVE
+    }
+
     pub(super) fn project(&mut self, camera: voxel_surface::Camera, height: u32) -> Result<()> {
         let [eye, forward, _, up] = camera.map(|x| Vec4::from_array(x).truncate());
         self.iteration.set_pixel_radius(
@@ -215,8 +298,11 @@ impl VcmParams {
 
     #[cfg(feature = "offscreen")]
     pub(super) fn set_dispersion(&mut self, enabled: bool) {
-        const FIXED_IOR: u32 = 1 << 2;
         self.diagnostics = (self.diagnostics & !FIXED_IOR) | if enabled { 0 } else { FIXED_IOR };
+    }
+
+    pub(super) fn set_chain(&mut self, chain: bool) {
+        self.diagnostics = (self.diagnostics & !CHAIN) | if chain { CHAIN } else { 0 };
     }
 
     pub(super) fn sample(&mut self, scene: voxel_pt::Params) {
@@ -272,6 +358,40 @@ impl super::LiveRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_keep_the_full_light_budget_in_one_wavelength() {
+        let setup =
+            VcmSetup::from_plan((256, 0), VcmDiagnostics::default(), [[-1.; 3], [1.; 3]]).unwrap();
+        let mut p = setup.params;
+        assert_eq!(p.diagnostics, 1 << 3);
+        p.set_chain(true);
+        assert_eq!(p.diagnostics, (1 << 3) | (1 << 4));
+        p.set_chain(false);
+        assert_eq!(p.diagnostics, 1 << 3);
+    }
+
+    #[test]
+    fn only_single_wave_full_radiance_uses_the_specialized_camera() {
+        for mask in 0..64 {
+            let config = VcmDiagnostics {
+                counts: mask & 1 != 0,
+                caustics: mask & 2 != 0,
+                four_waves: mask & 4 != 0,
+                layered: mask & 8 != 0,
+                term: (mask & 16 != 0).then_some(VcmTerm::SunMerge),
+                specular_chain: mask & 32 != 0,
+            };
+            let mut p: VcmParams = bytemuck::Zeroable::zeroed();
+            p.diagnostics = config.flags();
+            assert_eq!(p.diagnostics & SINGLE_WAVE != 0, mask & 12 == 0);
+            assert_eq!(p.diagnostics >> 8, if mask & 16 != 0 { 6 } else { 0 });
+            assert_eq!(p.mono_radiance(), mask & 31 == 0);
+            p.set_chain(!config.specular_chain);
+            p.diagnostics |= FIXED_IOR;
+            assert_eq!(p.mono_radiance(), mask & 31 == 0);
+        }
+    }
 
     #[test]
     fn game_tiers_respect_storage_dispatch_and_acceleration_budget() {

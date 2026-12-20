@@ -213,8 +213,13 @@ pub(super) fn prepare(
                 requested,
                 |features, limits| {
                     eprintln!("VCM SER={}", features.shader_reorder);
-                    let setup =
-                        super::photon::VcmSetup::new(limits, budget, diagnostics, vertices)?;
+                    let setup = super::photon::VcmSetup::new(
+                        limits,
+                        budget,
+                        diagnostics,
+                        vertices,
+                        [width, height],
+                    )?;
                     bytes = setup.bytes;
                     *result = Some(setup.params);
                     let (variants, any_hit) = setup.program(&constants, features);

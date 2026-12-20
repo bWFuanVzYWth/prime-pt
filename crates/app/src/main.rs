@@ -9,6 +9,29 @@ use std::{
 };
 use terrain::{ExportResources, RectanglePacker, Terrain, VirtualSection, section_path};
 
+#[cfg(feature = "vcm")]
+fn parse_vcm_term(name: &str) -> std::result::Result<prime_renderer::VcmTerm, &'static str> {
+    use prime_renderer::VcmTerm::*;
+    Ok(match name {
+        "environment" => Environment,
+        "emitter" => Emitter,
+        "lamp" => Lamp,
+        "sun" => Sun,
+        "connection" => Connection,
+        "sun-merge" => SunMerge,
+        "lamp-merge" => LampMerge,
+        "chain" => Chain,
+        "sun-first" => SunFirst,
+        "sun-caustic" => SunCaustic,
+        "sun-indirect" => SunIndirect,
+        _ => {
+            return Err(
+                "expected environment, emitter, lamp, sun, connection, sun-merge, lamp-merge, chain, sun-first, sun-caustic or sun-indirect",
+            );
+        }
+    })
+}
+
 #[derive(Parser)]
 #[command(about = "Render exported Minecraft terrain with Realtime PT")]
 #[command(group(clap::ArgGroup::new("batch").args(["batch_spp","batch_ms"])))]
@@ -85,9 +108,9 @@ struct Args {
     sample_group: Option<u32>,
     #[arg(long, default_value_t = 0)]
     seed: u32,
-    /// Static VCM experiment (single wavelength, no view fog)
+    /// Static VCM (four wavelength strata with dispersion, no view fog)
     #[cfg(feature = "vcm")]
-    #[arg(long, conflicts_with_all=["dlss_rr","specular_chain"])]
+    #[arg(long, conflicts_with = "dlss_rr")]
     vcm: bool,
     /// Print per-frame GPU milliseconds for light tracing, index build and camera pass
     #[cfg(feature = "vcm")]
@@ -101,6 +124,22 @@ struct Args {
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
     vcm_probes: Option<u32>,
+    /// Explicitly select the default single wavelength per iteration
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm")]
+    vcm_single_wave: bool,
+    /// Compare with four stratified wavelengths, sharing the total light path budget
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm", conflicts_with = "vcm_single_wave")]
+    vcm_four_wave: bool,
+    /// Select four wavelengths and trace camera layers in parallel, then reduce on GPU
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires = "vcm", conflicts_with = "vcm_single_wave")]
+    vcm_layered: bool,
+    /// Isolate one VCM radiance term with its original MIS weight
+    #[cfg(feature = "vcm")]
+    #[arg(long, requires="vcm", conflicts_with_all=["vcm_stats","vcm_caustics"],value_parser = parse_vcm_term)]
+    vcm_term: Option<prime_renderer::VcmTerm>,
     /// Use fixed glass and water IOR for VCM comparisons
     #[cfg(feature = "vcm")]
     #[arg(long, requires = "vcm")]
@@ -264,7 +303,11 @@ fn main() -> Result<()> {
         atlas: export.rgba,
         regions,
     };
-    let mut session = if args.specular_chain {
+    #[cfg(feature = "vcm")]
+    let vcm = args.vcm;
+    #[cfg(not(feature = "vcm"))]
+    let vcm = false;
+    let mut session = if args.specular_chain && !vcm {
         OffscreenPt::with_sampling(
             scene,
             &atlas,
@@ -285,6 +328,10 @@ fn main() -> Result<()> {
                 prime_renderer::VcmDiagnostics {
                     counts: args.vcm_stats,
                     caustics: args.vcm_caustics,
+                    layered: args.vcm_layered,
+                    four_waves: args.vcm_four_wave,
+                    term: args.vcm_term,
+                    specular_chain: args.specular_chain,
                 },
             )?;
             session.set_vcm_profile(args.vcm_profile)?;
