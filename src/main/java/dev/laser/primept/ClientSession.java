@@ -146,7 +146,8 @@ public final class ClientSession {
             var target = mc.gameRenderer.mainRenderTarget();
             String display = backend.getClass().getSimpleName() + " output=" + target.width + "x" +
                              target.height;
-            String mesh = " mesh_budget=" + settings.meshBudget.get() +
+            String mesh = " view_distance=" + mc.options.getEffectiveRenderDistance() +
+                          " mesh_budget=" + settings.meshBudget.get() +
                           " mesh_paused=" + settings.meshPaused.get();
             if (session == null) {
                 String reason = failed                               ? "session_failed"

@@ -11,7 +11,7 @@
   "primept.settings.reset.confirm": "恢复所有 Prime PT 默认设置？这会开启路径追踪和镜面链采样，并将 DLSS 光线重建设为自动。原版视频设置保持不变。",
   "primept.command.reset": "已恢复所有 Prime PT 默认设置。",
   "primept.settings.mode": "路径追踪模式",
-  "primept.settings.mode.tooltip": "实时模式跟随相机和世界变化。离线快照固定画面与实时测光，按原分辨率累积，忽略光线重建和泛光。切换世界后恢复实时模式。",
+  "primept.settings.mode.tooltip": "实时模式跟随相机和世界变化。离线快照固定画面与实时测光，关闭光线重建，按原分辨率累积。切换世界后恢复实时模式。",
   "primept.settings.dlss_rr": "DLSS 光线重建",
   "primept.settings.dlss_rr.tooltip": "自动模式会在实时路径追踪中启用 DLSS 光线重建。关闭或不可用时以原分辨率渲染。",
   "primept.settings.vcm_paths": "VCM 每轮光路上限",
@@ -53,7 +53,7 @@
   "primept.settings.saturation_adjustment": "饱和度调整",
   "primept.settings.saturation_adjustment.tooltip": "按比例调整色调映射后的饱和度。0% 保持不变，−100% 为灰度，+100% 将饱和度加倍，最高为全饱和。",
   "primept.settings.bloom": "泛光",
-  "primept.settings.bloom.tooltip": "模拟圆形光圈产生的光晕。仅影响实时画面，离线快照和 EXR 导出均忽略泛光。",
+  "primept.settings.bloom.tooltip": "模拟圆形光圈产生的光晕。影响实时画面、离线快照和 PNG 截图。切换泛光会保留已累积的样本，EXR 始终保存泛光前的图像。",
 
   "primept.value.realtime": "实时",
   "primept.value.pt": "PT",

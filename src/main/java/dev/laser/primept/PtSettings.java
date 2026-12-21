@@ -16,6 +16,9 @@ import net.minecraft.network.chat.Component;
 
 /** 每个 Minecraft Options 独占一份。菜单、命令和配置文件共享键、取值与默认值。 */
 public final class PtSettings {
+    // ClientInformation 的视距、服务端距离跟踪器的最远哨兵（视距 + 2）均用有符号 byte。
+    public static final int MAX_RENDER_DISTANCE = 120;
+
     /** 由 Options mixin 提供，切换世界时保留用户偏好。 */
     public interface Owner {
         /** 取当前客户端的设置，不转移所有权。 */

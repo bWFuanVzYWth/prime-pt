@@ -211,6 +211,7 @@ impl CameraSnapshot {
         self.exposure_ev = live.exposure_ev;
         self.hue_recovery = live.hue_recovery;
         self.saturation_adjustment = live.saturation_adjustment;
+        self.circular_bloom = live.circular_bloom;
     }
 
     fn display_settings(&self) -> Result<laser_engine::drt::PrimeDrtSettings> {
@@ -654,7 +655,7 @@ impl LiveRenderer {
             self.dispatch()?
                 .set_display_settings(camera.display_settings()?)?;
             self.dispatch()?
-                .set_circular_bloom(!snapshot && camera.circular_bloom != 0)?;
+                .set_circular_bloom(camera.circular_bloom != 0)?;
             #[cfg(feature = "upload-bench")]
             let air = std::time::Instant::now();
             p.air = voxel_pt::Air::earth(self.dispatch()?, camera.position[1] as f32, p.sun)?;
@@ -844,20 +845,32 @@ mod tests {
     }
 
     #[test]
-    fn exposure_updates_frozen_display_only() -> Result<()> {
+    fn display_changes_preserve_frozen_camera_and_accumulation() -> Result<()> {
+        let mut renderer = LiveRenderer {
+            snapshot: true,
+            ..Default::default()
+        };
         let mut frozen = CameraSnapshot {
             snapshot: 1,
             position: [1., 2., 3.],
+            offline_bounces: 64,
             ..Default::default()
         };
+        renderer.select_path_settings(&frozen);
+        renderer.history.accept();
         for (ev, expected) in [(0., 1.), (-4., 0.0625), (1., 2.), (4., 16.)] {
             let live = CameraSnapshot {
+                offline_bounces: frozen.offline_bounces,
+                circular_bloom: frozen.circular_bloom ^ 1,
                 exposure_ev: ev,
                 hue_recovery: 0.7,
                 saturation_adjustment: -0.2,
                 ..Default::default()
             };
             frozen.update_snapshot_settings(&live);
+            renderer.select_path_settings(&frozen);
+            assert_eq!(renderer.history.accepted_frames(), 1);
+            assert_eq!(frozen.circular_bloom, live.circular_bloom);
             assert_eq!(
                 frozen.display_settings()?.to_array(),
                 [expected, 0.7, -0.2, 0.4]

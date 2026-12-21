@@ -20,6 +20,8 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'
     minecraft 'com.mojang:minecraft:26.3'
     implementation 'net.fabricmc:fabric-loader:0.19.5'
+    // Loom 开发类路径包含传递依赖，发布 JAR 的 include 需显式携带资源加载器使用的排序模块。
+    include(implementation('net.fabricmc.fabric-api:fabric-api-base:2.0.6+fcdff87f5d'))
     include(implementation('net.fabricmc.fabric-api:fabric-resource-loader-v1:3.0.4+fcdff87f5d'))
 }
 java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
