@@ -341,52 +341,57 @@ impl Rules {
         rank: usize,
         source: u32,
     ) -> Option<Vec<u32>> {
-        match model {
-            Model::Empty => None,
-            Model::Part(id) => Some(
-                self.leaf(
-                    parts
-                        .get(*id as usize)?
-                        .quads
-                        .iter()
-                        .filter(|other| compatible(q, other))
-                        .nth(rank)?
-                        .tile?
-                        .uv,
-                ),
-            ),
-            Model::Multipart(children) => {
-                let mut iter = children.iter().filter(|m| contains(m, source));
-                let child = iter.next().or_else(|| {
-                    children
-                        .iter()
-                        .find(|m| self.recipe(m, parts, q, rank, source).is_some())
-                })?;
-                let mut words = self.recipe(child, parts, q, rank, source)?;
-                if words[0] != 0 {
-                    words.insert(0, 2);
-                }
-                Some(words)
-            }
-            Model::Weighted { total, entries } => {
-                let branches: Vec<_> = entries
-                    .iter()
-                    .map(|(_, m)| self.recipe(m, parts, q, rank, source))
-                    .collect();
-                let first = branches.iter().flatten().next()?;
-                if first[0] == 0 && branches.iter().flatten().all(|b| b == first) {
-                    return Some(first.clone());
-                }
-                let mut words = vec![1, *total];
-                words.resize(2 + 2 * entries.len(), 0);
-                for (i, ((end, _), branch)) in entries.iter().zip(&branches).enumerate() {
-                    words[2 + 2 * i] = *end;
-                    words[3 + 2 * i] = words.len() as u32;
-                    words.extend(branch.as_ref().unwrap_or(first));
-                }
-                Some(words)
-            }
-        }
+        // 同步归约来源标记与配方，避免回退选择时重复展开相同子树。
+        model
+            .fold(|m, children: &mut [(bool, Option<Vec<u32>>)]| {
+                let found =
+                    matches!(m,Model::Part(id) if *id==source) || children.iter().any(|c| c.0);
+                let words = (|| match m {
+                    Model::Empty => None,
+                    Model::Part(id) => Some(
+                        self.leaf(
+                            parts
+                                .get(*id as usize)?
+                                .quads
+                                .iter()
+                                .filter(|other| compatible(q, other))
+                                .nth(rank)?
+                                .tile?
+                                .uv,
+                        ),
+                    ),
+                    Model::Multipart(_) => {
+                        let i = children
+                            .iter()
+                            .position(|c| c.0)
+                            .or_else(|| children.iter().position(|c| c.1.is_some()))?;
+                        let mut words = children[i].1.take()?;
+                        if words[0] != 0 {
+                            words.insert(0, 2)
+                        }
+                        Some(words)
+                    }
+                    Model::Weighted { total, entries } => {
+                        let mut branches = children.iter().filter_map(|c| c.1.as_ref());
+                        let first = branches.next()?;
+                        if first[0] == 0 && branches.all(|b| b == first) {
+                            return Some(first.clone());
+                        }
+                        let mut words = vec![1, *total];
+                        words.resize(2 + 2 * entries.len(), 0);
+                        for (i, ((end, _), (_, branch))) in
+                            entries.iter().zip(children.iter()).enumerate()
+                        {
+                            words[2 + 2 * i] = *end;
+                            words[3 + 2 * i] = words.len() as u32;
+                            words.extend(branch.as_ref().unwrap_or(first));
+                        }
+                        Some(words)
+                    }
+                })();
+                (found, words)
+            })
+            .1
     }
 }
 
@@ -399,14 +404,7 @@ fn compatible(a: &ModelQuad, b: &ModelQuad) -> bool {
             .zip(b.tile)
             .is_some_and(|(a, b)| a.dir == b.dir && a.depth == b.depth)
 }
-fn contains(model: &Model, id: u32) -> bool {
-    match model {
-        Model::Part(i) => *i == id,
-        Model::Weighted { entries, .. } => entries.iter().any(|(_, m)| contains(m, id)),
-        Model::Multipart(children) => children.iter().any(|m| contains(m, id)),
-        Model::Empty => false,
-    }
-}
+
 // 最高位标识 section 局部的流体 UV，发布时按批次统一编号。
 pub(super) const FLUID: u32 = 1 << 31;
 pub(super) const OVERLAY: u32 = 1 << 27;
@@ -490,11 +488,10 @@ impl FaceCells {
             block: &super::state::Block,
             parts: &[super::Part],
         ) -> Option<[Cell; 6]> {
-            match model {
-                Model::Weighted { entries, .. } => {
-                    let mut iter = entries.iter().map(|(_, m)| variant(m, block, parts));
-                    let first = iter.next()??;
-                    iter.all(|v| v == Some(first)).then_some(first)
+            model.fold(|model, variants: &mut [Option<[Cell; 6]>]| match model {
+                Model::Weighted { .. } => {
+                    let first = variants.first().copied()??;
+                    variants.iter().all(|v| *v == Some(first)).then_some(first)
                 }
                 Model::Part(id) => {
                     let part = parts.get(*id as usize)?;
@@ -531,7 +528,7 @@ impl FaceCells {
                     Some(faces.map(Option::unwrap))
                 }
                 _ => None,
-            }
+            })
         }
         Some(Box::new(Self(variant(&block.model, block, parts)?)))
     }

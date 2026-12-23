@@ -130,26 +130,34 @@ final class SectionSnapshot {
 
     // 烘焙后的 multipart 条件已经绑定到状态，传递匹配分支，位置相关选择留到 Rust。
     private void writeModel(BlockStateModel model, BlockState state) {
-        if (model instanceof SingleVariant single) {
-            newStates.integer(1);
-            newStates.integer(partId(single.model));
-        } else if (model instanceof WeightedVariants weighted) {
-            newStates.integer(2);
-            var entries = weighted.list.unwrap();
-            newStates.integer(entries.size());
-            for (var entry : entries) {
-                newStates.integer(entry.weight());
-                writeModel(entry.value(), state);
+        record Pending(BlockStateModel model, int weight) {}
+        var pending = new java.util.ArrayDeque<Pending>();
+        while (true) {
+            if (model instanceof SingleVariant single) {
+                newStates.integer(1);
+                newStates.integer(partId(single.model));
+            } else if (model instanceof WeightedVariants weighted) {
+                newStates.integer(2);
+                var entries = weighted.list.unwrap();
+                newStates.integer(entries.size());
+                for (var entry : entries.reversed())
+                    pending.push(new Pending(entry.value(), entry.weight()));
+            } else if (model instanceof MultiPartModel multi) {
+                newStates.integer(3);
+                var children = multi.shared.selectModels(state);
+                newStates.integer(children.size());
+                for (var child : children.reversed())
+                    pending.push(new Pending(child, -1));
+            } else {
+                throw new IllegalArgumentException("Unsupported block model: " +
+                                                   model.getClass().getName());
             }
-        } else if (model instanceof MultiPartModel multi) {
-            newStates.integer(3);
-            var children = multi.shared.selectModels(state);
-            newStates.integer(children.size());
-            for (var child : children)
-                writeModel(child, state);
-        } else {
-            throw new IllegalArgumentException("Unsupported block model: " +
-                                               model.getClass().getName());
+            if (pending.isEmpty())
+                return;
+            var next = pending.pop();
+            if (next.weight() >= 0)
+                newStates.integer(next.weight());
+            model = next.model();
         }
     }
 

@@ -45,3 +45,7 @@ Minecraft 的 `OptionInstance` 循环按钮会自动拼接选项名称和值，�
 ## 提交检查
 
 克隆后执行 `git config core.hooksPath .githooks`。提交钩子使用 rustfmt 和 clang-format 检查暂存的 Rust、Slang 和 Java 文件。
+
+## 生产代码禁止递归
+
+生产代码禁止直接递归和间接递归，包括通过回调形成的调用环。使用循环、迭代器或显式工作栈，明确终止条件与最坏空间上界。审查时检查跨函数调用链。仅在测试、证明或编译时擦除的规范中使用的递归不属于生产代码。

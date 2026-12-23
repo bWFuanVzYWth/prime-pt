@@ -102,18 +102,26 @@ final class LivingModels {
         parts.put(part, resources.internRecord(start, slots));
     }
     private void visit(ModelPart part, int texture, int tint, DynamicCapture frame) {
-        if (!part.visible)
-            return;
-        poses.pushPose();
-        part.translateAndRotate(poses);
-        if (!part.skipDraw) {
-            int id = parts.getOrDefault(part, -1);
-            if (id >= 0)
-                frame.bone(id, texture, tint, poses.last().pose());
+        var parents = new java.util.ArrayDeque<java.util.Iterator<ModelPart>>();
+        while (true) {
+            if (part.visible) {
+                poses.pushPose();
+                part.translateAndRotate(poses);
+                if (!part.skipDraw) {
+                    int id = parts.getOrDefault(part, -1);
+                    if (id >= 0)
+                        frame.bone(id, texture, tint, poses.last().pose());
+                }
+                parents.push(part.children.values().iterator());
+            }
+            while (!parents.isEmpty() && !parents.peek().hasNext()) {
+                parents.pop();
+                poses.popPose();
+            }
+            if (parents.isEmpty())
+                return;
+            part = parents.peek().next();
         }
-        for (var child : part.children.values())
-            visit(child, texture, tint, frame);
-        poses.popPose();
     }
     @SuppressWarnings({"unchecked", "rawtypes"})
     void capture(LivingEntityRenderer renderer, LivingEntityRenderState state, Vec3 eye,
